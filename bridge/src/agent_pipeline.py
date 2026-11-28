@@ -386,9 +386,9 @@ class AgentPipeline:
             "notes": (
                 f"[{mode} | {timeframe_label}] S_tech={s_tech}/100. Wyckoff {wyckoff_phase} with SMC {fvg_confluence} ({data_source}). "
                 + (f"Anti-Stop-Hunt: Wyckoff Spring detected on low volume (Hold). " if wyckoff_spring_detected else "")
-                + (f"Amaran: High Volume Breakdown dikesan (Exit). " if structural_breakdown else "")
-                + f"Konfluens teknikal {'memenuhi' if passed else 'tidak memenuhi'} syarat ambang >= 60.0."
-                + (" [K-line API dilangkau: Mod Jeda Pembelian aktif memelihara kuota 30 hari]." if (is_paused and not is_held) else "")
+                + (f"Warning: High Volume Breakdown detected (Exit). " if structural_breakdown else "")
+                + f"Technical confluence {'meets' if passed else 'fails to meet'} threshold criteria >= 60.0."
+                + (" [K-line API skipped: Pause Buying mode active to preserve 30-day quota]." if (is_paused and not is_held) else "")
             )
         }
 
@@ -520,12 +520,12 @@ class AgentPipeline:
         if earnings_within_gate:
             notes = (
                 f"[{mode}] S_sent={raw_sent:+0.1f} (Norm={sent_norm}/100, {label}). "
-                f"SEKATAN KERAS: Pengumuman earnings dalam tempoh {earnings_gate_days} hari ({earnings_date or 'segera'}). Ditolak serta-merta."
+                f"HARD BLOCK: Earnings announcement within {earnings_gate_days} days ({earnings_date or 'imminent'}). Rejected immediately."
             )
         else:
             notes = (
                 f"[{mode}] S_sent={raw_sent:+0.1f} (Norm={sent_norm}/100, {label}, {data_source}). "
-                f"Tiada risiko earnings dalam {earnings_gate_days} hari. {'Lulus' if passed else 'Ditolak'} tapisan sentimen."
+                f"No earnings risk within {earnings_gate_days} days. {'Passed' if passed else 'Rejected by'} sentiment gate."
             )
 
         return {
@@ -631,35 +631,35 @@ class AgentPipeline:
             if tariq_res.get("wyckoff_spring_detected"):
                 held_action = "HOLD"
                 thesis = (
-                    f"[{mode}] Active Position Watch {symbol}: Wyckoff Spring / Shakeout dikesan pada volum rendah. "
-                    f"Perlindungan Anti-Stop-Hunt aktif: Kekalkan posisi dan elakkan perangkap jualan likuiditi jerung."
+                    f"[{mode}] Active Position Watch {symbol}: Wyckoff Spring / Shakeout detected on low volume. "
+                    f"Anti-Stop-Hunt protection active: Maintain position and avoid liquidity trap."
                 )
             elif tariq_res.get("structural_breakdown") or nawwar_res.get("s_sent_raw", 0.0) <= -30.0:
                 held_action = "EXIT_REQUEST"
                 thesis = (
-                    f"[{mode}] Active Position Watch {symbol}: Penembusan struktur sah dikesan pada volum tinggi "
-                    f"(atau ancaman sentimen melampau). Mencetuskan permintaan keluar awal (Early Threat Exit)."
+                    f"[{mode}] Active Position Watch {symbol}: Confirmed structural breakdown detected on high volume "
+                    f"(or extreme sentiment threat). Triggering Early Threat Exit."
                 )
             elif allow_scale_in and passed_entry_gate:
                 held_action = "SCALE_IN"
                 thesis = (
                     f"[{mode}] Active Holding Scale-In Setup {symbol}: S_total={s_total} (Tech={s_tech}, SentNorm={s_sent_norm}). "
-                    f"Entri Tambahan: ${price:.2f}, SL: ${stop_loss_price:.2f} (-{sl_distance:.2f}), TP1: ${tp1_price:.2f}. "
-                    f"Saiz: {allocated_shares} unit (${position_value:.2f}, Risiko: ${actual_risk_amount:.2f})."
+                    f"Additional Entry: ${price:.2f}, SL: ${stop_loss_price:.2f} (-{sl_distance:.2f}), TP1: ${tp1_price:.2f}. "
+                    f"Size: {allocated_shares} shares (${position_value:.2f}, Risk: ${actual_risk_amount:.2f})."
                 )
             else:
                 held_action = "HOLD"
                 thesis = (
-                    f"[{mode}] Active Position Watch {symbol}: Posisi dalam keadaan stabil dan mematuhi saluran volatiliti. Kekalkan pegangan."
+                    f"[{mode}] Active Position Watch {symbol}: Position stable within volatility channel. Maintain hold."
                 )
         else:
             thesis = (
                 f"[{mode}] S_total={s_total} (Tech={s_tech}, SentNorm={s_sent_norm}). "
-                f"Entri: ${price:.2f}, SL: ${stop_loss_price:.2f} (-{sl_distance:.2f}, ATR: ${atr_14:.2f}), "
-                f"TP1: ${tp1_price:.2f} (1:{rr_ratio}). Saiz: {allocated_shares} unit "
-                f"(${position_value:.2f}, Risiko: ${actual_risk_amount:.2f} / {actual_risk_amount/account_equity*100:.2f}% modal efektif). "
-                f"Kos Yuran Moomoo (Round-Trip): ${fee_roundtrip:.2f} (${be_buffer_per_share:.4f}/unit). SL Break-Even: ${break_even_stop_loss:.2f}. "
-                f"Asas Modal: ${account_equity:,.2f}."
+                f"Entry: ${price:.2f}, SL: ${stop_loss_price:.2f} (-{sl_distance:.2f}, ATR: ${atr_14:.2f}), "
+                f"TP1: ${tp1_price:.2f} (1:{rr_ratio}). Size: {allocated_shares} shares "
+                f"(${position_value:.2f}, Risk: ${actual_risk_amount:.2f} / {actual_risk_amount/account_equity*100:.2f}% effective equity). "
+                f"Moomoo Round-Trip Fee: ${fee_roundtrip:.2f} (${be_buffer_per_share:.4f}/share). SL Break-Even: ${break_even_stop_loss:.2f}. "
+                f"Equity Base: ${account_equity:,.2f}."
             )
 
         return {
@@ -747,11 +747,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": f"Rule 1: Risk per Trade <= {max_allowed_risk_pct:.1f}%",
             "passed": r1_pass,
-            "detail": f"{risk_pct:.2f}% ekuiti (Had: {max_allowed_risk_pct:.1f}%)"
+            "detail": f"{risk_pct:.2f}% equity (Limit: {max_allowed_risk_pct:.1f}%)"
         })
         if not r1_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Pelanggaran Rule 1: Risiko modal melebihi {max_allowed_risk_pct:.1f}%"
+            rejection_reason = f"Rule 1 Violation: Capital risk exceeds {max_allowed_risk_pct:.1f}%"
 
         # Rule 2: Daily Drawdown <= 5.0% Circuit Breaker
         cb_active = self.hard_rules_engine.get_circuit_breaker_status(trade_date)
@@ -759,11 +759,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 2: Daily Drawdown <= 5.0% Circuit Breaker",
             "passed": r2_pass,
-            "detail": "Circuit breaker TIDAK aktif" if r2_pass else "Circuit breaker AKTIF (5% drawdown)"
+            "detail": "Circuit breaker NOT active" if r2_pass else "Circuit breaker ACTIVE (5% drawdown)"
         })
         if not r2_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 2: Circuit breaker harian 5% aktif"
+            rejection_reason = "Rule 2 Violation: Daily 5% drawdown circuit breaker active"
 
         # Rule 3: PDT Guard
         r3_pass = True
@@ -778,22 +778,22 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 3: PDT Guard (< $25k, max 3 day trades)",
             "passed": r3_pass,
-            "detail": f"Ekuiti ${account_equity:,.2f} - status PDT patuh" if r3_pass else "Melebihi had PDT 3 day trades"
+            "detail": f"Equity ${account_equity:,.2f} - PDT compliant" if r3_pass else "Exceeded PDT 3 day trades limit"
         })
         if not r3_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 3: Had PDT day trades dilanggar"
+            rejection_reason = "Rule 3 Violation: PDT day trades limit breached"
 
         # Rule 4: Penny Stock Filter (Price >= $5.00)
         r4_pass = price >= 5.00
         rule_checks.append({
             "rule": "Rule 4: Penny Stock Filter (Price >= $5.00)",
             "passed": r4_pass,
-            "detail": f"Harga ${price:.2f} >= $5.00" if r4_pass else f"Harga ${price:.2f} < $5.00 (Penny Stock ditolak)"
+            "detail": f"Price ${price:.2f} >= $5.00" if r4_pass else f"Price ${price:.2f} < $5.00 (Penny Stock rejected)"
         })
         if not r4_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 4: Harga saham di bawah $5.00"
+            rejection_reason = "Rule 4 Violation: Stock price below $5.00"
 
         # Rule 5: Liquidity Guard (<= 1.0% ADV20)
         adv_limit = adv_20 * 0.01 if adv_20 > 0 else 0
@@ -801,11 +801,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 5: Liquidity Guard (<= 1.0% ADV20)",
             "passed": r5_pass,
-            "detail": f"{quantity} unit <= 1.0% ADV20 ({adv_limit:,.0f} unit)" if r5_pass else f"Pesanan melebihi 1.0% ADV20 ({adv_limit:,.0f})"
+            "detail": f"{quantity} shares <= 1.0% ADV20 ({adv_limit:,.0f} shares)" if r5_pass else f"Order exceeds 1.0% ADV20 ({adv_limit:,.0f})"
         })
         if not r5_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 5: Kuantiti pesanan melebihi 1.0% ADV20"
+            rejection_reason = "Rule 5 Violation: Order quantity exceeds 1.0% ADV20"
 
         # Rule 6: Market Time Window (DAY: 09:45 - 15:45 NY, SWING: 09:30 - 16:00 NY)
         r6_pass = True
@@ -818,11 +818,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": f"Rule 6: Market Window {window_label}",
             "passed": r6_pass,
-            "detail": f"Masa NY {now_ny.strftime('%H:%M:%S')} dalam tingkap dagangan" if r6_pass else f"Luar tingkap waktu pasaran {now_ny.strftime('%H:%M:%S')}"
+            "detail": f"NY time {now_ny.strftime('%H:%M:%S')} within trading window" if r6_pass else f"Outside market trading window {now_ny.strftime('%H:%M:%S')}"
         })
         if not r6_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Pelanggaran Rule 6: Di luar waktu dagangan {window_label}"
+            rejection_reason = f"Rule 6 Violation: Outside trading window {window_label}"
 
         # Rule 7: Idempotency Key
         r7_pass = True
@@ -833,11 +833,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 7: Idempotency Key (Unique UUIDv4)",
             "passed": r7_pass,
-            "detail": f"UUID {client_order_id[:8]}... unik & disahkan"
+            "detail": f"UUID {client_order_id[:8]}... unique & verified"
         })
         if not r7_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 7: Kunci ketakberubahan (idempotency) bertindih"
+            rejection_reason = "Rule 7 Violation: Duplicate idempotency key"
 
         # Rule 8: Kill-Switch & OpenD Gateway Alive
         client = get_moomoo_client()
@@ -846,11 +846,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 8: Kill-Switch & OpenD Alive (Fail-Closed)",
             "passed": r8_pass,
-            "detail": f"OpenD status: {opend_status} (Kill-switch: OFF)" if r8_pass else f"OpenD tidak disambung ({opend_status})"
+            "detail": f"OpenD status: {opend_status} (Kill-switch: OFF)" if r8_pass else f"OpenD not connected ({opend_status})"
         })
         if not r8_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Pelanggaran Rule 8: Sambungan broker OpenD terputus ({opend_status})"
+            rejection_reason = f"Rule 8 Violation: Broker OpenD connection lost ({opend_status})"
 
         # Kawalan Kedudukan Aktif: Elak pembelian berulang bagi kaunter yang sama
         active_order_count = 0
@@ -870,31 +870,31 @@ class AgentPipeline:
         allow_scale_in = bool(candidate.get("allow_scale_in"))
         r_dedup_pass = (active_order_count == 0) or allow_scale_in
         if allow_scale_in and active_order_count > 0:
-            dedup_detail = f"Penambahan posisi (scale-in) dibenarkan untuk kaunter pegangan sedia ada ({active_order_status})"
+            dedup_detail = f"Position addition (scale-in) permitted for existing holding ({active_order_status})"
         elif r_dedup_pass:
-            dedup_detail = "Tiada pesanan aktif / posisi terbuka bagi simbol ini"
+            dedup_detail = "No active order / open position for this symbol"
         else:
-            dedup_detail = f"Pesanan/posisi sedia ada aktif ({active_order_status}). Pembelian berulang disekat."
+            dedup_detail = f"Existing order/position active ({active_order_status}). Repeat buy blocked."
 
         rule_checks.append({
-            "rule": "Kawalan Kedudukan Aktif (Elak Pembelian Berulang)",
+            "rule": "Active Position Control (Avoid Duplicate Buys)",
             "passed": r_dedup_pass,
             "detail": dedup_detail
         })
         if not r_dedup_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Simbol {symbol} telah mempunyai pesanan aktif/posisi terbuka ({active_order_status}). Pembelian berulang disekat."
+            rejection_reason = f"Symbol {symbol} already has active order/open position ({active_order_status}). Repeat buy blocked."
 
         # Kawalan Mod Jeda (Pause Pembelian Baharu): Pengguna menjeda belian (hanya analisis & pantau)
         is_buying_paused = self.get_pause_buying_status()
         rule_checks.append({
-            "rule": "Kawalan Mod Jeda (Pause Pembelian Baharu)",
+            "rule": "Pause Mode Control (Pause New Buys)",
             "passed": not is_buying_paused,
-            "detail": "Pembelian aktif dibenarkan" if not is_buying_paused else "Pembelian baharu DIJEDA (Mod Pantau: Analisis & Jaga Kaunter Sahaja)"
+            "detail": "Active buying permitted" if not is_buying_paused else "New buys PAUSED (Watch Mode: Analysis & Position Monitoring Only)"
         })
         if is_buying_paused and all_passed:
             all_passed = False
-            rejection_reason = "Pembelian baharu dijeda oleh pengguna (Mod Pantau Sahaja: Analisis & Jaga Kaunter Sedia Ada)"
+            rejection_reason = "New buys paused by user (Watch Mode Only: Analysis & Monitoring Existing Holdings)"
 
         order_dict = order.model_dump()
         return {
@@ -911,7 +911,7 @@ class AgentPipeline:
             "order_request": order_dict,
             "rule_checks": rule_checks,
             "notes": (
-                f"[{mode} | {time_in_force}] Audit Danial: {'LULUS 8/8 peraturan risiko & kawalan posisi unik' if all_passed else 'DITOLAK - ' + rejection_reason}."
+                f"[{mode} | {time_in_force}] Danial Audit: {'PASSED 8/8 risk rules & unique position guard' if all_passed else 'REJECTED - ' + rejection_reason}."
             )
         }
 
