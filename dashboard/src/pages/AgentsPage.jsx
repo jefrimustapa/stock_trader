@@ -1461,6 +1461,50 @@ export function AgentsPage({ screenerConfig }) {
                 </Box>
               )}
 
+              {thesisModalOrder.thesis_detail?.tariq && Object.keys(thesisModalOrder.thesis_detail.tariq).length > 0 && (
+                <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#03c3ec', mb: 0.5 }}>
+                    L1 Tariq Technical Analysis
+                  </Typography>
+                  <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 0.75 }}>
+                    <Chip label={`Score: ${thesisModalOrder.thesis_detail.tariq.s_tech || 'N/A'}/100`} size="small" sx={{ fontWeight: 600, fontSize: '0.72rem' }} />
+                    {thesisModalOrder.thesis_detail.tariq.wyckoff_phase && (
+                      <Chip label={`Wyckoff: ${thesisModalOrder.thesis_detail.tariq.wyckoff_phase}`} size="small" variant="outlined" sx={{ fontWeight: 600, fontSize: '0.72rem' }} />
+                    )}
+                    {thesisModalOrder.thesis_detail.tariq.structural_breakdown && (
+                      <Chip label="Structural Breakdown" size="small" color="error" sx={{ fontWeight: 700, fontSize: '0.72rem' }} />
+                    )}
+                    {thesisModalOrder.thesis_detail.tariq.support_level && (
+                      <Chip label={`Support: $${thesisModalOrder.thesis_detail.tariq.support_level}`} size="small" variant="outlined" sx={{ fontSize: '0.72rem' }} />
+                    )}
+                    {thesisModalOrder.thesis_detail.tariq.resistance_level && (
+                      <Chip label={`Resistance: $${thesisModalOrder.thesis_detail.tariq.resistance_level}`} size="small" variant="outlined" sx={{ fontSize: '0.72rem' }} />
+                    )}
+                  </Box>
+                  {thesisModalOrder.thesis_detail.tariq.notes && (
+                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
+                      {thesisModalOrder.thesis_detail.tariq.notes}
+                    </Typography>
+                  )}
+                </Box>
+              )}
+
+              {thesisModalOrder.thesis_detail?.nawwar && Object.keys(thesisModalOrder.thesis_detail.nawwar).length > 0 && (
+                <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#ffab00', mb: 0.5 }}>
+                    L1 Nawwar Sentiment & Macro
+                  </Typography>
+                  <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
+                    Sentiment: <strong>{thesisModalOrder.thesis_detail.nawwar.sentiment_label || 'NEUTRAL'}</strong> (Score: {thesisModalOrder.thesis_detail.nawwar.s_sent_norm || 'N/A'}/100)
+                  </Typography>
+                  {thesisModalOrder.thesis_detail.nawwar.notes && (
+                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
+                      {thesisModalOrder.thesis_detail.nawwar.notes}
+                    </Typography>
+                  )}
+                </Box>
+              )}
+
               {thesisModalOrder.thesis_detail?.danial && Object.keys(thesisModalOrder.thesis_detail.danial).length > 0 && (
                 <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.success.main, mb: 0.5 }}>
@@ -1477,8 +1521,12 @@ export function AgentsPage({ screenerConfig }) {
                 </Box>
               )}
 
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary' }}>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary', p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5 }}>
                 <div>Order Ref: <code style={{ fontFamily: 'monospace' }}>{thesisModalOrder.order_id || thesisModalOrder.client_order_id}</code></div>
+                <div>Execution Status: <strong>{thesisModalOrder.status}</strong> @ <strong>${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}</strong> ({thesisModalOrder.quantity} shares)</div>
+                {thesisModalOrder.cost_price && (
+                  <div>Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | Realized P&L: <strong style={{ color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '#71dd37' : '#ff3e1d' }}>{Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)</strong></div>
+                )}
                 {thesisModalOrder.buy_order_ref && (
                   <div>Linked Buy Reference: <code style={{ fontFamily: 'monospace' }}>{thesisModalOrder.buy_order_ref}</code></div>
                 )}
