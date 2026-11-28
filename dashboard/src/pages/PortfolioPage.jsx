@@ -1205,11 +1205,11 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     L2 Haziq Strategy Synthesis
                   </Typography>
                   <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
-                    Composite Score: <strong>{thesisModalTrade.thesis_detail.haziq.composite_score?.toFixed(1) || 'N/A'}</strong> | Mode: <strong>{thesisModalTrade.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
+                    Composite Score: <strong>{(thesisModalTrade.thesis_detail.haziq.composite_score ?? thesisModalTrade.thesis_detail.haziq.s_total) != null ? Number(thesisModalTrade.thesis_detail.haziq.composite_score ?? thesisModalTrade.thesis_detail.haziq.s_total).toFixed(1) : 'N/A'}</strong> | Mode: <strong>{thesisModalTrade.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
                   </Typography>
-                  {thesisModalTrade.thesis_detail.haziq.rationale && (
-                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic' }}>
-                      "{thesisModalTrade.thesis_detail.haziq.rationale}"
+                  {(thesisModalTrade.thesis_detail.haziq.rationale || thesisModalTrade.thesis_detail.haziq.thesis) && (
+                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic', mt: 0.5 }}>
+                      "{thesisModalTrade.thesis_detail.haziq.rationale || thesisModalTrade.thesis_detail.haziq.thesis}"
                     </Typography>
                   )}
                 </Box>

@@ -181,6 +181,37 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         aapl_exit = next(o for o in orders if o["order_id"] == "ORD_AAPL_01")
         self.assertIn("Manual Liquidation", aapl_exit["thesis"])
 
+    def test_haziq_s_total_and_thesis_fallback_for_composite_score(self):
+        """Verify that when deliberations record s_total instead of composite_score, it is normalized."""
+        with self.pipeline._get_connection() as conn:
+            conn.execute("""
+                INSERT INTO agent_deliberations (
+                    cycle_id, symbol, timestamp, stage_reached, final_decision,
+                    tariq_analysis, nawwar_analysis, haziq_synthesis, danial_audit,
+                    order_id, client_order_id
+                ) VALUES 
+                ('CYC_STOTAL', 'US.TEST', '2026-11-28 10:00:00', 'L2_EARLY_EXIT', 'AGENT_EARLY_EXIT_DISPATCHED',
+                 '{}', '{}', '{"s_total": 73.11, "trading_mode": "DAY", "thesis": "Vol breakout exit"}', '{}',
+                 'ORD_TEST_01', 'CLI_TEST_01')
+            """)
+            conn.execute("""
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side,
+                    quantity, entry_price, stop_loss_price, take_profit_price,
+                    status, opend_status, message, time_in_force, trading_mode, source, created_at
+                ) VALUES 
+                ('CLI_TEST_01', 'ORD_TEST_01', 'CYC_STOTAL', 'US.TEST', 'SELL', 5, 35.0, 33.0, 38.0,
+                 'FILLED', 'SUBMITTED', 'Exit', 'DAY', 'DAY', 'AGENT_EARLY_EXIT', '2026-11-28 10:05:00')
+            """)
+            conn.commit()
+
+        orders = self.pipeline.get_paper_orders(limit=10, symbol="TEST")
+        o = next(ord for ord in orders if ord["order_id"] == "ORD_TEST_01")
+        hz = o.get("thesis_detail", {}).get("haziq", {})
+        self.assertEqual(hz.get("composite_score"), 73.11)
+        self.assertEqual(hz.get("s_total"), 73.11)
+        self.assertEqual(hz.get("rationale"), "Vol breakout exit")
+
     # =========================================================================
     # 3. AC 4: Server-Side Pagination Boundaries & Filters
     # =========================================================================

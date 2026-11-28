@@ -1981,7 +1981,19 @@ class AgentPipeline:
             source = str(order_row.get("source") or "")
             msg = str(order_row.get("message") or "")
             side = str(order_row.get("order_side") or "").upper()
-            haziq = delib.get("haziq", {}) if delib else {}
+            haziq = dict(delib.get("haziq", {})) if delib else {}
+            if haziq:
+                c_score = haziq.get("composite_score")
+                if c_score is None:
+                    c_score = haziq.get("s_total")
+                if c_score is not None:
+                    try:
+                        haziq["composite_score"] = float(c_score)
+                        haziq["s_total"] = float(c_score)
+                    except (ValueError, TypeError):
+                        pass
+                if not haziq.get("rationale") and haziq.get("thesis"):
+                    haziq["rationale"] = haziq["thesis"]
 
             if source == "AGENT_EARLY_EXIT" or "AGENT_EARLY_EXIT" in msg or "Early Threat Exit" in msg:
                 summary = "Early Threat Exit by Haziq: Risk mitigated"
@@ -1992,8 +2004,8 @@ class AgentPipeline:
             elif source == "MANUAL_LIQUIDATION" or "MANUAL_LIQUIDATION" in msg:
                 summary = "Manual Liquidation / Portfolio Exit"
             elif side == "BUY":
-                if haziq and haziq.get("composite_score"):
-                    score = haziq.get("composite_score")
+                score = haziq.get("composite_score") or haziq.get("s_total")
+                if haziq and score:
                     mode = haziq.get("trading_mode", "DAY")
                     summary = f"Haziq Synthesis (Score: {score:.1f}, {mode}): Approved by Danial Hard Rules"
                 elif msg and msg != "OK":

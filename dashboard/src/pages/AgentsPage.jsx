@@ -1358,16 +1358,16 @@ export function AgentsPage({ screenerConfig }) {
                     L2 Haziq Strategy Synthesis
                   </Typography>
                   <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
-                    Composite Score: <strong>{thesisModalOrder.thesis_detail.haziq.composite_score?.toFixed(1) || 'N/A'}</strong> | Mode: <strong>{thesisModalOrder.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
+                    Composite Score: <strong>{(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total) != null ? Number(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total).toFixed(1) : 'N/A'}</strong> | Mode: <strong>{thesisModalOrder.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
                   </Typography>
                   {thesisModalOrder.thesis_detail.haziq.entry_price && (
                     <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
                       Price at Analysis: <strong>${Number(thesisModalOrder.thesis_detail.haziq.entry_price).toFixed(2)}</strong>
                     </Typography>
                   )}
-                  {thesisModalOrder.thesis_detail.haziq.rationale && (
-                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic' }}>
-                      "{thesisModalOrder.thesis_detail.haziq.rationale}"
+                  {(thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis) && (
+                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic', mt: 0.5 }}>
+                      "{thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis}"
                     </Typography>
                   )}
                 </Box>
