@@ -50,6 +50,8 @@ import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import PauseCircleOutlineIcon from '@mui/icons-material/PauseCircleOutline';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import CloseIcon from '@mui/icons-material/Close';
+import ShowChartIcon from '@mui/icons-material/ShowChart';
+import { KlineDrawer } from '../components/KlineDrawer';
 import { sneatTokens } from '../theme';
 
 export function AgentsPage({ screenerConfig }) {
@@ -79,6 +81,47 @@ export function AgentsPage({ screenerConfig }) {
   const [ordersTotal, setOrdersTotal] = useState(0);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [thesisModalOrder, setThesisModalOrder] = useState(null);
+
+  // K-Line Chart Drawer & Live Price state
+  const [chartDrawerOpen, setChartDrawerOpen] = useState(false);
+  const [selectedChartStock, setSelectedChartStock] = useState(null);
+  const [modalCurrentPrice, setModalCurrentPrice] = useState(null);
+  const [modalPriceLoading, setModalPriceLoading] = useState(false);
+
+  const handleOpenChart = (symbol, price) => {
+    setSelectedChartStock({
+      symbol,
+      name: symbol,
+      price: price || 0,
+    });
+    setChartDrawerOpen(true);
+  };
+
+  useEffect(() => {
+    if (!thesisModalOrder?.symbol) {
+      setModalCurrentPrice(null);
+      return;
+    }
+    let active = true;
+    setModalPriceLoading(true);
+    fetch(`/api/kline?symbol=${encodeURIComponent(thesisModalOrder.symbol)}&interval=day&num=10`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && data?.candles?.length > 0) {
+          const latest = data.candles[data.candles.length - 1];
+          if (latest && latest.close != null) {
+            setModalCurrentPrice(latest.close);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setModalPriceLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [thesisModalOrder]);
 
   useEffect(() => {
     if (screenerConfig?.agent_orders_per_page) {
@@ -1124,7 +1167,20 @@ export function AgentsPage({ screenerConfig }) {
                           <TableCell sx={{ fontWeight: 600, fontFamily: 'monospace' }}>
                             {ord.order_id || ord.client_order_id?.substring(0, 8)}
                           </TableCell>
-                          <TableCell sx={{ fontWeight: 700 }}>{ord.symbol}</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                              <span>{ord.symbol}</span>
+                              <Tooltip title={`Buka Graf K-Line untuk ${ord.symbol}`}>
+                                <IconButton
+                                  size="small"
+                                  onClick={() => handleOpenChart(ord.symbol, ord.entry_price || ord.price)}
+                                  sx={{ p: 0.25, color: 'primary.main', opacity: 0.7, '&:hover': { opacity: 1 } }}
+                                >
+                                  <ShowChartIcon sx={{ fontSize: 16 }} />
+                                </IconButton>
+                              </Tooltip>
+                            </Box>
+                          </TableCell>
                           <TableCell>
                             <Chip
                               label={ord.order_side || ord.side || 'BUY'}
@@ -1329,26 +1385,37 @@ export function AgentsPage({ screenerConfig }) {
                 <Typography variant="body1" sx={{ fontWeight: 700, color: 'text.primary', mt: 0.25 }}>
                   {thesisModalOrder.thesis || thesisModalOrder.message || 'Paper Order Executed'}
                 </Typography>
-                <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap' }}>
-                  <Chip
-                    label={`Side: ${thesisModalOrder.order_side || thesisModalOrder.side || 'BUY'}`}
-                    size="small"
-                    sx={{ fontWeight: 600 }}
-                  />
-                  <Chip
-                    label={`Source: ${thesisModalOrder.source || 'AGENT_PIPELINE'}`}
-                    size="small"
-                    variant="outlined"
-                    sx={{ fontWeight: 600 }}
-                  />
-                  {thesisModalOrder.cycle_id && (
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 1, flexWrap: 'wrap', gap: 1 }}>
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                     <Chip
-                      label={`Cycle: ${thesisModalOrder.cycle_id}`}
+                      label={`Side: ${thesisModalOrder.order_side || thesisModalOrder.side || 'BUY'}`}
+                      size="small"
+                      sx={{ fontWeight: 600 }}
+                    />
+                    <Chip
+                      label={`Source: ${thesisModalOrder.source || 'AGENT_PIPELINE'}`}
                       size="small"
                       variant="outlined"
-                      sx={{ fontFamily: 'monospace', fontSize: '0.72rem' }}
+                      sx={{ fontWeight: 600 }}
                     />
-                  )}
+                    {thesisModalOrder.cycle_id && (
+                      <Chip
+                        label={`Cycle: ${thesisModalOrder.cycle_id}`}
+                        size="small"
+                        variant="outlined"
+                        sx={{ fontFamily: 'monospace', fontSize: '0.72rem' }}
+                      />
+                    )}
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<ShowChartIcon />}
+                    onClick={() => handleOpenChart(thesisModalOrder.symbol, modalCurrentPrice || thesisModalOrder.entry_price || thesisModalOrder.price)}
+                    sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.78rem' }}
+                  >
+                    Buka Graf K-Line
+                  </Button>
                 </Box>
               </Box>
 
@@ -1360,11 +1427,32 @@ export function AgentsPage({ screenerConfig }) {
                   <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
                     Composite Score: <strong>{(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total) != null ? Number(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total).toFixed(1) : 'N/A'}</strong> | Mode: <strong>{thesisModalOrder.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
                   </Typography>
-                  {thesisModalOrder.thesis_detail.haziq.entry_price && (
-                    <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
-                      Price at Analysis: <strong>${Number(thesisModalOrder.thesis_detail.haziq.entry_price).toFixed(2)}</strong>
-                    </Typography>
-                  )}
+
+                  <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1.5, my: 1, p: 1.25, bgcolor: 'background.paper', borderRadius: 1.5 }}>
+                    <div>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                        Price at Analysis
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                        {thesisModalOrder.thesis_detail.haziq.entry_price ? `$${Number(thesisModalOrder.thesis_detail.haziq.entry_price).toFixed(2)}` : 'N/A'}
+                      </Typography>
+                    </div>
+                    <div>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                        Price Semasa (Live)
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 700, color: sneatTokens.primary.main }}>
+                        {modalPriceLoading ? (
+                          <CircularProgress size={12} sx={{ verticalAlign: 'middle' }} />
+                        ) : modalCurrentPrice != null ? (
+                          `$${Number(modalCurrentPrice).toFixed(2)}`
+                        ) : (
+                          '-'
+                        )}
+                      </Typography>
+                    </div>
+                  </Box>
+
                   {(thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis) && (
                     <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic', mt: 0.5 }}>
                       "{thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis}"
@@ -1402,12 +1490,27 @@ export function AgentsPage({ screenerConfig }) {
             </Box>
           )}
         </DialogContent>
-        <DialogActions sx={{ px: 2.5, py: 1.5 }}>
+        <DialogActions sx={{ px: 2.5, py: 1.5, justifyContent: 'space-between' }}>
+          <Button
+            startIcon={<ShowChartIcon />}
+            onClick={() => handleOpenChart(thesisModalOrder?.symbol, modalCurrentPrice || thesisModalOrder?.entry_price || thesisModalOrder?.price)}
+            variant="outlined"
+            size="small"
+            sx={{ textTransform: 'none', fontWeight: 600 }}
+          >
+            Lihat Graf K-Line
+          </Button>
           <Button onClick={() => setThesisModalOrder(null)} variant="contained" size="small" sx={{ textTransform: 'none', fontWeight: 600 }}>
             Close
           </Button>
         </DialogActions>
       </Dialog>
+
+      <KlineDrawer
+        open={chartDrawerOpen}
+        onClose={() => setChartDrawerOpen(false)}
+        stock={selectedChartStock}
+      />
     </Box>
   );
 }
