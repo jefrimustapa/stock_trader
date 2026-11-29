@@ -132,7 +132,8 @@ class TestPaperTradingPipelineE2E(unittest.TestCase):
                 "rs_spy": 1.5,
                 "lane": "MOMENTUM",
                 "lane_score": 90.0,
-                "setup_metrics": {"dist_to_52w_high_pct": 1.0}
+                "setup_metrics": {"dist_to_52w_high_pct": 1.0},
+                "news_items": [{"title": "Penny stock reports record surge in revenue and profit growth"}]
             }
         ]
 

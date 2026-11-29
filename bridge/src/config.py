@@ -59,6 +59,34 @@ class BridgeConfig:
     MOOMOO_INCLUDE_STAMP_DUTY: bool = os.getenv("MOOMOO_INCLUDE_STAMP_DUTY", "true").lower() in ("true", "1", "yes")
     MOOMOO_USD_MYR_RATE: float = float(os.getenv("MOOMOO_USD_MYR_RATE", "4.45"))
 
+    # External News & Corporate Buyout Screening (Issue #41 / HOM-428 / HOM-429)
+    FINNHUB_API_KEY: str = os.getenv("FINNHUB_API_KEY", "")
+    SEC_EDGAR_USER_AGENT: str = os.getenv(
+        "SEC_EDGAR_USER_AGENT",
+        "StockTrader/1.0 (contact@julietmike.net)"
+    )
+    BUYOUT_KEYWORDS: list = [
+        "go private",
+        "going private",
+        "buyout",
+        "cash tender",
+        "tender offer",
+        "acquisition agreement",
+        "merger agreement",
+        "cash offer of",
+        "to be acquired for",
+        "definitive agreement to be acquired",
+        "all-cash transaction",
+        "take private",
+        "acquired by",
+        "agrees to acquire",
+        "agree to acquire",
+        "agreement to acquire",
+    ]
+    BUYOUT_PRICE_CEILING_MARGIN_PCT: float = float(
+        os.getenv("BUYOUT_PRICE_CEILING_MARGIN_PCT", "0.02")
+    )
+
     @classmethod
     def get_trading_mode(cls) -> str:
         """
