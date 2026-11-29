@@ -184,17 +184,18 @@ export function AgentsPage({ screenerConfig }) {
     fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter);
   }, [fetchOrders, ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter]);
 
-  const handleFilterByOrderRef = useCallback((refId) => {
+  const handleFilterByOrderRef = useCallback((refId, targetSide = null) => {
     if (!refId) return;
     if (thesisModalOrder) setThesisModalOrder(null);
     const cleanRef = String(refId).trim();
+    const desiredSide = targetSide || 'all';
     setOrdersSearch(cleanRef);
     setOrdersFilter('all');
-    setOrdersSideFilter('all');
+    setOrdersSideFilter(desiredSide);
     setOrdersQtyFilter('all');
     setOrdersPnlFilter('all');
     setOrdersPage(0);
-    fetchOrders(0, rowsPerPage, 'all', cleanRef, 'all', 'all', 'all');
+    fetchOrders(0, rowsPerPage, 'all', cleanRef, desiredSide, 'all', 'all');
   }, [fetchOrders, rowsPerPage, thesisModalOrder]);
 
   const fetchPauseBuying = useCallback(async () => {
@@ -1375,7 +1376,7 @@ export function AgentsPage({ screenerConfig }) {
                                         component="span"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          handleFilterByOrderRef(ord.buy_order_ref);
+                                          handleFilterByOrderRef(ord.buy_order_ref, 'BUY');
                                         }}
                                         sx={{
                                           fontSize: '0.68rem',
@@ -1749,7 +1750,7 @@ export function AgentsPage({ screenerConfig }) {
                         <Link
                           component="button"
                           variant="body2"
-                          onClick={() => handleFilterByOrderRef(thesisModalOrder.order_id || thesisModalOrder.client_order_id)}
+                          onClick={() => handleFilterByOrderRef(thesisModalOrder.order_id || thesisModalOrder.client_order_id, (thesisModalOrder.order_side || thesisModalOrder.side || '').toUpperCase() === 'BUY' ? 'BUY' : ((thesisModalOrder.order_side || thesisModalOrder.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'all'))}
                           sx={{
                             fontFamily: 'monospace',
                             fontWeight: 700,
@@ -1776,7 +1777,7 @@ export function AgentsPage({ screenerConfig }) {
                           <Link
                             component="button"
                             variant="body2"
-                            onClick={() => handleFilterByOrderRef(thesisModalOrder.buy_order_ref)}
+                            onClick={() => handleFilterByOrderRef(thesisModalOrder.buy_order_ref, 'BUY')}
                             sx={{
                               fontFamily: 'monospace',
                               fontWeight: 700,

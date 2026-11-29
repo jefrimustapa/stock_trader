@@ -366,10 +366,11 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         self.assertTrue(all("NVDA" in o["symbol"] for o in res_sym["orders"]))
         self.assertGreaterEqual(res_sym["total"], 3)
 
-        # 2. Search by order ID (matches the order and any linked ref)
+        # 2. Search by order ID (matches the exact order only, not sell orders via buy_order_ref)
         res_id = self.pipeline.get_paper_orders(search="ORD_NVDA_01", return_meta=True)
-        self.assertGreaterEqual(res_id["total"], 1)
-        self.assertTrue(any(o.get("order_id") == "ORD_NVDA_01" for o in res_id["orders"]))
+        self.assertEqual(res_id["total"], 1)
+        self.assertEqual(res_id["orders"][0]["order_id"], "ORD_NVDA_01")
+        self.assertEqual(res_id["orders"][0]["order_side"], "BUY")
 
         # 3. Search by thesis/message keyword
         res_kw = self.pipeline.get_paper_orders(search="momentum", return_meta=True)

@@ -2369,17 +2369,16 @@ class AgentPipeline:
             bare_sym = sym.split(".")[-1]
             prefixed_sym = f"US.{bare_sym}"
 
-            # 1. Search filter (symbol, order id, client order id, buy ref, thesis/message)
+            # 1. Search filter (symbol, order id, client order id, thesis/message/rationale)
             if search and search.strip():
                 q = search.strip().upper()
                 ord_id_str = str(o.get("order_id") or "").upper()
                 client_id_str = str(o.get("client_order_id") or "").upper()
-                buy_ref_str = str(o.get("buy_order_ref") or "").upper()
                 thesis_str = str(o.get("thesis") or "").upper()
                 msg_str = str(o.get("message") or "").upper()
                 rationale_str = str(o.get("trade_rationale") or "").upper()
                 if (q not in sym and q not in bare_sym and q not in ord_id_str
-                        and q not in client_id_str and q not in buy_ref_str
+                        and q not in client_id_str
                         and q not in thesis_str and q not in msg_str
                         and q not in rationale_str):
                     continue
