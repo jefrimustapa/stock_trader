@@ -56,6 +56,28 @@ def get_agent_activity(
         )
 
 
+@router.get("/deliberations")
+def get_agent_deliberations(
+    cycle_id: Optional[str] = Query(None, description="Optional simulation cycle ID"),
+    symbol: Optional[str] = Query(None, description="Optional stock symbol (e.g. US.DSGR or DSGR)"),
+    limit: int = Query(50, ge=1, le=100, description="Max deliberation records to return"),
+    caller: str = Depends(authenticate_request)
+):
+    """
+    Returns agent deliberations with full transparency into Nawwar news source,
+    news confidence level, and corporate buyout screening status.
+    """
+    try:
+        pipeline = get_agent_pipeline()
+        return pipeline.get_deliberations(cycle_id=cycle_id, symbol=symbol, limit=limit)
+    except Exception as e:
+        logger.error("Error retrieving agent deliberations: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch deliberations: {str(e)}"
+        )
+
+
 @router.post("/simulate-run")
 def trigger_simulate_run(
     payload: Optional[SimulateRunRequest] = None,

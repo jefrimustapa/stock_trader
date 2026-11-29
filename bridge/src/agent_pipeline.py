@@ -11,9 +11,13 @@ Enforces multi-tier agent decision architecture:
 import json
 import logging
 import math
+import re
 import sqlite3
 import threading
+import urllib.error
+import urllib.request
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -395,6 +399,165 @@ class AgentPipeline:
     # =========================================================================
     # L1: Nawwar (Sentiment & Macro Scout)
     # =========================================================================
+    def _fetch_external_news(self, symbol: str, clean_ticker: str) -> List[Dict[str, Any]]:
+        """
+        Fetches external news feeds when Moomoo broker news is unavailable.
+        - Tier 2: Yahoo Finance RSS feed (zero-config, real-time).
+        - Tier 4: Finnhub Company News API (when FINNHUB_API_KEY is configured).
+        Fails safely on network timeout or error without throwing 500.
+        """
+        news_items: List[Dict[str, Any]] = []
+
+        # 1. Tier 2: Yahoo Finance RSS
+        try:
+            ticker_encoded = clean_ticker.strip().upper()
+            rss_url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker_encoded}"
+            req = urllib.request.Request(
+                rss_url,
+                headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT}
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                content = resp.read()
+                root = ET.fromstring(content)
+                for item in root.findall(".//item"):
+                    t_elem = item.find("title")
+                    l_elem = item.find("link")
+                    d_elem = item.find("pubDate")
+                    title = t_elem.text.strip() if t_elem is not None and t_elem.text else ""
+                    link = l_elem.text.strip() if l_elem is not None and l_elem.text else ""
+                    pub_date = d_elem.text.strip() if d_elem is not None and d_elem.text else ""
+                    if title:
+                        news_items.append({
+                            "title": title,
+                            "url": link,
+                            "pub_date": pub_date,
+                            "source": "YAHOO_RSS"
+                        })
+        except Exception as e:
+            logger.warning("[Nawwar] Yahoo Finance RSS fetch failed for %s (%s): %s", symbol, clean_ticker, e)
+
+        # 2. Tier 4: Finnhub API (Optional)
+        if BridgeConfig.FINNHUB_API_KEY and BridgeConfig.FINNHUB_API_KEY.strip():
+            try:
+                today = datetime.now(timezone.utc).date()
+                from_date = (today - timedelta(days=7)).strftime("%Y-%m-%d")
+                to_date = today.strftime("%Y-%m-%d")
+                finnhub_url = (
+                    f"https://finnhub.io/api/v1/company-news?"
+                    f"symbol={clean_ticker.strip().upper()}&from={from_date}&to={to_date}"
+                    f"&token={BridgeConfig.FINNHUB_API_KEY.strip()}"
+                )
+                req_finn = urllib.request.Request(
+                    finnhub_url,
+                    headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT}
+                )
+                with urllib.request.urlopen(req_finn, timeout=5.0) as resp:
+                    raw_json = resp.read().decode("utf-8")
+                    data = json.loads(raw_json)
+                    if isinstance(data, list):
+                        for item in data[:5]:
+                            headline = item.get("headline") or ""
+                            url = item.get("url") or ""
+                            if headline:
+                                news_items.append({
+                                    "title": headline,
+                                    "url": url,
+                                    "pub_date": str(item.get("datetime", "")),
+                                    "source": "FINNHUB"
+                                })
+            except Exception as e:
+                logger.warning("[Nawwar] Finnhub news fetch failed for %s (%s): %s", symbol, clean_ticker, e)
+
+        return news_items
+
+    def _screen_corporate_buyout(
+        self,
+        symbol: str,
+        news_items: List[Dict[str, Any]],
+        current_price: float
+    ) -> Dict[str, Any]:
+        """
+        Screens news headlines for M&A / buyout agreements, go-private proposals,
+        and cash tender offers. If a cash offer ceiling is identified and current price
+        is within or exceeds the offer ceiling margin, triggers a HARD_BLOCK.
+        """
+        keywords_matched: List[str] = []
+        matched_headline: Optional[str] = None
+        offer_price: Optional[float] = None
+
+        price_patterns = [
+            r'(?:for|at|of)\s*\$\s*([0-9]+(?:\.[0-9]+)?)\s*(?:per share|in cash|cash|\b)',
+            r'\$\s*([0-9]+(?:\.[0-9]+)?)\s*(?:per share\s+(?:in\s+)?cash|per share|in cash)',
+            r'(?:offer|acquisition|buyout|price)\s+(?:of|at|for)?\s*\$\s*([0-9]+(?:\.[0-9]+)?)',
+            r'\$\s*([0-9]+(?:\.[0-9]+)?)\s*(?:cash tender|tender offer|buyout)',
+        ]
+
+        for item in news_items:
+            title = (item.get("title") or "")
+            summary = (item.get("summary") or "")
+            text_lower = f"{title} {summary}".lower()
+
+            item_keywords = [kw for kw in BridgeConfig.BUYOUT_KEYWORDS if kw in text_lower]
+            if item_keywords:
+                for kw in item_keywords:
+                    if kw not in keywords_matched:
+                        keywords_matched.append(kw)
+                if not matched_headline:
+                    matched_headline = title
+
+                # Try to extract cash offer price from headline/summary
+                if offer_price is None:
+                    for pat in price_patterns:
+                        m = re.search(pat, f"{title} {summary}", re.IGNORECASE)
+                        if m:
+                            try:
+                                offer_price = float(m.group(1))
+                                break
+                            except Exception:
+                                pass
+
+        buyout_detected = len(keywords_matched) > 0
+        buyout_hard_block = False
+        ceiling_price: Optional[float] = None
+        margin_pct = BridgeConfig.BUYOUT_PRICE_CEILING_MARGIN_PCT
+
+        if buyout_detected:
+            if offer_price is not None and offer_price > 0:
+                ceiling_price = round(offer_price * (1.0 - margin_pct), 4)
+                if current_price > 0 and current_price >= ceiling_price:
+                    buyout_hard_block = True
+                    reason = (
+                        f"HARD BLOCK: Corporate buyout cash ceiling reached, upside capped "
+                        f"($P={current_price:.2f} >= $P_ceiling={ceiling_price:.2f} of offer ${offer_price:.2f} "
+                        f"with {margin_pct * 100:.1f}% margin)"
+                    )
+                else:
+                    buyout_hard_block = False
+                    reason = (
+                        f"Corporate buyout detected with offer ${offer_price:.2f}. "
+                        f"Current price ${current_price:.2f} is below ceiling ${ceiling_price:.2f} (Upside remaining)."
+                    )
+            else:
+                buyout_hard_block = False
+                reason = (
+                    "Corporate buyout / M&A keyword detected without clear cash offer price. "
+                    "Flagged for review and downgraded to NEUTRAL."
+                )
+        else:
+            reason = "No corporate buyout or cash ceiling detected."
+
+        return {
+            "buyout_screened": True,
+            "buyout_detected": buyout_detected,
+            "buyout_hard_block": buyout_hard_block,
+            "offer_price": offer_price,
+            "ceiling_price": ceiling_price,
+            "keywords_found": keywords_matched,
+            "reason": reason,
+            "matched_headline": matched_headline,
+            "price_margin_pct": margin_pct
+        }
+
     def evaluate_nawwar_sentiment(self, candidate: Dict[str, Any], trading_mode: Optional[str] = None) -> Dict[str, Any]:
         """
         Nawwar evaluates news flow, earnings catalyst gate, and macro environment.
@@ -465,8 +628,9 @@ class AgentPipeline:
         news_items = candidate.get("news_items")
         news_headline = candidate.get("news_headline")
         news_url = candidate.get("news_url")
+        news_source = candidate.get("news_source") or ("CANDIDATE_PAYLOAD" if news_items else "NONE")
 
-        if not news_items and self.moomoo_client is not None:
+        if news_items is None and self.moomoo_client is not None:
             if not self.moomoo_client.is_connected():
                 self.moomoo_client.connect()
             if self.moomoo_client.is_connected():
@@ -474,11 +638,29 @@ class AgentPipeline:
                     news_resp = self.moomoo_client.get_news_for_symbol(symbol=symbol, max_count=5)
                     if news_resp.get("status") == "OK" and news_resp.get("items"):
                         news_items = news_resp["items"]
+                        news_source = "MOOMOO_OPEND"
                 except Exception as e:
                     logger.warning("Failed to fetch live news for %s: %s", symbol, e)
 
+        # Fallback to secondary external news feeds (Tier 2 Yahoo RSS & Tier 4 Finnhub)
+        if news_items is None:
+            external_news = self._fetch_external_news(symbol, clean_ticker)
+            if external_news:
+                news_items = external_news
+                news_source = external_news[0].get("source") or "EXTERNAL_NEWS"
+
+        # Determine news confidence
+        if not news_items or len(news_items) == 0:
+            news_confidence = "LOW_HEURISTIC_ONLY"
+            if news_source == "NONE":
+                news_source = "HEURISTIC_FALLBACK"
+        elif len(news_items) >= 3:
+            news_confidence = "HIGH"
+        else:
+            news_confidence = "MEDIUM"
+
         if news_items and len(news_items) > 0:
-            data_source = "MOOMOO_NEWS_REAL" if data_source == "HEURISTIC_MOCK" else f"{data_source}+NEWS_REAL"
+            data_source = f"{news_source}_REAL" if data_source == "HEURISTIC_MOCK" else f"{data_source}+{news_source}"
             news_headline = news_items[0].get("title", f"Latest News Coverage {clean_ticker}")
             news_url = news_items[0].get("url") or f"https://finance.yahoo.com/quote/{clean_ticker}/news/"
 
@@ -501,31 +683,54 @@ class AgentPipeline:
             raw_sent = 68.0 + headline_bias + min(15.0, max(-15.0, change_pct * 1.5))
             raw_sent = round(max(-100.0, min(100.0, raw_sent)), 1)
         else:
-            # Fallback heuristic from momentum and trend indicators
+            # Fallback heuristic when zero news found across broker & external tiers
             if not news_headline:
                 news_headline = f"Latest News & Market Sentiment {clean_ticker}"
             if not news_url:
                 news_url = f"https://finance.yahoo.com/quote/{clean_ticker}/news/"
-            raw_sent = 70.0 + min(25.0, change_pct * 3.0)
-            raw_sent = round(max(-100.0, min(100.0, raw_sent)), 1)
+            # Fallback raw sentiment is capped at neutral 50.0 (not +70.0)
+            raw_sent = round(max(-100.0, min(50.0, 50.0 + min(0.0, change_pct * 1.5))), 1)
+
+        # 3. Corporate Action & Buyout Screening Gate
+        current_price = float(candidate.get("price") or candidate.get("current_price") or candidate.get("close") or 0.0)
+        buyout_res = self._screen_corporate_buyout(symbol, news_items or [], current_price)
+
+        if buyout_res.get("buyout_detected"):
+            if not buyout_res.get("offer_price"):
+                # Buyout keyword detected but price ambiguous: downgrade to neutral
+                raw_sent = min(raw_sent, 45.0)
 
         sent_norm = normalize_sentiment(raw_sent)
 
-        # Earnings & macro gate check
+        # Earnings, macro & buyout gate check
         fomc_macro_risk = bool(candidate.get("fomc_macro_risk", False) or (mode == "SWING" and candidate.get("macro_calendar_risk", False)))
-        passed = (raw_sent >= 60.0) and (not earnings_within_gate) and (not fomc_macro_risk)
+        buyout_hard_block = bool(buyout_res.get("buyout_hard_block", False))
+        passed = (raw_sent >= 60.0) and (not earnings_within_gate) and (not fomc_macro_risk) and (not buyout_hard_block)
 
-        label = "BULLISH" if raw_sent >= 50.0 else ("BEARISH" if raw_sent <= -20.0 else "NEUTRAL")
+        if buyout_hard_block:
+            label = "HARD_BLOCK_BUYOUT"
+        elif raw_sent >= 50.0:
+            label = "BULLISH"
+        elif raw_sent <= -20.0:
+            label = "BEARISH"
+        else:
+            label = "NEUTRAL"
 
-        if earnings_within_gate:
+        if buyout_hard_block:
+            notes = (
+                f"[{mode}] S_sent={raw_sent:+0.1f} (Norm={sent_norm}/100, {label}, {news_source}). "
+                f"{buyout_res.get('reason')}. HARD BLOCK: Rejected immediately."
+            )
+        elif earnings_within_gate:
             notes = (
                 f"[{mode}] S_sent={raw_sent:+0.1f} (Norm={sent_norm}/100, {label}). "
                 f"HARD BLOCK: Earnings announcement within {earnings_gate_days} days ({earnings_date or 'imminent'}). Rejected immediately."
             )
         else:
             notes = (
-                f"[{mode}] S_sent={raw_sent:+0.1f} (Norm={sent_norm}/100, {label}, {data_source}). "
+                f"[{mode}] S_sent={raw_sent:+0.1f} (Norm={sent_norm}/100, {label}, {data_source}, Confidence: {news_confidence}). "
                 f"No earnings risk within {earnings_gate_days} days. {'Passed' if passed else 'Rejected by'} sentiment gate."
+                + (f" [{buyout_res.get('reason')}]" if buyout_res.get("buyout_detected") else "")
             )
 
         return {
@@ -546,6 +751,13 @@ class AgentPipeline:
             "news_url": news_url,
             "news_headline": news_headline,
             "news_count": len(news_items) if news_items else 0,
+            "news_source": news_source,
+            "news_confidence": news_confidence,
+            "buyout_screened": buyout_res.get("buyout_screened", True),
+            "buyout_detected": buyout_res.get("buyout_detected", False),
+            "buyout_hard_block": buyout_hard_block,
+            "buyout_offer_price": buyout_res.get("offer_price"),
+            "buyout_details": buyout_res,
             "data_source": data_source,
             "fail_fast": not passed,
             "notes": notes
@@ -1177,7 +1389,10 @@ class AgentPipeline:
                     final_decision = "REJECTED_TARIQ_TECHNICAL_SCORE"
                 elif not nawwar_res["passed"]:
                     stage_reached = "L1_SENTIMENT"
-                    final_decision = "REJECTED_NAWWAR_SENTIMENT_GATE"
+                    if nawwar_res.get("buyout_hard_block"):
+                        final_decision = "REJECTED_NAWWAR_BUYOUT_HARD_BLOCK"
+                    else:
+                        final_decision = "REJECTED_NAWWAR_SENTIMENT_GATE"
                 elif not haziq_res["passed"]:
                     stage_reached = "L2_STRATEGY"
                     final_decision = "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
@@ -1889,6 +2104,53 @@ class AgentPipeline:
                     "monitored_positions": latest_cycle_monitored,
                     "pause_buying": pause_buying
                 }
+            }
+
+    def get_deliberations(
+        self,
+        cycle_id: Optional[str] = None,
+        symbol: Optional[str] = None,
+        limit: int = 50
+    ) -> Dict[str, Any]:
+        """
+        Retrieves agent deliberations with full transparency into Nawwar news source,
+        news confidence level, and corporate buyout screening status.
+        """
+        with self._get_connection() as conn:
+            query = """
+                SELECT id, cycle_id, symbol, timestamp, stage_reached, final_decision,
+                       tariq_analysis, nawwar_analysis, haziq_synthesis, danial_audit,
+                       order_id, client_order_id
+                FROM agent_deliberations
+            """
+            params: List[Any] = []
+            clauses: List[str] = []
+            if cycle_id:
+                clauses.append("cycle_id = ?")
+                params.append(cycle_id)
+            if symbol:
+                clean_sym = symbol.strip().upper()
+                clauses.append("(symbol = ? OR symbol = ?)")
+                params.extend([clean_sym, f"US.{clean_sym}"])
+            if clauses:
+                query += " WHERE " + " AND ".join(clauses)
+            query += " ORDER BY id DESC LIMIT ?"
+            params.append(limit)
+
+            cursor = conn.execute(query, tuple(params))
+            items = []
+            for row in cursor.fetchall():
+                item = dict(row)
+                item["tariq"] = json.loads(item.pop("tariq_analysis"))
+                item["nawwar"] = json.loads(item.pop("nawwar_analysis"))
+                item["haziq"] = json.loads(item.pop("haziq_synthesis"))
+                item["danial"] = json.loads(item.pop("danial_audit"))
+                items.append(item)
+
+            return {
+                "status": "OK",
+                "count": len(items),
+                "deliberations": items
             }
 
     def _match_trades_and_enrich_orders(self, conn: sqlite3.Connection) -> Tuple[Dict[int, Dict[str, Any]], List[Dict[str, Any]]]:

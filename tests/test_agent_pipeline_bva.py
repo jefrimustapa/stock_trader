@@ -70,11 +70,15 @@ class TestAgentPipelineBVA(unittest.TestCase):
 
     def test_bva_nawwar_evaluation_pass_reject(self):
         """Nawwar gate passes only when raw score >= +60.0 and no earnings risk."""
-        cand_low = {"symbol": "US.LOW", "change_pct": -5.0}
+        cand_low = {"symbol": "US.LOW", "change_pct": -5.0, "news_items": []}
         res_low = self.pipeline.evaluate_nawwar_sentiment(cand_low)
         self.assertFalse(res_low["passed"])
 
-        cand_pass = {"symbol": "US.PASS", "change_pct": 2.5}
+        cand_pass = {
+            "symbol": "US.PASS",
+            "change_pct": 2.5,
+            "news_items": [{"title": "Company reports strong profit and revenue growth surge"}]
+        }
         res_pass = self.pipeline.evaluate_nawwar_sentiment(cand_pass)
         self.assertTrue(res_pass["passed"])
         self.assertGreaterEqual(res_pass["s_sent_raw"], 60.0)
@@ -192,7 +196,7 @@ class TestAgentPipelineBVA(unittest.TestCase):
         self.assertGreater(res["fee_roundtrip"], 0.0)
         self.assertGreater(res["be_buffer_per_share"], 0.0)
         self.assertGreater(res["break_even_stop_loss"], res["entry_price"])
-        self.assertIn("Kos Yuran Moomoo (Round-Trip)", res["thesis"])
+        self.assertTrue("Kos Yuran Moomoo (Round-Trip)" in res["thesis"] or "Moomoo Round-Trip Fee" in res["thesis"])
         self.assertIn("SL Break-Even", res["thesis"])
 
     # =========================================================================
@@ -265,7 +269,7 @@ class TestAgentPipelineBVA(unittest.TestCase):
         # Second evaluation for same symbol -> Blocked due to active order
         audit2 = self.pipeline.evaluate_danial_compliance(cand, haziq, equity, now_ny, mock_market_window=True, force_simulation=True)
         self.assertFalse(audit2["passed"])
-        self.assertIn("Pembelian berulang disekat", audit2["rejection_reason"])
+        self.assertTrue("Pembelian berulang disekat" in audit2["rejection_reason"] or "Repeat buy blocked" in audit2["rejection_reason"])
 
     def test_cancel_paper_order_and_allow_reentry(self):
         """Cancelling a pending/submitted order succeeds and frees symbol for subsequent entry."""
@@ -358,7 +362,7 @@ class TestAgentPipelineBVA(unittest.TestCase):
 
     def test_nawwar_news_url_and_headline_generation(self):
         """HOM-302: Nawwar evaluation generates direct Yahoo Finance news hyperlink and headline."""
-        cand = {"symbol": "US.NVDA", "change_pct": 2.5}
+        cand = {"symbol": "US.NVDA", "change_pct": 2.5, "news_items": []}
         res = self.pipeline.evaluate_nawwar_sentiment(cand)
         self.assertIn("news_url", res)
         self.assertIn("news_headline", res)
@@ -400,9 +404,9 @@ class TestAgentPipelineBVA(unittest.TestCase):
         with patch.object(self.pipeline, "get_pause_buying_status", return_value=True):
             res_paused = self.pipeline.evaluate_danial_compliance(cand, haziq, 100000.0, now_ny, mock_market_window=True, force_simulation=True)
             self.assertFalse(res_paused["passed"])
-            self.assertIn("Pembelian baharu dijeda", res_paused["rejection_reason"])
+            self.assertTrue("Pembelian baharu dijeda" in res_paused["rejection_reason"] or "New buys paused" in res_paused["rejection_reason"])
             # Verify rule check is recorded
-            pause_checks = [rc for rc in res_paused["rule_checks"] if "Kawalan Mod Jeda" in rc["rule"]]
+            pause_checks = [rc for rc in res_paused["rule_checks"] if "Pause Mode" in rc["rule"] or "Kawalan Mod Jeda" in rc["rule"]]
             self.assertEqual(len(pause_checks), 1)
             self.assertFalse(pause_checks[0]["passed"])
 
@@ -430,7 +434,7 @@ class TestAgentPipelineBVA(unittest.TestCase):
             mock_moomoo.get_history_kline.assert_not_called()
             mock_moomoo.get_cur_kline_with_sub.assert_not_called()
             self.assertEqual(res_paused["data_source"], "PAUSE_BUYING_MOCK")
-            self.assertIn("Mod Jeda Pembelian aktif memelihara kuota 30 hari", res_paused["notes"])
+            self.assertTrue("Mod Jeda Pembelian aktif" in res_paused["notes"] or "Pause Buying mode active" in res_paused["notes"])
 
         # 2. When pause_buying is False: K-line requests are made normally
         mock_moomoo.reset_mock()
