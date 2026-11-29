@@ -1098,7 +1098,7 @@ export function SettingsPage({
                         </Typography>
                         <Chip
                           size="small"
-                          label="Aktif (Live WAL Sync)"
+                          label="Active (Live WAL Sync)"
                           sx={{ height: 22, fontSize: '0.72rem', fontWeight: 700, backgroundColor: sneatTokens.success.soft, color: sneatTokens.success.main, borderRadius: 1 }}
                         />
                       </Box>
@@ -1911,7 +1911,7 @@ export function SettingsPage({
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mb: 1 }}>
                       <InfoOutlinedIcon sx={{ color: sneatTokens.primary.main, fontSize: 22 }} />
                       <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.primary.main }}>
-                        Kuota K-line Moomoo OpenAPI (100 / 30 Hari)
+                        Moomoo OpenAPI K-Line Quota (100 / 30 Days)
                       </Typography>
                     </Box>
                     <Typography variant="body2" sx={{ fontSize: '0.825rem', color: 'text.primary', lineHeight: 1.6 }}>

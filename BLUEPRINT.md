@@ -904,3 +904,37 @@ TRADING_MODE=DAY      # Options: DAY (Default Intraday) | SWING (Multi-Day Swing
 | | Order Reconciliation | Cancels unfilled orders at 16:00 NY | Keeps GTC orders active across days |
 | **Dashboard UI** | Status Bar Badge | Badge `[MODE: DAY (INTRADAY)]` | Badge `[MODE: SWING (MULTI-DAY)]` |
 | | Monitoring Tab | 5-minute countdown to next scan | Adaptive top-down status (4H baseline & 1H radar) |
+
+---
+
+## 8. Language Governance & Standardization: Strict 100% English Mandate (v3.9)
+
+**Mandate Authority:** Requester Directive (Jefri, 2026-11-28)  
+**Governance Scope:** All Dashboard UI components, agent deliberation synthesis notes, audit trail reason outputs, API responses, and technical documentation.
+
+### 8.1 Core Language Rule
+1. **Zero Malay / Zero Mixed Language in Production:**
+   - All text across the user interface (navigation labels, table headers, buttons, action chips, tooltips, modal dialogs, drawer components, error toasts, and configuration forms) must strictly and exclusively be authored in standard English.
+   - All agent-generated analytical theses, deliberation rationales, risk audit notes, and exit reasons produced by L1 Tariq, L1 Nawwar, L2 Haziq, L3 Danial, and L4 Exit Sentinel must strictly be generated in clear, professional English.
+2. **Unified Terminology Standard:**
+   - **Order Pricing:** `ORDER PRICE` (never `ENTRY PRICE` for general orders or mixed Malay). Limit indicators: `BUY LIMIT`, `SELL LIMIT`.
+   - **Live Pricing:** `Current Price (Live)` (never `Price Semasa`).
+   - **Chart Navigation:** `Open K-Line Chart` / `View K-Line Chart` (never `Buka Graf K-Line` or `Lihat Graf K-Line`).
+   - **Agent Orders Drill-down:** `Click to view agent orders (Drill-down)` / `Drill-down agent orders` (never `pesanan ejen`).
+   - **Thesis & Rationale:** `REASON / THESIS`, `Composite Score`, `Price at Analysis`, `Early Threat Exit by Haziq: Risk mitigated`, `Stop Loss Hit`, `Take Profit (TP1) Hit`.
+   - **News & Sentiment:** `Latest News & Market Sentiment [SYMBOL]`, `No earnings risk within X days. Passed sentiment screening.`
+   - **Technical Signals:** `Anti-Stop-Hunt: Wyckoff Spring detected on low volume (Hold).`, `Warning: High Volume Breakdown detected (Exit). Technical confluence meets threshold criteria >= 60.0.`
+   - **Risk Compliance (Danial):** `Danial Audit: PASSED 8/8 risk rules & unique position guard` / `Danial Audit: REJECTED - [Specific rule violation]`.
+
+### 8.2 Architectural Enforcement by Layer
+- **Bridge Backend (`bridge/src/agent_pipeline.py`, `bridge/src/routes/`):**
+  - Deliberation templates in `evaluate_tariq_analysis`, `evaluate_nawwar_sentiment`, `evaluate_haziq_synthesis`, `audit_danial_risk`, and `_match_trades_and_enrich_orders` strictly output English strings.
+  - All FastAPI `HTTPException` detail fields and API JSON status messages must be in English.
+  - Broker cancel, execution, and error handling in `moomoo_client.py` must return standardized English responses.
+- **Frontend Dashboard (`dashboard/src/`):**
+  - All MUI Typography, Tooltips, Buttons, Labels, Table Headers, and Aria-Labels must use English strings.
+  - No fallback strings or placeholder copy containing Malay terms.
+- **Automated Verification:**
+  - Automated BVA tests in `tests/test_orders_audit_trail_bva.py` validate English reason output.
+  - Playwright E2E browser tests must assert English text patterns across all rendered views and modals.
+

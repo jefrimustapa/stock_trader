@@ -386,9 +386,9 @@ class AgentPipeline:
             "notes": (
                 f"[{mode} | {timeframe_label}] S_tech={s_tech}/100. Wyckoff {wyckoff_phase} with SMC {fvg_confluence} ({data_source}). "
                 + (f"Anti-Stop-Hunt: Wyckoff Spring detected on low volume (Hold). " if wyckoff_spring_detected else "")
-                + (f"Amaran: High Volume Breakdown dikesan (Exit). " if structural_breakdown else "")
-                + f"Konfluens teknikal {'memenuhi' if passed else 'tidak memenuhi'} syarat ambang >= 60.0."
-                + (" [K-line API dilangkau: Mod Jeda Pembelian aktif memelihara kuota 30 hari]." if (is_paused and not is_held) else "")
+                + (f"Warning: High Volume Breakdown detected (Exit). " if structural_breakdown else "")
+                + f"Technical confluence {'meets' if passed else 'fails to meet'} threshold criteria >= 60.0."
+                + (" [K-line API skipped: Pause Buying mode active to preserve 30-day quota]." if (is_paused and not is_held) else "")
             )
         }
 
@@ -479,7 +479,7 @@ class AgentPipeline:
 
         if news_items and len(news_items) > 0:
             data_source = "MOOMOO_NEWS_REAL" if data_source == "HEURISTIC_MOCK" else f"{data_source}+NEWS_REAL"
-            news_headline = news_items[0].get("title", f"Liputan Berita Terkini {clean_ticker}")
+            news_headline = news_items[0].get("title", f"Latest News Coverage {clean_ticker}")
             news_url = news_items[0].get("url") or f"https://finance.yahoo.com/quote/{clean_ticker}/news/"
 
             # Sentiment keyword analysis from real headlines
@@ -503,7 +503,7 @@ class AgentPipeline:
         else:
             # Fallback heuristic from momentum and trend indicators
             if not news_headline:
-                news_headline = f"Liputan Berita Terkini & Sentimen Pasaran {clean_ticker}"
+                news_headline = f"Latest News & Market Sentiment {clean_ticker}"
             if not news_url:
                 news_url = f"https://finance.yahoo.com/quote/{clean_ticker}/news/"
             raw_sent = 70.0 + min(25.0, change_pct * 3.0)
@@ -520,12 +520,12 @@ class AgentPipeline:
         if earnings_within_gate:
             notes = (
                 f"[{mode}] S_sent={raw_sent:+0.1f} (Norm={sent_norm}/100, {label}). "
-                f"SEKATAN KERAS: Pengumuman earnings dalam tempoh {earnings_gate_days} hari ({earnings_date or 'segera'}). Ditolak serta-merta."
+                f"HARD BLOCK: Earnings announcement within {earnings_gate_days} days ({earnings_date or 'imminent'}). Rejected immediately."
             )
         else:
             notes = (
                 f"[{mode}] S_sent={raw_sent:+0.1f} (Norm={sent_norm}/100, {label}, {data_source}). "
-                f"Tiada risiko earnings dalam {earnings_gate_days} hari. {'Lulus' if passed else 'Ditolak'} tapisan sentimen."
+                f"No earnings risk within {earnings_gate_days} days. {'Passed' if passed else 'Rejected by'} sentiment gate."
             )
 
         return {
@@ -631,35 +631,35 @@ class AgentPipeline:
             if tariq_res.get("wyckoff_spring_detected"):
                 held_action = "HOLD"
                 thesis = (
-                    f"[{mode}] Active Position Watch {symbol}: Wyckoff Spring / Shakeout dikesan pada volum rendah. "
-                    f"Perlindungan Anti-Stop-Hunt aktif: Kekalkan posisi dan elakkan perangkap jualan likuiditi jerung."
+                    f"[{mode}] Active Position Watch {symbol}: Wyckoff Spring / Shakeout detected on low volume. "
+                    f"Anti-Stop-Hunt protection active: Maintain position and avoid liquidity trap."
                 )
             elif tariq_res.get("structural_breakdown") or nawwar_res.get("s_sent_raw", 0.0) <= -30.0:
                 held_action = "EXIT_REQUEST"
                 thesis = (
-                    f"[{mode}] Active Position Watch {symbol}: Penembusan struktur sah dikesan pada volum tinggi "
-                    f"(atau ancaman sentimen melampau). Mencetuskan permintaan keluar awal (Early Threat Exit)."
+                    f"[{mode}] Active Position Watch {symbol}: Confirmed structural breakdown detected on high volume "
+                    f"(or extreme sentiment threat). Triggering Early Threat Exit."
                 )
             elif allow_scale_in and passed_entry_gate:
                 held_action = "SCALE_IN"
                 thesis = (
                     f"[{mode}] Active Holding Scale-In Setup {symbol}: S_total={s_total} (Tech={s_tech}, SentNorm={s_sent_norm}). "
-                    f"Entri Tambahan: ${price:.2f}, SL: ${stop_loss_price:.2f} (-{sl_distance:.2f}), TP1: ${tp1_price:.2f}. "
-                    f"Saiz: {allocated_shares} unit (${position_value:.2f}, Risiko: ${actual_risk_amount:.2f})."
+                    f"Additional Entry: ${price:.2f}, SL: ${stop_loss_price:.2f} (-{sl_distance:.2f}), TP1: ${tp1_price:.2f}. "
+                    f"Size: {allocated_shares} shares (${position_value:.2f}, Risk: ${actual_risk_amount:.2f})."
                 )
             else:
                 held_action = "HOLD"
                 thesis = (
-                    f"[{mode}] Active Position Watch {symbol}: Posisi dalam keadaan stabil dan mematuhi saluran volatiliti. Kekalkan pegangan."
+                    f"[{mode}] Active Position Watch {symbol}: Position stable within volatility channel. Maintain hold."
                 )
         else:
             thesis = (
                 f"[{mode}] S_total={s_total} (Tech={s_tech}, SentNorm={s_sent_norm}). "
-                f"Entri: ${price:.2f}, SL: ${stop_loss_price:.2f} (-{sl_distance:.2f}, ATR: ${atr_14:.2f}), "
-                f"TP1: ${tp1_price:.2f} (1:{rr_ratio}). Saiz: {allocated_shares} unit "
-                f"(${position_value:.2f}, Risiko: ${actual_risk_amount:.2f} / {actual_risk_amount/account_equity*100:.2f}% modal efektif). "
-                f"Kos Yuran Moomoo (Round-Trip): ${fee_roundtrip:.2f} (${be_buffer_per_share:.4f}/unit). SL Break-Even: ${break_even_stop_loss:.2f}. "
-                f"Asas Modal: ${account_equity:,.2f}."
+                f"Entry: ${price:.2f}, SL: ${stop_loss_price:.2f} (-{sl_distance:.2f}, ATR: ${atr_14:.2f}), "
+                f"TP1: ${tp1_price:.2f} (1:{rr_ratio}). Size: {allocated_shares} shares "
+                f"(${position_value:.2f}, Risk: ${actual_risk_amount:.2f} / {actual_risk_amount/account_equity*100:.2f}% effective equity). "
+                f"Moomoo Round-Trip Fee: ${fee_roundtrip:.2f} (${be_buffer_per_share:.4f}/share). SL Break-Even: ${break_even_stop_loss:.2f}. "
+                f"Equity Base: ${account_equity:,.2f}."
             )
 
         return {
@@ -747,11 +747,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": f"Rule 1: Risk per Trade <= {max_allowed_risk_pct:.1f}%",
             "passed": r1_pass,
-            "detail": f"{risk_pct:.2f}% ekuiti (Had: {max_allowed_risk_pct:.1f}%)"
+            "detail": f"{risk_pct:.2f}% equity (Limit: {max_allowed_risk_pct:.1f}%)"
         })
         if not r1_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Pelanggaran Rule 1: Risiko modal melebihi {max_allowed_risk_pct:.1f}%"
+            rejection_reason = f"Rule 1 Violation: Capital risk exceeds {max_allowed_risk_pct:.1f}%"
 
         # Rule 2: Daily Drawdown <= 5.0% Circuit Breaker
         cb_active = self.hard_rules_engine.get_circuit_breaker_status(trade_date)
@@ -759,11 +759,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 2: Daily Drawdown <= 5.0% Circuit Breaker",
             "passed": r2_pass,
-            "detail": "Circuit breaker TIDAK aktif" if r2_pass else "Circuit breaker AKTIF (5% drawdown)"
+            "detail": "Circuit breaker NOT active" if r2_pass else "Circuit breaker ACTIVE (5% drawdown)"
         })
         if not r2_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 2: Circuit breaker harian 5% aktif"
+            rejection_reason = "Rule 2 Violation: Daily 5% drawdown circuit breaker active"
 
         # Rule 3: PDT Guard
         r3_pass = True
@@ -778,22 +778,22 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 3: PDT Guard (< $25k, max 3 day trades)",
             "passed": r3_pass,
-            "detail": f"Ekuiti ${account_equity:,.2f} - status PDT patuh" if r3_pass else "Melebihi had PDT 3 day trades"
+            "detail": f"Equity ${account_equity:,.2f} - PDT compliant" if r3_pass else "Exceeded PDT 3 day trades limit"
         })
         if not r3_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 3: Had PDT day trades dilanggar"
+            rejection_reason = "Rule 3 Violation: PDT day trades limit breached"
 
         # Rule 4: Penny Stock Filter (Price >= $5.00)
         r4_pass = price >= 5.00
         rule_checks.append({
             "rule": "Rule 4: Penny Stock Filter (Price >= $5.00)",
             "passed": r4_pass,
-            "detail": f"Harga ${price:.2f} >= $5.00" if r4_pass else f"Harga ${price:.2f} < $5.00 (Penny Stock ditolak)"
+            "detail": f"Price ${price:.2f} >= $5.00" if r4_pass else f"Price ${price:.2f} < $5.00 (Penny Stock rejected)"
         })
         if not r4_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 4: Harga saham di bawah $5.00"
+            rejection_reason = "Rule 4 Violation: Stock price below $5.00"
 
         # Rule 5: Liquidity Guard (<= 1.0% ADV20)
         adv_limit = adv_20 * 0.01 if adv_20 > 0 else 0
@@ -801,11 +801,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 5: Liquidity Guard (<= 1.0% ADV20)",
             "passed": r5_pass,
-            "detail": f"{quantity} unit <= 1.0% ADV20 ({adv_limit:,.0f} unit)" if r5_pass else f"Pesanan melebihi 1.0% ADV20 ({adv_limit:,.0f})"
+            "detail": f"{quantity} shares <= 1.0% ADV20 ({adv_limit:,.0f} shares)" if r5_pass else f"Order exceeds 1.0% ADV20 ({adv_limit:,.0f})"
         })
         if not r5_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 5: Kuantiti pesanan melebihi 1.0% ADV20"
+            rejection_reason = "Rule 5 Violation: Order quantity exceeds 1.0% ADV20"
 
         # Rule 6: Market Time Window (DAY: 09:45 - 15:45 NY, SWING: 09:30 - 16:00 NY)
         r6_pass = True
@@ -818,11 +818,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": f"Rule 6: Market Window {window_label}",
             "passed": r6_pass,
-            "detail": f"Masa NY {now_ny.strftime('%H:%M:%S')} dalam tingkap dagangan" if r6_pass else f"Luar tingkap waktu pasaran {now_ny.strftime('%H:%M:%S')}"
+            "detail": f"NY time {now_ny.strftime('%H:%M:%S')} within trading window" if r6_pass else f"Outside market trading window {now_ny.strftime('%H:%M:%S')}"
         })
         if not r6_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Pelanggaran Rule 6: Di luar waktu dagangan {window_label}"
+            rejection_reason = f"Rule 6 Violation: Outside trading window {window_label}"
 
         # Rule 7: Idempotency Key
         r7_pass = True
@@ -833,11 +833,11 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 7: Idempotency Key (Unique UUIDv4)",
             "passed": r7_pass,
-            "detail": f"UUID {client_order_id[:8]}... unik & disahkan"
+            "detail": f"UUID {client_order_id[:8]}... unique & verified"
         })
         if not r7_pass and all_passed:
             all_passed = False
-            rejection_reason = "Pelanggaran Rule 7: Kunci ketakberubahan (idempotency) bertindih"
+            rejection_reason = "Rule 7 Violation: Duplicate idempotency key"
 
         # Rule 8: Kill-Switch & OpenD Gateway Alive
         client = get_moomoo_client()
@@ -846,13 +846,13 @@ class AgentPipeline:
         rule_checks.append({
             "rule": "Rule 8: Kill-Switch & OpenD Alive (Fail-Closed)",
             "passed": r8_pass,
-            "detail": f"OpenD status: {opend_status} (Kill-switch: OFF)" if r8_pass else f"OpenD tidak disambung ({opend_status})"
+            "detail": f"OpenD status: {opend_status} (Kill-switch: OFF)" if r8_pass else f"OpenD not connected ({opend_status})"
         })
         if not r8_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Pelanggaran Rule 8: Sambungan broker OpenD terputus ({opend_status})"
+            rejection_reason = f"Rule 8 Violation: Broker OpenD connection lost ({opend_status})"
 
-        # Kawalan Kedudukan Aktif: Elak pembelian berulang bagi kaunter yang sama
+        # Active Position Control: Avoid duplicate buys for the same symbol
         active_order_count = 0
         active_order_status = None
         try:
@@ -870,31 +870,31 @@ class AgentPipeline:
         allow_scale_in = bool(candidate.get("allow_scale_in"))
         r_dedup_pass = (active_order_count == 0) or allow_scale_in
         if allow_scale_in and active_order_count > 0:
-            dedup_detail = f"Penambahan posisi (scale-in) dibenarkan untuk kaunter pegangan sedia ada ({active_order_status})"
+            dedup_detail = f"Position addition (scale-in) permitted for existing holding ({active_order_status})"
         elif r_dedup_pass:
-            dedup_detail = "Tiada pesanan aktif / posisi terbuka bagi simbol ini"
+            dedup_detail = "No active order / open position for this symbol"
         else:
-            dedup_detail = f"Pesanan/posisi sedia ada aktif ({active_order_status}). Pembelian berulang disekat."
+            dedup_detail = f"Existing order/position active ({active_order_status}). Repeat buy blocked."
 
         rule_checks.append({
-            "rule": "Kawalan Kedudukan Aktif (Elak Pembelian Berulang)",
+            "rule": "Active Position Control (Avoid Duplicate Buys)",
             "passed": r_dedup_pass,
             "detail": dedup_detail
         })
         if not r_dedup_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Simbol {symbol} telah mempunyai pesanan aktif/posisi terbuka ({active_order_status}). Pembelian berulang disekat."
+            rejection_reason = f"Symbol {symbol} already has active order/open position ({active_order_status}). Repeat buy blocked."
 
-        # Kawalan Mod Jeda (Pause Pembelian Baharu): Pengguna menjeda belian (hanya analisis & pantau)
+        # Pause Mode Control (Pause New Buys): User paused new purchases (analysis & monitoring only)
         is_buying_paused = self.get_pause_buying_status()
         rule_checks.append({
-            "rule": "Kawalan Mod Jeda (Pause Pembelian Baharu)",
+            "rule": "Pause Mode Control (Pause New Buys)",
             "passed": not is_buying_paused,
-            "detail": "Pembelian aktif dibenarkan" if not is_buying_paused else "Pembelian baharu DIJEDA (Mod Pantau: Analisis & Jaga Kaunter Sahaja)"
+            "detail": "Active buying permitted" if not is_buying_paused else "New buys PAUSED (Watch Mode: Analysis & Position Monitoring Only)"
         })
         if is_buying_paused and all_passed:
             all_passed = False
-            rejection_reason = "Pembelian baharu dijeda oleh pengguna (Mod Pantau Sahaja: Analisis & Jaga Kaunter Sedia Ada)"
+            rejection_reason = "New buys paused by user (Watch Mode Only: Analysis & Monitoring Existing Holdings)"
 
         order_dict = order.model_dump()
         return {
@@ -911,7 +911,7 @@ class AgentPipeline:
             "order_request": order_dict,
             "rule_checks": rule_checks,
             "notes": (
-                f"[{mode} | {time_in_force}] Audit Danial: {'LULUS 8/8 peraturan risiko & kawalan posisi unik' if all_passed else 'DITOLAK - ' + rejection_reason}."
+                f"[{mode} | {time_in_force}] Danial Audit: {'PASSED 8/8 risk rules & unique position guard' if all_passed else 'REJECTED - ' + rejection_reason}."
             )
         }
 
@@ -1856,14 +1856,10 @@ class AgentPipeline:
                     item["danial"] = json.loads(item.pop("danial_audit"))
                     deliberations.append(item)
 
-            orders_cursor = conn.execute("""
-                SELECT id, client_order_id, order_id, cycle_id, symbol, order_side,
-                       quantity, entry_price, stop_loss_price, take_profit_price,
-                       status, opend_status, message, time_in_force, trading_mode, source, created_at
-                FROM paper_orders
-                ORDER BY id DESC LIMIT 50
-            """)
-            orders = [dict(r) for r in orders_cursor.fetchall()]
+            # Retrieve recent orders enriched with thesis & FIFO P&L
+            enriched_orders, _ = self._match_trades_and_enrich_orders(conn)
+            all_ordered = sorted(enriched_orders.values(), key=lambda o: int(o["id"]), reverse=True)
+            orders = all_ordered[:50]
 
             # Aggregate stats
             stats_cursor = conn.execute("""
@@ -1895,45 +1891,635 @@ class AgentPipeline:
                 }
             }
 
-    def get_paper_orders(self, limit: int = 50, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
-        try:
-            self.sync_broker_orders()
-            self.reconcile_positions_with_orders()
-        except Exception as sync_err:
-            logger.warning("Broker order/position sync error in get_paper_orders: %s", sync_err)
-
-        query = """
+    def _match_trades_and_enrich_orders(self, conn: sqlite3.Connection) -> Tuple[Dict[int, Dict[str, Any]], List[Dict[str, Any]]]:
+        """
+        Executes FIFO matching across all historical paper orders.
+        Returns:
+            - enriched_orders_by_id: dict of order_id -> enriched order dict
+            - closed_trades: list of round-trip closed trade dicts (most recent exit first)
+        """
+        # 1. Retrieve all orders ordered chronologically
+        all_cur = conn.execute("""
             SELECT id, client_order_id, order_id, cycle_id, symbol, order_side,
                    quantity, entry_price, stop_loss_price, take_profit_price,
                    status, opend_status, message, time_in_force, trading_mode, source, created_at
             FROM paper_orders
-        """
-        params: List[Any] = []
-        if symbol and symbol.strip():
-            clean_sym = symbol.strip().upper()
-            bare_sym = clean_sym.split('.')[-1]
-            prefixed_sym = f"US.{bare_sym}"
-            query += " WHERE (UPPER(symbol) = ? OR UPPER(symbol) = ? OR UPPER(symbol) = ?)"
-            params.extend([clean_sym, bare_sym, prefixed_sym])
+            ORDER BY created_at ASC, id ASC
+        """)
+        all_orders = [dict(r) for r in all_cur.fetchall()]
 
-        query += " ORDER BY id DESC LIMIT ?"
-        safe_limit = max(0, int(limit))
-        params.append(safe_limit)
+        # 2. Targeted fetch of deliberations matching order cycles/IDs (avoids scanning 160k+ historical rows)
+        relevant_cycles = list({str(o["cycle_id"]) for o in all_orders if o.get("cycle_id")})
+        relevant_order_ids = list({str(o["order_id"]) for o in all_orders if o.get("order_id")})
+        relevant_client_ids = list({str(o["client_order_id"]) for o in all_orders if o.get("client_order_id")})
+
+        deliberations_by_order_id = {}
+        deliberations_by_client_id = {}
+        deliberations_by_cycle_sym = {}
+
+        if relevant_cycles or relevant_order_ids or relevant_client_ids:
+            clauses = []
+            params = []
+            if relevant_cycles:
+                clauses.append(f"cycle_id IN ({','.join('?' for _ in relevant_cycles)})")
+                params.extend(relevant_cycles)
+            if relevant_order_ids:
+                clauses.append(f"order_id IN ({','.join('?' for _ in relevant_order_ids)})")
+                params.extend(relevant_order_ids)
+            if relevant_client_ids:
+                clauses.append(f"client_order_id IN ({','.join('?' for _ in relevant_client_ids)})")
+                params.extend(relevant_client_ids)
+
+            delib_query = f"""
+                SELECT id, cycle_id, symbol, timestamp, stage_reached, final_decision,
+                       tariq_analysis, nawwar_analysis, haziq_synthesis, danial_audit,
+                       order_id, client_order_id
+                FROM agent_deliberations
+                WHERE {' OR '.join(clauses)}
+            """
+            delib_cursor = conn.execute(delib_query, tuple(params))
+            for d in delib_cursor.fetchall():
+                d_dict = dict(d)
+                for k in ("haziq_synthesis", "danial_audit", "tariq_analysis", "nawwar_analysis"):
+                    val = d_dict.get(k)
+                    clean_k = k.replace("_analysis", "").replace("_synthesis", "").replace("_audit", "")
+                    if isinstance(val, str):
+                        try:
+                            d_dict[clean_k] = json.loads(val)
+                        except Exception:
+                            d_dict[clean_k] = {}
+                    else:
+                        d_dict[clean_k] = val or {}
+
+                if d_dict.get("order_id"):
+                    deliberations_by_order_id[str(d_dict["order_id"])] = d_dict
+                if d_dict.get("client_order_id"):
+                    deliberations_by_client_id[str(d_dict["client_order_id"])] = d_dict
+                cycle_id = str(d_dict.get("cycle_id") or "")
+                sym = str(d_dict.get("symbol", "")).upper()
+                clean_sym = sym.split(".")[-1]
+                deliberations_by_cycle_sym[(cycle_id, sym)] = d_dict
+                deliberations_by_cycle_sym[(cycle_id, clean_sym)] = d_dict
+                deliberations_by_cycle_sym[(cycle_id, f"US.{clean_sym}")] = d_dict
+
+        # 3. Helper to determine order reason/thesis and plain-language trade rationale
+        def synthesize_trade_rationale(
+            side: str,
+            price: float,
+            status: str,
+            source: str,
+            msg: str,
+            delib: Optional[Dict[str, Any]] = None,
+            cost_price: Optional[float] = None,
+            pnl_usd: Optional[float] = None,
+            pnl_pct: Optional[float] = None,
+            symbol: Optional[str] = None
+        ) -> str:
+            sym = (symbol or "").upper()
+            side = (side or "").upper()
+            source = (source or "").upper()
+            msg = msg or ""
+            haziq = delib.get("haziq", {}) if delib else {}
+            tariq = delib.get("tariq", {}) if delib else {}
+
+            score = haziq.get("composite_score") or haziq.get("s_total")
+            mode = haziq.get("trading_mode", "DAY")
+            held_action = haziq.get("held_action", "")
+            structural_breakdown = tariq.get("structural_breakdown")
+            resistance = tariq.get("resistance_level")
+
+            # 1. Early Threat Exit / Structural Breakdown (e.g. US.DSGR)
+            if (
+                "AGENT_EARLY_EXIT" in source
+                or "EARLY_EXIT" in source
+                or "Early Threat Exit" in msg
+                or "AGENT_EARLY_EXIT" in msg
+                or held_action == "EXIT_REQUEST"
+                or structural_breakdown
+            ):
+                cost_str = f" from original entry of ${cost_price:.2f}" if cost_price else ""
+                pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                ceiling_str = f" near ${resistance:.2f} ceiling" if resistance else f" near ${price:.2f} resistance"
+                return (
+                    f"Exited at ${price:.2f}{cost_str}{pnl_str} to protect capital. "
+                    f"High volume resistance and structural rejection{ceiling_str} indicated price exhaustion. "
+                    f"Selling now prevents funds from being trapped in a stagnant position."
+                )
+
+            # 2. Stop Loss
+            if "STOP_LOSS" in source or "Stop Loss" in msg or "SL" in source:
+                cost_str = f" against entry ${cost_price:.2f}" if cost_price else ""
+                pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                return (
+                    f"Stop Loss triggered at ${price:.2f}{cost_str}{pnl_str}. "
+                    f"Exited position strictly to protect equity and enforce disciplined risk limits."
+                )
+
+            # 3. Take Profit
+            if "TAKE_PROFIT" in source or "Take Profit" in msg or "TP" in source:
+                cost_str = f" from entry ${cost_price:.2f}" if cost_price else ""
+                pnl_str = f" (+{pnl_pct:.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                return (
+                    f"Take Profit target reached at ${price:.2f}{cost_str}{pnl_str}. "
+                    f"Secured realized profit according to strategy risk-reward targets."
+                )
+
+            # 4. Manual Liquidation
+            if "MANUAL_LIQUIDATION" in source or "MANUAL_LIQUIDATION" in msg:
+                return (
+                    f"Manual liquidation executed at ${price:.2f} to rebalance portfolio capital."
+                )
+
+            # 5. BUY Setup Entry
+            if side == "BUY":
+                tp1 = haziq.get("take_profit_price")
+                sl = haziq.get("stop_loss_price")
+                if score and tp1 and sl:
+                    return (
+                        f"Entered at ${price:.2f} targeting ${tp1:.2f} with stop loss at ${sl:.2f}. "
+                        f"Setup approved by Haziq (Composite Score: {score:.1f}/100, {mode} mode) "
+                        f"based on confirmed volume accumulation and favorable risk-reward."
+                    )
+                elif score:
+                    return (
+                        f"Entered at ${price:.2f} approved by Haziq (Composite Score: {score:.1f}/100, {mode} mode) "
+                        f"based on technical momentum and sentiment confirmation."
+                    )
+                else:
+                    return f"Entered at ${price:.2f} based on screening volume and momentum criteria."
+
+            # 6. Generic SELL
+            if side == "SELL":
+                cost_str = f" from entry ${cost_price:.2f}" if cost_price else ""
+                pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                return f"Position closed at ${price:.2f}{cost_str}{pnl_str} to manage portfolio exposure and risk."
+
+            return f"Order placed at ${price:.2f} to execute strategy allocation."
+
+        def extract_thesis(order_row: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+            ord_id = str(order_row.get("order_id") or "")
+            client_id = str(order_row.get("client_order_id") or "")
+            cycle_id = str(order_row.get("cycle_id") or "")
+            sym = str(order_row.get("symbol") or "").upper()
+            clean_sym = sym.split(".")[-1]
+
+            delib = (
+                deliberations_by_order_id.get(ord_id)
+                or deliberations_by_client_id.get(client_id)
+                or deliberations_by_cycle_sym.get((cycle_id, sym))
+                or deliberations_by_cycle_sym.get((cycle_id, clean_sym))
+                or deliberations_by_cycle_sym.get((cycle_id, f"US.{clean_sym}"))
+            )
+
+            source = str(order_row.get("source") or "")
+            msg = str(order_row.get("message") or "")
+            side = str(order_row.get("order_side") or "").upper()
+            haziq = dict(delib.get("haziq", {})) if delib else {}
+            if haziq:
+                c_score = haziq.get("composite_score")
+                if c_score is None:
+                    c_score = haziq.get("s_total")
+                if c_score is not None:
+                    try:
+                        haziq["composite_score"] = float(c_score)
+                        haziq["s_total"] = float(c_score)
+                    except (ValueError, TypeError):
+                        pass
+                if not haziq.get("rationale") and haziq.get("thesis"):
+                    haziq["rationale"] = haziq["thesis"]
+
+            if source == "AGENT_EARLY_EXIT" or "AGENT_EARLY_EXIT" in msg or "Early Threat Exit" in msg:
+                summary = "Early Threat Exit by Haziq: Risk mitigated"
+            elif source == "STOP_LOSS" or "Stop Loss" in msg or "SL" in msg:
+                summary = "Stop Loss Hit: Position Protected"
+            elif source == "TAKE_PROFIT" or "Take Profit" in msg or "TP1" in msg or "TP" in msg:
+                summary = "Take Profit Partial Exit: Target Achieved"
+            elif source == "MANUAL_LIQUIDATION" or "MANUAL_LIQUIDATION" in msg:
+                summary = "Manual Liquidation / Portfolio Exit"
+            elif side == "BUY":
+                score = haziq.get("composite_score") or haziq.get("s_total")
+                if haziq and score:
+                    mode = haziq.get("trading_mode", "DAY")
+                    summary = f"Haziq Synthesis (Score: {score:.1f}, {mode}): Approved by Danial Hard Rules"
+                elif msg and msg != "OK":
+                    summary = msg
+                else:
+                    summary = "L4 Agent Pipeline Entry Approval"
+            elif side == "SELL":
+                if msg and msg != "OK":
+                    summary = msg
+                else:
+                    summary = "Position Exit"
+            else:
+                summary = msg if (msg and msg != "OK") else "Paper Trading Order"
+
+            trade_rationale = synthesize_trade_rationale(
+                side=side,
+                price=float(order_row.get("entry_price") or 0.0),
+                status=str(order_row.get("status") or ""),
+                source=source,
+                msg=msg,
+                delib=delib,
+                symbol=sym
+            )
+
+            detail = {
+                "summary": summary,
+                "trade_rationale": trade_rationale,
+                "executive_summary": trade_rationale,
+                "source": source or "AGENT_PIPELINE",
+                "message": msg,
+                "cycle_id": cycle_id,
+                "symbol": sym,
+                "stage_reached": delib.get("stage_reached") if delib else None,
+                "final_decision": delib.get("final_decision") if delib else None,
+                "haziq": haziq,
+                "danial": delib.get("danial") if delib else {},
+                "tariq": delib.get("tariq") if delib else {},
+                "nawwar": delib.get("nawwar") if delib else {}
+            }
+            return summary, detail
+
+        buy_queues: Dict[str, List[Dict[str, Any]]] = {}
+        last_known_buy_by_sym: Dict[str, Dict[str, Any]] = {}
+        enriched_orders: Dict[int, Dict[str, Any]] = {}
+        closed_trades: List[Dict[str, Any]] = []
+
+        for ord_row in all_orders:
+            ord_id = ord_row["id"]
+            sym = str(ord_row.get("symbol") or "").upper()
+            clean_sym = sym.split(".")[-1]
+            side = str(ord_row.get("order_side") or "").upper()
+            qty = max(0, int(ord_row.get("quantity") or 0))
+            price = float(ord_row.get("entry_price") or 0.0)
+            status = str(ord_row.get("status") or "").upper()
+
+            summary, detail = extract_thesis(ord_row)
+            entry = dict(ord_row)
+            entry["side"] = side
+            entry["price"] = price
+            entry["executed_price"] = price
+            entry["timestamp"] = ord_row.get("created_at")
+            entry["thesis"] = summary
+            entry["trade_rationale"] = detail.get("trade_rationale")
+            entry["executive_summary"] = detail.get("trade_rationale")
+            entry["thesis_detail"] = detail
+
+            if side == "BUY":
+                if status in ("FILLED", "SUBMITTED", "PENDING", "SUBMITTED_PAPER_SIM") and qty > 0:
+                    buy_lot = {
+                        "id": ord_id,
+                        "order_id": ord_row.get("order_id"),
+                        "client_order_id": ord_row.get("client_order_id"),
+                        "created_at": ord_row.get("created_at"),
+                        "price": price,
+                        "qty_remaining": qty,
+                        "thesis": summary,
+                        "thesis_detail": detail,
+                        "symbol": sym
+                    }
+                    buy_queues.setdefault(clean_sym, []).append(buy_lot)
+                    last_known_buy_by_sym[clean_sym] = buy_lot
+                entry["cost_price"] = None
+                entry["realized_pnl_usd"] = None
+                entry["realized_pnl_pct"] = None
+                entry["buy_order_ref"] = None
+                enriched_orders[ord_id] = entry
+
+            elif side == "SELL":
+                queue = buy_queues.get(clean_sym, [])
+                needed_qty = qty
+                matched_cost_sum = 0.0
+                matched_qty_sum = 0
+                matched_buy_refs: List[str] = []
+                first_buy_time = None
+                is_filled = (status == "FILLED")
+
+                if is_filled:
+                    # FILLED sell order executes and consumes shares from buy lots in FIFO queue
+                    while needed_qty > 0 and len(queue) > 0:
+                        head = queue[0]
+                        if head["qty_remaining"] <= 0:
+                            queue.pop(0)
+                            continue
+                        if first_buy_time is None:
+                            first_buy_time = head.get("created_at")
+                        take_qty = min(needed_qty, head["qty_remaining"])
+                        if take_qty <= 0:
+                            queue.pop(0)
+                            continue
+                        matched_cost_sum += take_qty * head["price"]
+                        matched_qty_sum += take_qty
+                        ref = head.get("order_id") or head.get("client_order_id") or f"ORD-{head['id']}"
+                        if ref and str(ref) not in matched_buy_refs:
+                            matched_buy_refs.append(str(ref))
+                        head["qty_remaining"] -= take_qty
+                        needed_qty -= take_qty
+                        if head["qty_remaining"] <= 0:
+                            queue.pop(0)
+                else:
+                    # Non-filled sell attempts (CANCELLED, REJECTED, PENDING) only peek without mutating/depleting queue
+                    for lot in queue:
+                        if needed_qty <= 0:
+                            break
+                        rem = lot.get("qty_remaining", 0)
+                        if rem <= 0:
+                            continue
+                        if first_buy_time is None:
+                            first_buy_time = lot.get("created_at")
+                        take_qty = min(needed_qty, rem)
+                        matched_cost_sum += take_qty * lot["price"]
+                        matched_qty_sum += take_qty
+                        ref = lot.get("order_id") or lot.get("client_order_id") or f"ORD-{lot['id']}"
+                        if ref and str(ref) not in matched_buy_refs:
+                            matched_buy_refs.append(str(ref))
+                        needed_qty -= take_qty
+
+                if matched_qty_sum > 0:
+                    avg_cost = matched_cost_sum / matched_qty_sum
+                    cost_price = round(avg_cost, 2)
+                    buy_ref = ", ".join(matched_buy_refs)
+                    pnl_usd = round((price - avg_cost) * qty, 2)
+                    pnl_pct = round(((price - avg_cost) / avg_cost) * 100, 2) if avg_cost > 0 else 0.0
+                elif clean_sym in last_known_buy_by_sym:
+                    # Fallback to last known buy lot if active queue was depleted
+                    last_buy = last_known_buy_by_sym[clean_sym]
+                    avg_cost = last_buy["price"]
+                    cost_price = round(avg_cost, 2)
+                    ref = last_buy.get("order_id") or last_buy.get("client_order_id") or f"ORD-{last_buy['id']}"
+                    buy_ref = str(ref)
+                    first_buy_time = last_buy.get("created_at")
+                    pnl_usd = round((price - avg_cost) * qty, 2)
+                    pnl_pct = round(((price - avg_cost) / avg_cost) * 100, 2) if avg_cost > 0 else 0.0
+                else:
+                    cost_price = None
+                    buy_ref = "N/A (Initial Position)"
+                    pnl_usd = 0.0
+                    pnl_pct = 0.0
+
+                hold_duration = "N/A"
+                if first_buy_time and ord_row.get("created_at"):
+                    try:
+                        t_in = datetime.fromisoformat(str(first_buy_time).replace("Z", "+00:00"))
+                        t_out = datetime.fromisoformat(str(ord_row["created_at"]).replace("Z", "+00:00"))
+                        diff = t_out - t_in
+                        secs = max(0, int(diff.total_seconds()))
+                        days = secs // 86400
+                        hours = (secs % 86400) // 3600
+                        mins = (secs % 3600) // 60
+                        if days > 0:
+                            hold_duration = f"{days}d {hours}h"
+                        elif hours > 0:
+                            hold_duration = f"{hours}h {mins}m"
+                        else:
+                            hold_duration = f"{max(1, mins)}m"
+                    except Exception:
+                        hold_duration = "< 1h"
+
+                entry["cost_price"] = cost_price
+                entry["realized_pnl_usd"] = pnl_usd
+                entry["realized_pnl_pct"] = pnl_pct
+                entry["buy_order_ref"] = buy_ref
+                entry["hold_duration"] = hold_duration
+
+                # Re-synthesize trade rationale with matched cost price and realized P&L
+                delib_context = {
+                    "haziq": detail.get("haziq", {}),
+                    "tariq": detail.get("tariq", {}),
+                    "nawwar": detail.get("nawwar", {})
+                }
+                updated_rationale = synthesize_trade_rationale(
+                    side=side,
+                    price=price,
+                    status=status,
+                    source=str(ord_row.get("source") or ""),
+                    msg=str(ord_row.get("message") or ""),
+                    delib=delib_context,
+                    cost_price=cost_price,
+                    pnl_usd=pnl_usd,
+                    pnl_pct=pnl_pct,
+                    symbol=sym
+                )
+                entry["trade_rationale"] = updated_rationale
+                entry["executive_summary"] = updated_rationale
+                entry["thesis_detail"]["trade_rationale"] = updated_rationale
+                entry["thesis_detail"]["executive_summary"] = updated_rationale
+
+                enriched_orders[ord_id] = entry
+
+                if status == "FILLED":
+                    closed_trades.append({
+                        "id": f"TRD-{ord_id}",
+                        "symbol": sym,
+                        "entry_order_id": buy_ref,
+                        "exit_order_id": ord_row.get("order_id") or ord_row.get("client_order_id") or f"ORD-{ord_id}",
+                        "entry_date": first_buy_time or ord_row.get("created_at"),
+                        "exit_date": ord_row.get("created_at"),
+                        "hold_duration": hold_duration,
+                        "quantity": qty,
+                        "buy_price": cost_price,
+                        "sell_price": price,
+                        "total_cost": round(cost_price * qty, 2) if cost_price else None,
+                        "total_revenue": round(price * qty, 2),
+                        "realized_pnl_usd": pnl_usd,
+                        "realized_pnl_pct": pnl_pct,
+                        "result": "win" if pnl_usd > 0 else ("loss" if pnl_usd < 0 else "even"),
+                        "thesis": summary,
+                        "trade_rationale": updated_rationale,
+                        "executive_summary": updated_rationale,
+                        "thesis_detail": dict(entry["thesis_detail"]),
+                        "status": "CLOSED"
+                    })
+
+        closed_trades.reverse()  # Latest exit date first
+        return enriched_orders, closed_trades
+
+    def get_paper_orders(
+        self,
+        limit: int = 50,
+        symbol: Optional[str] = None,
+        page: int = 1,
+        status: Optional[str] = None,
+        side: Optional[str] = None,
+        filter: Optional[str] = None,
+        search: Optional[str] = None,
+        qty_filter: Optional[str] = None,
+        pnl_filter: Optional[str] = None,
+        return_meta: bool = False
+    ) -> Any:
+        try:
+            now_ts = datetime.now(timezone.utc).timestamp()
+            last_sync = getattr(self, "_last_broker_orders_sync_ts", 0.0)
+            if now_ts - last_sync > 15.0:
+                self._last_broker_orders_sync_ts = now_ts
+                self.sync_broker_orders()
+                self.reconcile_positions_with_orders()
+        except Exception as sync_err:
+            logger.warning("Broker order/position sync error in get_paper_orders: %s", sync_err)
 
         with self._get_connection() as conn:
-            cursor = conn.execute(query, tuple(params))
-            rows = [dict(r) for r in cursor.fetchall()]
+            enriched_orders, _ = self._match_trades_and_enrich_orders(conn)
 
-        mapped_rows = []
-        for r in rows:
-            entry = dict(r)
-            entry["side"] = entry.get("order_side")
-            entry["price"] = entry.get("entry_price")
-            entry["executed_price"] = entry.get("entry_price")
-            entry["timestamp"] = entry.get("created_at")
-            mapped_rows.append(entry)
+        # Sort by id DESC (most recent first)
+        all_ordered = sorted(enriched_orders.values(), key=lambda o: int(o["id"]), reverse=True)
 
-        return mapped_rows
+        filtered = []
+        for o in all_ordered:
+            sym = str(o.get("symbol") or "").upper()
+            bare_sym = sym.split(".")[-1]
+            prefixed_sym = f"US.{bare_sym}"
+
+            # 1. Search filter (symbol, order id, client order id, buy ref, thesis/message/rationale)
+            if search and search.strip():
+                q = search.strip().upper()
+                ord_id_str = str(o.get("order_id") or "").upper()
+                client_id_str = str(o.get("client_order_id") or "").upper()
+                buy_ref_str = str(o.get("buy_order_ref") or "").upper()
+                thesis_str = str(o.get("thesis") or "").upper()
+                msg_str = str(o.get("message") or "").upper()
+                rationale_str = str(o.get("trade_rationale") or "").upper()
+                if (q not in sym and q not in bare_sym and q not in ord_id_str
+                        and q not in client_id_str and q not in buy_ref_str
+                        and q not in thesis_str and q not in msg_str
+                        and q not in rationale_str):
+                    continue
+
+            # 2. Symbol filter
+            if symbol and symbol.strip():
+                clean_target = symbol.strip().upper()
+                target_bare = clean_target.split(".")[-1]
+                target_prefixed = f"US.{target_bare}"
+                if sym not in (clean_target, target_bare, target_prefixed) and bare_sym not in (clean_target, target_bare, target_prefixed):
+                    continue
+
+            # 3. Status filter (matches order status e.g. FILLED, CANCELLED, SUBMITTED, REJECTED)
+            if status and status.strip() and status.strip().upper() != "ALL":
+                st_upper = status.strip().upper()
+                o_status = str(o.get("status") or "SUBMITTED").upper()
+                if st_upper == "SUBMITTED":
+                    if o_status not in ("SUBMITTED", "SUBMITTED_PAPER_SIM"):
+                        continue
+                elif st_upper in ("REJECTED", "FAILED"):
+                    if o_status not in ("REJECTED", "FAILED") and "REJECT" not in o_status:
+                        continue
+                elif st_upper != o_status:
+                    continue
+
+            # 4. Side filter (BUY, SELL)
+            if side and side.strip() and side.strip().upper() != "ALL":
+                if str(o.get("order_side") or o.get("side") or "").upper() != side.strip().upper():
+                    continue
+
+            # 5. Preset filter ('all', 'active', 'open', 'closed')
+            if filter and filter.strip():
+                f_lower = filter.strip().lower()
+                o_status = str(o.get("status") or "").upper()
+                o_side = str(o.get("order_side") or o.get("side") or "").upper()
+                if f_lower in ("active", "open"):
+                    if o_status not in ("SUBMITTED", "PENDING", "SUBMITTED_PAPER_SIM"):
+                        continue
+                elif f_lower == "closed":
+                    if not (o_side == "SELL" and o_status == "FILLED"):
+                        continue
+
+            # 6. Quantity filter ('1-10', '11-50', '51-200', '200+')
+            if qty_filter and qty_filter.strip() and qty_filter.strip().lower() != "all":
+                qf = qty_filter.strip().lower()
+                ord_qty = int(o.get("quantity") or 0)
+                if qf == "1-10" and not (1 <= ord_qty <= 10):
+                    continue
+                elif qf == "11-50" and not (11 <= ord_qty <= 50):
+                    continue
+                elif qf == "51-200" and not (51 <= ord_qty <= 200):
+                    continue
+                elif qf == "200+" and not (ord_qty > 200):
+                    continue
+
+            # 7. P/L filter ('profit'/'win', 'loss', 'breakeven')
+            if pnl_filter and pnl_filter.strip() and pnl_filter.strip().lower() != "all":
+                pf = pnl_filter.strip().lower()
+                has_pnl = o.get("realized_pnl_usd") is not None
+                pnl_val = float(o.get("realized_pnl_usd") or 0.0) if has_pnl else None
+                if pf in ("profit", "win"):
+                    if not (has_pnl and pnl_val > 0):
+                        continue
+                elif pf == "loss":
+                    if not (has_pnl and pnl_val < 0):
+                        continue
+                elif pf == "breakeven":
+                    if not (has_pnl and pnl_val == 0):
+                        continue
+
+            filtered.append(o)
+
+        total = len(filtered)
+        safe_limit = max(0, int(limit))
+        safe_page = max(1, int(page))
+
+        if safe_limit > 0:
+            total_pages = max(1, math.ceil(total / safe_limit))
+            offset = (safe_page - 1) * safe_limit
+            page_rows = filtered[offset:offset + safe_limit]
+        else:
+            total_pages = 1
+            page_rows = []
+
+        if return_meta:
+            return {
+                "orders": page_rows,
+                "total": total,
+                "page": safe_page,
+                "limit": safe_limit,
+                "total_pages": total_pages
+            }
+        return page_rows
+
+    def get_closed_trades(
+        self,
+        page: int = 1,
+        limit: int = 10,
+        symbol: Optional[str] = None,
+        result: Optional[str] = None
+    ) -> Dict[str, Any]:
+        with self._get_connection() as conn:
+            _, closed_trades = self._match_trades_and_enrich_orders(conn)
+
+        filtered = []
+        for t in closed_trades:
+            sym = str(t.get("symbol") or "").upper()
+            bare_sym = sym.split(".")[-1]
+            prefixed_sym = f"US.{bare_sym}"
+
+            # Symbol filter
+            if symbol and symbol.strip():
+                clean_target = symbol.strip().upper()
+                target_bare = clean_target.split(".")[-1]
+                target_prefixed = f"US.{target_bare}"
+                if sym not in (clean_target, target_bare, target_prefixed) and bare_sym not in (clean_target, target_bare, target_prefixed):
+                    continue
+
+            # Result filter ('win', 'loss', 'even')
+            if result and result.strip():
+                r_target = result.strip().lower()
+                if str(t.get("result") or "").lower() != r_target:
+                    continue
+
+            filtered.append(t)
+
+        total = len(filtered)
+        safe_limit = max(1, int(limit))
+        safe_page = max(1, int(page))
+        total_pages = max(1, math.ceil(total / safe_limit))
+        offset = (safe_page - 1) * safe_limit
+        page_trades = filtered[offset:offset + safe_limit]
+
+        return {
+            "trades": page_trades,
+            "total": total,
+            "page": safe_page,
+            "limit": safe_limit,
+            "total_pages": total_pages
+        }
 
     def cancel_paper_order(self, order_id_or_client_id: str) -> Dict[str, Any]:
         """
@@ -1948,14 +2534,14 @@ class AgentPipeline:
             if not row:
                 return {
                     "success": False,
-                    "message": f"Pesanan {order_id_or_client_id} tidak dijumpai."
+                    "message": f"Order {order_id_or_client_id} not found."
                 }
 
             current_status = row["status"]
             if current_status in ("CANCELLED", "FILLED", "REJECTED"):
                 return {
                     "success": False,
-                    "message": f"Pesanan tidak boleh dibatalkan kerana sudah berstatus {current_status}."
+                    "message": f"Order cannot be cancelled because it is already {current_status}."
                 }
 
             order_id = row["order_id"]
@@ -1969,7 +2555,7 @@ class AgentPipeline:
                     logger.warning("Broker cancel error for %s: %s", order_id, e)
                     broker_msg = str(e)
 
-            cancel_msg = f"Dibatalkan oleh pengguna melalui dashboard ({broker_msg})" if broker_msg else "Dibatalkan oleh pengguna melalui dashboard"
+            cancel_msg = f"Cancelled by user via dashboard ({broker_msg})" if broker_msg else "Cancelled by user via dashboard"
             conn.execute(
                 "UPDATE paper_orders SET status = 'CANCELLED', message = ? WHERE id = ?",
                 (cancel_msg, row["id"])
@@ -1982,7 +2568,7 @@ class AgentPipeline:
                 "client_order_id": row["client_order_id"],
                 "symbol": row["symbol"],
                 "status": "CANCELLED",
-                "message": f"Pesanan {order_id} ({row['symbol']}) berjaya dibatalkan."
+                "message": f"Order {order_id} ({row['symbol']}) successfully cancelled."
             }
 
     def close(self) -> None:

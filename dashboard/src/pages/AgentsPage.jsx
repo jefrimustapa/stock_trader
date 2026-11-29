@@ -22,7 +22,23 @@ import {
   Tabs,
   Tab,
   TablePagination,
+  FormControl,
+  Select,
+  MenuItem,
+  InputLabel,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  IconButton,
+  Accordion,
+  AccordionSummary,
+  AccordionDetails,
+  TextField,
+  InputAdornment,
+  Link,
 } from '@mui/material';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
@@ -39,6 +55,13 @@ import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import PauseCircleOutlineIcon from '@mui/icons-material/PauseCircleOutline';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import CloseIcon from '@mui/icons-material/Close';
+import ShowChartIcon from '@mui/icons-material/ShowChart';
+import SearchIcon from '@mui/icons-material/Search';
+import ClearIcon from '@mui/icons-material/Clear';
+import FilterListIcon from '@mui/icons-material/FilterList';
+import { KlineDrawer } from '../components/KlineDrawer';
 import { sneatTokens } from '../theme';
 
 export function AgentsPage({ screenerConfig }) {
@@ -61,6 +84,60 @@ export function AgentsPage({ screenerConfig }) {
   const [pauseBuying, setPauseBuying] = useState(() => Boolean(screenerConfig?.pause_buying));
   const [togglingPause, setTogglingPause] = useState(false);
 
+  // Server-side orders state (HOM-417/418 Option B & AC 7)
+  const [ordersPage, setOrdersPage] = useState(0);
+  const [ordersFilter, setOrdersFilter] = useState('all');
+  const [ordersSearch, setOrdersSearch] = useState('');
+  const [ordersSideFilter, setOrdersSideFilter] = useState('all');
+  const [ordersQtyFilter, setOrdersQtyFilter] = useState('all');
+  const [ordersPnlFilter, setOrdersPnlFilter] = useState('all');
+  const [ordersStatusFilter, setOrdersStatusFilter] = useState('all');
+  const [paginatedOrders, setPaginatedOrders] = useState([]);
+  const [ordersTotal, setOrdersTotal] = useState(0);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [thesisModalOrder, setThesisModalOrder] = useState(null);
+
+  // K-Line Chart Drawer & Live Price state
+  const [chartDrawerOpen, setChartDrawerOpen] = useState(false);
+  const [selectedChartStock, setSelectedChartStock] = useState(null);
+  const [modalCurrentPrice, setModalCurrentPrice] = useState(null);
+  const [modalPriceLoading, setModalPriceLoading] = useState(false);
+
+  const handleOpenChart = (symbol, price) => {
+    setSelectedChartStock({
+      symbol,
+      name: symbol,
+      price: price || 0,
+    });
+    setChartDrawerOpen(true);
+  };
+
+  useEffect(() => {
+    if (!thesisModalOrder?.symbol) {
+      setModalCurrentPrice(null);
+      return;
+    }
+    let active = true;
+    setModalPriceLoading(true);
+    fetch(`/api/kline?symbol=${encodeURIComponent(thesisModalOrder.symbol)}&interval=day&num=10`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && data?.candles?.length > 0) {
+          const latest = data.candles[data.candles.length - 1];
+          if (latest && latest.close != null) {
+            setModalCurrentPrice(latest.close);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setModalPriceLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [thesisModalOrder]);
+
   useEffect(() => {
     if (screenerConfig?.agent_orders_per_page) {
       setRowsPerPage(Number(screenerConfig.agent_orders_per_page));
@@ -69,6 +146,61 @@ export function AgentsPage({ screenerConfig }) {
       setPauseBuying(Boolean(screenerConfig.pause_buying));
     }
   }, [screenerConfig?.agent_orders_per_page, screenerConfig?.pause_buying]);
+
+  const fetchOrders = useCallback(async (
+    p = ordersPage,
+    limit = rowsPerPage,
+    filt = ordersFilter,
+    srch = ordersSearch,
+    sideFilt = ordersSideFilter,
+    qtyFilt = ordersQtyFilter,
+    pnlFilt = ordersPnlFilter,
+    statusFilt = ordersStatusFilter
+  ) => {
+    try {
+      setOrdersLoading(true);
+      const params = new URLSearchParams({
+        page: p + 1,
+        limit,
+        filter: filt,
+      });
+      if (srch && srch.trim()) params.append('search', srch.trim());
+      if (sideFilt && sideFilt !== 'all') params.append('side', sideFilt);
+      if (qtyFilt && qtyFilt !== 'all') params.append('qty_filter', qtyFilt);
+      if (pnlFilt && pnlFilt !== 'all') params.append('pnl_filter', pnlFilt);
+      if (statusFilt && statusFilt !== 'all') params.append('status', statusFilt);
+
+      const res = await fetch(`/api/agents/orders?${params.toString()}`);
+      if (res.ok) {
+        const json = await res.json();
+        setPaginatedOrders(json.orders || []);
+        setOrdersTotal(json.total !== undefined ? json.total : (json.orders?.length || 0));
+      }
+    } catch (err) {
+      console.warn('[AgentsPage] Fetch orders error:', err);
+    } finally {
+      setOrdersLoading(false);
+    }
+  }, [ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter]);
+
+  useEffect(() => {
+    fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
+  }, [fetchOrders, ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter]);
+
+  const handleFilterByOrderRef = useCallback((refId, targetSide = null) => {
+    if (!refId) return;
+    if (thesisModalOrder) setThesisModalOrder(null);
+    const cleanRef = String(refId).trim();
+    const desiredSide = targetSide || 'all';
+    setOrdersSearch(cleanRef);
+    setOrdersFilter('all');
+    setOrdersSideFilter(desiredSide);
+    setOrdersQtyFilter('all');
+    setOrdersPnlFilter('all');
+    setOrdersStatusFilter('all');
+    setOrdersPage(0);
+    fetchOrders(0, rowsPerPage, 'all', cleanRef, desiredSide, 'all', 'all', 'all');
+  }, [fetchOrders, rowsPerPage, thesisModalOrder]);
 
   const fetchPauseBuying = useCallback(async () => {
     try {
@@ -103,6 +235,7 @@ export function AgentsPage({ screenerConfig }) {
         window.dispatchEvent(new CustomEvent('screener-config-updated'));
       }
       await fetchActivity();
+      await fetchOrders();
     } catch (err) {
       setErrorMsg('Error updating pause-buying status: ' + err.message);
     } finally {
@@ -154,6 +287,7 @@ export function AgentsPage({ screenerConfig }) {
       }
       setSuccessMsg(data.message || `Order ${orderId} successfully cancelled.`);
       await fetchActivity();
+      await fetchOrders();
     } catch (err) {
       setErrorMsg('Error cancelling order: ' + err.message);
     } finally {
@@ -998,17 +1132,193 @@ export function AgentsPage({ screenerConfig }) {
         </Card>
       )}
 
-      {/* Paper Trading Orders Table */}
+      {/* Paper Trading Orders Table (Option B & AC 7) */}
       <Card sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
         <CardContent sx={{ p: 2.5 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
-            <ShoppingCartIcon sx={{ color: sneatTokens.success.main }} />
-            <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              Moomoo OpenD Paper Trading Orders Table
-            </Typography>
+          {/* Header Row */}
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 2, mb: 2 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <ShoppingCartIcon sx={{ color: sneatTokens.success.main }} />
+              <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                Moomoo OpenD Paper Trading Orders Table
+              </Typography>
+              <Chip
+                label={`${ordersTotal} Total`}
+                size="small"
+                sx={{ fontWeight: 700, bgcolor: sneatTokens.primary.soft, color: sneatTokens.primary.main }}
+              />
+            </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              {(ordersSearch || ordersFilter !== 'all' || ordersSideFilter !== 'all' || ordersQtyFilter !== 'all' || ordersPnlFilter !== 'all' || ordersStatusFilter !== 'all') && (
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={() => {
+                    setOrdersSearch('');
+                    setOrdersFilter('all');
+                    setOrdersSideFilter('all');
+                    setOrdersQtyFilter('all');
+                    setOrdersPnlFilter('all');
+                    setOrdersStatusFilter('all');
+                    setOrdersPage(0);
+                  }}
+                  sx={{ textTransform: 'none', fontSize: '0.8rem', color: 'text.secondary' }}
+                >
+                  Reset Filters
+                </Button>
+              )}
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<RefreshIcon />}
+                onClick={() => fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter)}
+                sx={{ borderRadius: 2, textTransform: 'none', height: 38 }}
+              >
+                Refresh
+              </Button>
+            </Box>
           </Box>
 
-          {orders.length > 0 ? (
+          {/* Search & Multi-Filter Controls Row */}
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, mb: 2.5 }}>
+            <TextField
+              size="small"
+              placeholder="Search symbol, order ID, thesis..."
+              value={ordersSearch}
+              onChange={(e) => {
+                setOrdersSearch(e.target.value);
+                setOrdersPage(0);
+              }}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
+                  </InputAdornment>
+                ),
+                endAdornment: ordersSearch ? (
+                  <InputAdornment position="end">
+                    <IconButton size="small" onClick={() => { setOrdersSearch(''); setOrdersPage(0); }}>
+                      <ClearIcon sx={{ fontSize: 16 }} />
+                    </IconButton>
+                  </InputAdornment>
+                ) : null,
+              }}
+              sx={{ flex: '1 1 200px', minWidth: 200, maxWidth: 320, '& .MuiOutlinedInput-root': { borderRadius: 2, height: 38, fontSize: '0.82rem' } }}
+            />
+
+            {/* Order Status / Type Filter */}
+            <FormControl size="small" sx={{ minWidth: 140 }}>
+              <InputLabel id="order-filter-label" sx={{ fontSize: '0.82rem' }}>Order Type</InputLabel>
+              <Select
+                labelId="order-filter-label"
+                id="order-filter-select"
+                value={ordersFilter}
+                label="Order Type"
+                onChange={(e) => {
+                  setOrdersFilter(e.target.value);
+                  setOrdersPage(0);
+                }}
+                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
+              >
+                <MenuItem value="all">All Orders</MenuItem>
+                <MenuItem value="active">Active / Open</MenuItem>
+                <MenuItem value="closed">Closed (Round-Trip)</MenuItem>
+              </Select>
+            </FormControl>
+
+            {/* Side Filter */}
+            <FormControl size="small" sx={{ minWidth: 110 }}>
+              <InputLabel id="order-side-label" sx={{ fontSize: '0.82rem' }}>Side</InputLabel>
+              <Select
+                labelId="order-side-label"
+                id="order-side-select"
+                value={ordersSideFilter}
+                label="Side"
+                onChange={(e) => {
+                  setOrdersSideFilter(e.target.value);
+                  setOrdersPage(0);
+                }}
+                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
+              >
+                <MenuItem value="all">All Sides</MenuItem>
+                <MenuItem value="BUY">BUY</MenuItem>
+                <MenuItem value="SELL">SELL</MenuItem>
+              </Select>
+            </FormControl>
+
+            {/* Quantity Filter */}
+            <FormControl size="small" sx={{ minWidth: 130 }}>
+              <InputLabel id="order-qty-label" sx={{ fontSize: '0.82rem' }}>Quantity</InputLabel>
+              <Select
+                labelId="order-qty-label"
+                id="order-qty-select"
+                value={ordersQtyFilter}
+                label="Quantity"
+                onChange={(e) => {
+                  setOrdersQtyFilter(e.target.value);
+                  setOrdersPage(0);
+                }}
+                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
+              >
+                <MenuItem value="all">All Quantities</MenuItem>
+                <MenuItem value="1-10">1 – 10 shares</MenuItem>
+                <MenuItem value="11-50">11 – 50 shares</MenuItem>
+                <MenuItem value="51-200">51 – 200 shares</MenuItem>
+                <MenuItem value="200+">200+ shares</MenuItem>
+              </Select>
+            </FormControl>
+
+            {/* P/L Filter */}
+            <FormControl size="small" sx={{ minWidth: 120 }}>
+              <InputLabel id="order-pnl-label" sx={{ fontSize: '0.82rem' }}>P/L</InputLabel>
+              <Select
+                labelId="order-pnl-label"
+                id="order-pnl-select"
+                value={ordersPnlFilter}
+                label="P/L"
+                onChange={(e) => {
+                  setOrdersPnlFilter(e.target.value);
+                  setOrdersPage(0);
+                }}
+                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
+              >
+                <MenuItem value="all">All P/L</MenuItem>
+                <MenuItem value="profit">Profit (&gt; $0)</MenuItem>
+                <MenuItem value="loss">Loss (&lt; $0)</MenuItem>
+                <MenuItem value="breakeven">Breakeven ($0)</MenuItem>
+              </Select>
+            </FormControl>
+
+            {/* OpenD Status Filter */}
+            <FormControl size="small" sx={{ minWidth: 140 }}>
+              <InputLabel id="order-status-label" sx={{ fontSize: '0.82rem' }}>OpenD Status</InputLabel>
+              <Select
+                labelId="order-status-label"
+                id="order-status-select"
+                value={ordersStatusFilter}
+                label="OpenD Status"
+                onChange={(e) => {
+                  setOrdersStatusFilter(e.target.value);
+                  setOrdersPage(0);
+                }}
+                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
+              >
+                <MenuItem value="all">All Statuses</MenuItem>
+                <MenuItem value="FILLED">FILLED</MenuItem>
+                <MenuItem value="CANCELLED">CANCELLED</MenuItem>
+                <MenuItem value="SUBMITTED">SUBMITTED</MenuItem>
+                <MenuItem value="PENDING">PENDING</MenuItem>
+                <MenuItem value="REJECTED">REJECTED</MenuItem>
+                <MenuItem value="FAILED">FAILED</MenuItem>
+              </Select>
+            </FormControl>
+          </Box>
+
+          {ordersLoading && paginatedOrders.length === 0 ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+              <CircularProgress size={32} />
+            </Box>
+          ) : paginatedOrders.length > 0 ? (
             <>
               <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, maxWidth: '100%', overflowX: 'auto' }}>
                 <Table size="small">
@@ -1018,7 +1328,9 @@ export function AgentsPage({ screenerConfig }) {
                       <TableCell sx={{ fontWeight: 700 }}>SYMBOL</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>SIDE</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>QUANTITY</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>ENTRY PRICE</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>ORDER PRICE</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>P/L</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>REASON / THESIS</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>STOP LOSS</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>TAKE PROFIT</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>OPEND STATUS</TableCell>
@@ -1027,31 +1339,149 @@ export function AgentsPage({ screenerConfig }) {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {orders.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage).map((ord, oIdx) => {
+                    {paginatedOrders.map((ord, oIdx) => {
                       const orderKey = ord.order_id || ord.client_order_id;
                       const isCancellable =
                         ord.status === 'SUBMITTED' ||
                         ord.status === 'PENDING' ||
                         ord.status === 'SUBMITTED_PAPER_SIM';
+                      const isSell = (ord.order_side || ord.side) === 'SELL';
+                      const hasPnl = Boolean(ord.cost_price) && ord.realized_pnl_usd !== null && ord.realized_pnl_usd !== undefined;
+                      const isGain = hasPnl && Number(ord.realized_pnl_usd) >= 0;
+
                       return (
-                        <TableRow key={ord.client_order_id || oIdx} hover>
+                        <TableRow key={ord.client_order_id || ord.id || oIdx} hover>
                           <TableCell sx={{ fontWeight: 600, fontFamily: 'monospace' }}>
                             {ord.order_id || ord.client_order_id?.substring(0, 8)}
                           </TableCell>
-                          <TableCell sx={{ fontWeight: 700 }}>{ord.symbol}</TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                              <span>{ord.symbol}</span>
+                              <Tooltip title={`Open K-Line Chart for ${ord.symbol}`}>
+                                <IconButton
+                                  size="small"
+                                  onClick={() => handleOpenChart(ord.symbol, ord.entry_price || ord.price)}
+                                  sx={{ p: 0.25, color: 'primary.main', opacity: 0.7, '&:hover': { opacity: 1 } }}
+                                >
+                                  <ShowChartIcon sx={{ fontSize: 16 }} />
+                                </IconButton>
+                              </Tooltip>
+                            </Box>
+                          </TableCell>
                           <TableCell>
                             <Chip
-                              label={ord.order_side || 'BUY'}
+                              label={ord.order_side || ord.side || 'BUY'}
                               size="small"
                               sx={{
                                 fontWeight: 700,
-                                bgcolor: ord.order_side === 'SELL' ? sneatTokens.error.soft : sneatTokens.success.soft,
-                                color: ord.order_side === 'SELL' ? sneatTokens.error.main : sneatTokens.success.main,
+                                bgcolor: isSell ? sneatTokens.error.soft : sneatTokens.success.soft,
+                                color: isSell ? sneatTokens.error.main : sneatTokens.success.main,
                               }}
                             />
                           </TableCell>
                           <TableCell sx={{ fontWeight: 600 }}>{ord.quantity} shares</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>${Number(ord.entry_price || 0).toFixed(2)}</TableCell>
+                          {/* ORDER PRICE (with Cost Price & Buy Ref for SELL orders) */}
+                          <TableCell sx={{ minWidth: 150 }}>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                <Chip
+                                  label={`${isSell ? 'SELL LIMIT' : 'BUY LIMIT'}: $${Number(ord.entry_price || ord.price || 0).toFixed(2)}`}
+                                  size="small"
+                                  variant="outlined"
+                                  sx={{
+                                    fontWeight: 700,
+                                    fontSize: '0.72rem',
+                                    borderColor: isSell ? sneatTokens.error.main : sneatTokens.success.main,
+                                    color: isSell ? sneatTokens.error.main : sneatTokens.success.main,
+                                  }}
+                                />
+                              </Box>
+                              {isSell && (
+                                <Box sx={{ fontSize: '0.72rem', color: 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+                                  <span>Cost: {ord.cost_price ? `$${Number(ord.cost_price).toFixed(2)}` : 'N/A'}</span>
+                                  {ord.buy_order_ref && (
+                                    <Tooltip title={`Click to filter and view linked buy order #${ord.buy_order_ref}`}>
+                                      <Box
+                                        component="span"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleFilterByOrderRef(ord.buy_order_ref, 'BUY');
+                                        }}
+                                        sx={{
+                                          fontSize: '0.68rem',
+                                          color: 'primary.main',
+                                          cursor: 'pointer',
+                                          textDecoration: 'underline',
+                                          fontWeight: 600,
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 0.25,
+                                          '&:hover': { color: 'primary.dark' },
+                                        }}
+                                      >
+                                        Ref: {ord.buy_order_ref}
+                                      </Box>
+                                    </Tooltip>
+                                  )}
+                                </Box>
+                              )}
+                            </Box>
+                          </TableCell>
+                          {/* Dedicated P/L Column (AC 7) */}
+                          <TableCell sx={{ minWidth: 120 }}>
+                            {hasPnl ? (
+                              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+                                <Chip
+                                  label={`${isGain ? '+' : ''}$${Number(ord.realized_pnl_usd).toFixed(2)}`}
+                                  size="small"
+                                  sx={{
+                                    fontWeight: 700,
+                                    fontSize: '0.75rem',
+                                    bgcolor: isGain ? sneatTokens.success.soft : sneatTokens.error.soft,
+                                    color: isGain ? sneatTokens.success.main : sneatTokens.error.main,
+                                    alignSelf: 'flex-start',
+                                  }}
+                                />
+                                <Typography variant="caption" sx={{ fontSize: '0.7rem', fontWeight: 600, color: isGain ? 'success.main' : 'error.main' }}>
+                                  {isGain ? '+' : ''}{Number(ord.realized_pnl_pct || 0).toFixed(2)}%
+                                </Typography>
+                              </Box>
+                            ) : (
+                              <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500 }}>
+                                {isSell ? '$0.00 (0.00%)' : '-'}
+                              </Typography>
+                            )}
+                          </TableCell>
+                          {/* REASON / THESIS */}
+                          <TableCell sx={{ maxWidth: 220 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                              <Tooltip title={ord.thesis || ord.message || 'Audit record'}>
+                                <Typography
+                                  variant="body2"
+                                  sx={{
+                                    fontSize: '0.75rem',
+                                    fontWeight: 500,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    maxWidth: 180,
+                                    color: 'text.primary',
+                                  }}
+                                >
+                                  {ord.thesis || ord.message || 'Paper Order'}
+                                </Typography>
+                              </Tooltip>
+                              <Tooltip title="View full deliberation & thesis breakdown">
+                                <IconButton
+                                  size="small"
+                                  onClick={() => setThesisModalOrder(ord)}
+                                  sx={{ p: 0.25, color: sneatTokens.primary.main }}
+                                >
+                                  <InfoOutlinedIcon sx={{ fontSize: 16 }} />
+                                </IconButton>
+                              </Tooltip>
+                            </Box>
+                          </TableCell>
                           <TableCell sx={{ color: 'error.main', fontWeight: 600 }}>
                             ${Number(ord.stop_loss_price || 0).toFixed(2)}
                           </TableCell>
@@ -1104,7 +1534,7 @@ export function AgentsPage({ screenerConfig }) {
                               </Button>
                             ) : (
                               <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                                {ord.status === 'CANCELLED' ? 'Cancelled' : (ord.status === 'FILLED' ? 'Filled' : '-')}
+                                -
                               </Typography>
                             )}
                           </TableCell>
@@ -1117,13 +1547,20 @@ export function AgentsPage({ screenerConfig }) {
               <TablePagination
                 rowsPerPageOptions={[5, 10, 25, 50]}
                 component="div"
-                count={orders.length}
+                count={ordersTotal}
                 rowsPerPage={rowsPerPage}
-                page={page}
-                onPageChange={(event, newPage) => setPage(newPage)}
+                page={ordersPage}
+                showFirstButton
+                showLastButton
+                onPageChange={(event, newPage) => {
+                  setOrdersPage(newPage);
+                  fetchOrders(newPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
+                }}
                 onRowsPerPageChange={(event) => {
-                  setRowsPerPage(parseInt(event.target.value, 10));
-                  setPage(0);
+                  const newLimit = parseInt(event.target.value, 10);
+                  setRowsPerPage(newLimit);
+                  setOrdersPage(0);
+                  fetchOrders(0, newLimit, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
                 }}
                 labelRowsPerPage="Rows per page:"
                 labelDisplayedRows={({ from, to, count }) => `${from}–${to} of ${count !== -1 ? count : `more than ${to}`}`}
@@ -1132,11 +1569,291 @@ export function AgentsPage({ screenerConfig }) {
             </>
           ) : (
             <Alert severity="info" sx={{ borderRadius: 2 }}>
-              No simulated order transactions recorded in this session yet.
+              No orders found matching your search and filter criteria.
             </Alert>
           )}
         </CardContent>
       </Card>
+
+      {/* Thesis & Deliberation Modal Dialog */}
+      <Dialog
+        open={Boolean(thesisModalOrder)}
+        onClose={() => setThesisModalOrder(null)}
+        maxWidth="sm"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3, p: 1 } }}
+      >
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', pb: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <PsychologyIcon sx={{ color: sneatTokens.primary.main }} />
+            <Typography variant="h6" sx={{ fontWeight: 700, fontSize: '1.05rem' }}>
+              Action Rationale & Thesis: {thesisModalOrder?.symbol}
+            </Typography>
+          </Box>
+          <IconButton size="small" onClick={() => setThesisModalOrder(null)}>
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent dividers sx={{ py: 2 }}>
+          {thesisModalOrder && (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {/* Executive Summary & Trade Rationale */}
+              <Box sx={{ p: 2, borderRadius: 2, bgcolor: 'action.hover', borderLeft: '4px solid', borderColor: sneatTokens.primary.main }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.75, flexWrap: 'wrap', gap: 0.5 }}>
+                  <Typography variant="caption" sx={{ color: sneatTokens.primary.main, fontWeight: 700, letterSpacing: 0.5 }}>
+                    EXECUTIVE SUMMARY & TRADE RATIONALE
+                  </Typography>
+                  <Chip
+                    label={thesisModalOrder.thesis || 'Order Action'}
+                    size="small"
+                    color="primary"
+                    variant="outlined"
+                    sx={{ fontWeight: 600, fontSize: '0.72rem' }}
+                  />
+                </Box>
+                <Typography variant="body1" sx={{ fontWeight: 600, color: 'text.primary', lineHeight: 1.6, fontSize: '0.92rem' }}>
+                  {thesisModalOrder.trade_rationale || thesisModalOrder.thesis_detail?.trade_rationale || thesisModalOrder.thesis_detail?.haziq?.trade_rationale || thesisModalOrder.thesis || thesisModalOrder.message || 'Paper Order Executed'}
+                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 1.5, flexWrap: 'wrap', gap: 1 }}>
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    <Chip
+                      label={`Side: ${thesisModalOrder.order_side || thesisModalOrder.side || 'BUY'}`}
+                      size="small"
+                      sx={{ fontWeight: 600 }}
+                    />
+                    <Chip
+                      label={`Source: ${thesisModalOrder.source || 'AGENT_PIPELINE'}`}
+                      size="small"
+                      variant="outlined"
+                      sx={{ fontWeight: 600 }}
+                    />
+                    {thesisModalOrder.cycle_id && (
+                      <Chip
+                        label={`Cycle: ${thesisModalOrder.cycle_id}`}
+                        size="small"
+                        variant="outlined"
+                        sx={{ fontFamily: 'monospace', fontSize: '0.72rem' }}
+                      />
+                    )}
+                  </Box>
+                </Box>
+              </Box>
+
+              {/* Price & Execution Highlights */}
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1.5, p: 1.5, bgcolor: 'background.paper', borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
+                <div>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                    Order Price
+                  </Typography>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    ${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}
+                  </Typography>
+                </div>
+                <div>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                    Current Price (Live)
+                  </Typography>
+                  <Typography variant="body2" sx={{ fontWeight: 700, color: sneatTokens.primary.main }}>
+                    {modalPriceLoading ? (
+                      <CircularProgress size={12} sx={{ verticalAlign: 'middle' }} />
+                    ) : modalCurrentPrice != null ? (
+                      `$${Number(modalCurrentPrice).toFixed(2)}`
+                    ) : (
+                      '-'
+                    )}
+                  </Typography>
+                </div>
+                {thesisModalOrder.cost_price && (
+                  <div>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                      Cost Basis (Buy Ref)
+                    </Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                      ${Number(thesisModalOrder.cost_price).toFixed(2)}
+                    </Typography>
+                  </div>
+                )}
+                {thesisModalOrder.cost_price && (
+                  <div>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                      Realized P&L
+                    </Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700, color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? sneatTokens.success.main : sneatTokens.error.main }}>
+                      {Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)
+                    </Typography>
+                  </div>
+                )}
+              </Box>
+
+              {/* Technical Diagnostics (Collapsible Accordion) */}
+              <Accordion sx={{ bgcolor: 'transparent', boxShadow: 'none', border: '1px solid', borderColor: 'divider', borderRadius: '8px !important', '&:before': { display: 'none' } }}>
+                <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                      Technical Diagnostics (Multi-Agent Audit)
+                    </Typography>
+                    <Chip label="Audit Details" size="small" sx={{ fontSize: '0.68rem', height: 20 }} />
+                  </Box>
+                </AccordionSummary>
+                <AccordionDetails sx={{ px: 1.5, pb: 1.5, pt: 0, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                  {thesisModalOrder.thesis_detail?.haziq && Object.keys(thesisModalOrder.thesis_detail.haziq).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.primary.main, mb: 0.5 }}>
+                        L2 Haziq Strategy Synthesis
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
+                        Composite Score: <strong>{(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total) != null ? Number(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total).toFixed(1) : 'N/A'}</strong> | Mode: <strong>{thesisModalOrder.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
+                      </Typography>
+                      {(thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis) && (
+                        <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic', mt: 0.5 }}>
+                          "{thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis}"
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+
+                  {thesisModalOrder.thesis_detail?.tariq && Object.keys(thesisModalOrder.thesis_detail.tariq).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#03c3ec', mb: 0.5 }}>
+                        L1 Tariq Technical Analysis
+                      </Typography>
+                      <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 0.75 }}>
+                        <Chip label={`Score: ${thesisModalOrder.thesis_detail.tariq.s_tech || 'N/A'}/100`} size="small" sx={{ fontWeight: 600, fontSize: '0.72rem' }} />
+                        {thesisModalOrder.thesis_detail.tariq.wyckoff_phase && (
+                          <Chip label={`Wyckoff: ${thesisModalOrder.thesis_detail.tariq.wyckoff_phase}`} size="small" variant="outlined" sx={{ fontWeight: 600, fontSize: '0.72rem' }} />
+                        )}
+                        {thesisModalOrder.thesis_detail.tariq.structural_breakdown && (
+                          <Chip label="Structural Breakdown" size="small" color="error" sx={{ fontWeight: 700, fontSize: '0.72rem' }} />
+                        )}
+                        {thesisModalOrder.thesis_detail.tariq.support_level && (
+                          <Chip label={`Support: $${thesisModalOrder.thesis_detail.tariq.support_level}`} size="small" variant="outlined" sx={{ fontSize: '0.72rem' }} />
+                        )}
+                        {thesisModalOrder.thesis_detail.tariq.resistance_level && (
+                          <Chip label={`Resistance: $${thesisModalOrder.thesis_detail.tariq.resistance_level}`} size="small" variant="outlined" sx={{ fontSize: '0.72rem' }} />
+                        )}
+                      </Box>
+                      {thesisModalOrder.thesis_detail.tariq.notes && (
+                        <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
+                          {thesisModalOrder.thesis_detail.tariq.notes}
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+
+                  {thesisModalOrder.thesis_detail?.nawwar && Object.keys(thesisModalOrder.thesis_detail.nawwar).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#ffab00', mb: 0.5 }}>
+                        L1 Nawwar Sentiment & Macro
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
+                        Sentiment: <strong>{thesisModalOrder.thesis_detail.nawwar.sentiment_label || 'NEUTRAL'}</strong> (Score: {thesisModalOrder.thesis_detail.nawwar.s_sent_norm || 'N/A'}/100)
+                      </Typography>
+                      {thesisModalOrder.thesis_detail.nawwar.notes && (
+                        <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
+                          {thesisModalOrder.thesis_detail.nawwar.notes}
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+
+                  {thesisModalOrder.thesis_detail?.danial && Object.keys(thesisModalOrder.thesis_detail.danial).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.success.main, mb: 0.5 }}>
+                        L3 Danial Risk & Compliance (8 Hard Rules)
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem' }}>
+                        Status: <strong>{thesisModalOrder.thesis_detail.danial.passed ? 'PASSED ALL HARD RULES' : 'FAILED'}</strong>
+                      </Typography>
+                      {thesisModalOrder.thesis_detail.danial.notes && (
+                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.5 }}>
+                          {thesisModalOrder.thesis_detail.danial.notes}
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary', p: 1.25, bgcolor: 'background.paper', borderRadius: 1.5 }}>
+                    <div>
+                      Order Ref:{' '}
+                      <Tooltip title={`Click to filter table by order #${thesisModalOrder.order_id || thesisModalOrder.client_order_id}`}>
+                        <Link
+                          component="button"
+                          variant="body2"
+                          onClick={() => handleFilterByOrderRef(thesisModalOrder.order_id || thesisModalOrder.client_order_id, (thesisModalOrder.order_side || thesisModalOrder.side || '').toUpperCase() === 'BUY' ? 'BUY' : ((thesisModalOrder.order_side || thesisModalOrder.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'all'))}
+                          sx={{
+                            fontFamily: 'monospace',
+                            fontWeight: 700,
+                            fontSize: '0.75rem',
+                            color: 'primary.main',
+                            textDecoration: 'underline',
+                            cursor: 'pointer',
+                            verticalAlign: 'baseline',
+                            p: 0,
+                          }}
+                        >
+                          {thesisModalOrder.order_id || thesisModalOrder.client_order_id}
+                        </Link>
+                      </Tooltip>
+                    </div>
+                    <div>Execution Status: <strong>{thesisModalOrder.status}</strong> @ <strong>${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}</strong> ({thesisModalOrder.quantity} shares)</div>
+                    {thesisModalOrder.cost_price && (
+                      <div>Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | Realized P&L: <strong style={{ color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '#71dd37' : '#ff3e1d' }}>{Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)</strong></div>
+                    )}
+                    {thesisModalOrder.buy_order_ref && (
+                      <div>
+                        Linked Buy Reference:{' '}
+                        <Tooltip title={`Click to filter table and show linked buy order #${thesisModalOrder.buy_order_ref}`}>
+                          <Link
+                            component="button"
+                            variant="body2"
+                            onClick={() => handleFilterByOrderRef(thesisModalOrder.buy_order_ref, 'BUY')}
+                            sx={{
+                              fontFamily: 'monospace',
+                              fontWeight: 700,
+                              fontSize: '0.75rem',
+                              color: 'primary.main',
+                              textDecoration: 'underline',
+                              cursor: 'pointer',
+                              verticalAlign: 'baseline',
+                              p: 0,
+                            }}
+                          >
+                            {thesisModalOrder.buy_order_ref}
+                          </Link>
+                        </Tooltip>
+                      </div>
+                    )}
+                    {thesisModalOrder.hold_duration && thesisModalOrder.hold_duration !== 'N/A' && (
+                      <div>Holding Duration: <strong>{thesisModalOrder.hold_duration}</strong></div>
+                    )}
+                    <div>Executed At: {thesisModalOrder.created_at ? new Date(thesisModalOrder.created_at).toLocaleString() : '-'}</div>
+                  </Box>
+                </AccordionDetails>
+              </Accordion>
+            </Box>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 2.5, py: 1.5, justifyContent: 'space-between' }}>
+          <Button
+            startIcon={<ShowChartIcon />}
+            onClick={() => handleOpenChart(thesisModalOrder?.symbol, modalCurrentPrice || thesisModalOrder?.entry_price || thesisModalOrder?.price)}
+            variant="outlined"
+            size="small"
+            sx={{ textTransform: 'none', fontWeight: 600 }}
+          >
+            View K-Line Chart
+          </Button>
+          <Button onClick={() => setThesisModalOrder(null)} variant="contained" size="small" sx={{ textTransform: 'none', fontWeight: 600 }}>
+            Close
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <KlineDrawer
+        open={chartDrawerOpen}
+        onClose={() => setChartDrawerOpen(false)}
+        stock={selectedChartStock}
+      />
     </Box>
   );
 }

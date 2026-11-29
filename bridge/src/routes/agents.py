@@ -79,30 +79,86 @@ def trigger_simulate_run(
         logger.error("Error executing agent simulation run: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ralat pelaksanaan simulasi saluran paip ejen: {str(e)}"
+            detail=f"Agent pipeline simulation execution error: {str(e)}"
         )
 
 
 @router.get("/orders")
 def get_agent_paper_orders(
-    limit: int = 50,
+    page: int = Query(1, ge=1, description="Page number (1-based)"),
+    limit: int = Query(50, ge=0, description="Max orders per page"),
     symbol: Optional[str] = Query(None, description="Filter orders by symbol (e.g. AAPL or US.AAPL)"),
+    status: Optional[str] = Query(None, description="Filter by order status (e.g. FILLED, SUBMITTED)"),
+    side: Optional[str] = Query(None, description="Filter by order side (BUY, SELL)"),
+    filter: Optional[str] = Query(None, description="Filter preset: all, active, open, closed"),
+    search: Optional[str] = Query(None, description="Search term across symbol, order id, client id, or thesis"),
+    qty_filter: Optional[str] = Query(None, description="Filter by quantity range: 1-10, 11-50, 51-200, 200+"),
+    pnl_filter: Optional[str] = Query(None, description="Filter by P/L result: profit, loss, breakeven"),
     caller: str = Depends(authenticate_request)
 ):
-    """Returns list of paper trading orders created by agent pipeline."""
+    """Returns list of paper trading orders created by agent pipeline with server-side pagination and audit details."""
     try:
         pipeline = get_agent_pipeline()
-        orders = pipeline.get_paper_orders(limit=limit, symbol=symbol)
+        res = pipeline.get_paper_orders(
+            limit=limit,
+            symbol=symbol,
+            page=page,
+            status=status,
+            side=side,
+            filter=filter,
+            search=search,
+            qty_filter=qty_filter,
+            pnl_filter=pnl_filter,
+            return_meta=True
+        )
         return {
             "status": "OK",
-            "count": len(orders),
-            "orders": orders
+            "count": len(res["orders"]),
+            "orders": res["orders"],
+            "total": res["total"],
+            "page": res["page"],
+            "limit": res["limit"],
+            "total_pages": res["total_pages"]
         }
     except Exception as e:
         logger.error("Error retrieving agent orders: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Gagal mendapatkan senarai pesanan simulasi: {str(e)}"
+            detail=f"Failed to fetch simulation order list: {str(e)}"
+        )
+
+
+@router.get("/closed-trades")
+def get_agent_closed_trades(
+    page: int = Query(1, ge=1, description="Page number (1-based)"),
+    limit: int = Query(10, ge=1, description="Max trades per page"),
+    symbol: Optional[str] = Query(None, description="Filter by symbol"),
+    result: Optional[str] = Query(None, description="Filter by result (win, loss, even)"),
+    caller: str = Depends(authenticate_request)
+):
+    """Returns list of completed round-trip paper trades with FIFO P&L and duration."""
+    try:
+        pipeline = get_agent_pipeline()
+        res = pipeline.get_closed_trades(
+            page=page,
+            limit=limit,
+            symbol=symbol,
+            result=result
+        )
+        return {
+            "status": "OK",
+            "count": len(res["trades"]),
+            "trades": res["trades"],
+            "total": res["total"],
+            "page": res["page"],
+            "limit": res["limit"],
+            "total_pages": res["total_pages"]
+        }
+    except Exception as e:
+        logger.error("Error retrieving closed trades: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Gagal mendapatkan senarai dagangan selesai: {str(e)}"
         )
 
 
@@ -118,7 +174,7 @@ def cancel_agent_paper_order(
         if not res.get("success"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=res.get("message", "Gagal membatalkan pesanan.")
+                detail=res.get("message", "Failed to cancel order.")
             )
         return res
     except HTTPException:
@@ -127,7 +183,7 @@ def cancel_agent_paper_order(
         logger.error("Error cancelling order %s: %s", order_id, e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ralat membatalkan pesanan: {str(e)}"
+            detail=f"Error cancelling order: {str(e)}"
         )
 
 
@@ -150,7 +206,7 @@ def get_pause_buying(caller: str = Depends(authenticate_request)):
         logger.error("Error reading pause_buying: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Gagal membaca status jeda pembelian: {str(e)}"
+            detail=f"Failed to read pause buying status: {str(e)}"
         )
 
 
@@ -171,7 +227,7 @@ def set_pause_buying(
     if not config_db.exists():
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Pangkalan data screener_config.sqlite tidak dijumpai."
+            detail="Database screener_config.sqlite not found."
         )
 
     val = 1 if payload.paused else 0
@@ -186,13 +242,13 @@ def set_pause_buying(
         return {
             "status": "OK",
             "pause_buying": payload.paused,
-            "message": "Pembelian baharu dijeda. Ejen L1-L4 hanya akan menganalisis pasaran dan menjaga kaunter sedia ada." if payload.paused else "Pembelian baharu disambung semula secara normal."
+            "message": "New purchases paused. Agents L1-L4 will only analyze market and monitor existing positions." if payload.paused else "New purchases resumed. Full pipeline operational."
         }
     except Exception as e:
         logger.error("Failed to update pause_buying: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Gagal mengemas kini status jeda pembelian: {str(e)}"
+            detail=f"Failed to update pause buying status: {str(e)}"
         )
 
 
