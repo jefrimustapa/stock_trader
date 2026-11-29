@@ -36,6 +36,7 @@ import {
   AccordionDetails,
   TextField,
   InputAdornment,
+  Link,
 } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
@@ -182,6 +183,19 @@ export function AgentsPage({ screenerConfig }) {
   useEffect(() => {
     fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter);
   }, [fetchOrders, ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter]);
+
+  const handleFilterByOrderRef = useCallback((refId) => {
+    if (!refId) return;
+    if (thesisModalOrder) setThesisModalOrder(null);
+    const cleanRef = String(refId).trim();
+    setOrdersSearch(cleanRef);
+    setOrdersFilter('all');
+    setOrdersSideFilter('all');
+    setOrdersQtyFilter('all');
+    setOrdersPnlFilter('all');
+    setOrdersPage(0);
+    fetchOrders(0, rowsPerPage, 'all', cleanRef, 'all', 'all', 'all');
+  }, [fetchOrders, rowsPerPage, thesisModalOrder]);
 
   const fetchPauseBuying = useCallback(async () => {
     try {
@@ -1356,9 +1370,28 @@ export function AgentsPage({ screenerConfig }) {
                                 <Box sx={{ fontSize: '0.72rem', color: 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25 }}>
                                   <span>Cost: {ord.cost_price ? `$${Number(ord.cost_price).toFixed(2)}` : 'N/A'}</span>
                                   {ord.buy_order_ref && (
-                                    <span style={{ fontSize: '0.68rem', opacity: 0.8 }}>
-                                      Ref: {ord.buy_order_ref}
-                                    </span>
+                                    <Tooltip title={`Click to filter and view linked buy order #${ord.buy_order_ref}`}>
+                                      <Box
+                                        component="span"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleFilterByOrderRef(ord.buy_order_ref);
+                                        }}
+                                        sx={{
+                                          fontSize: '0.68rem',
+                                          color: 'primary.main',
+                                          cursor: 'pointer',
+                                          textDecoration: 'underline',
+                                          fontWeight: 600,
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 0.25,
+                                          '&:hover': { color: 'primary.dark' },
+                                        }}
+                                      >
+                                        Ref: {ord.buy_order_ref}
+                                      </Box>
+                                    </Tooltip>
                                   )}
                                 </Box>
                               )}
@@ -1710,13 +1743,55 @@ export function AgentsPage({ screenerConfig }) {
                   )}
 
                   <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary', p: 1.25, bgcolor: 'background.paper', borderRadius: 1.5 }}>
-                    <div>Order Ref: <code style={{ fontFamily: 'monospace' }}>{thesisModalOrder.order_id || thesisModalOrder.client_order_id}</code></div>
+                    <div>
+                      Order Ref:{' '}
+                      <Tooltip title={`Click to filter table by order #${thesisModalOrder.order_id || thesisModalOrder.client_order_id}`}>
+                        <Link
+                          component="button"
+                          variant="body2"
+                          onClick={() => handleFilterByOrderRef(thesisModalOrder.order_id || thesisModalOrder.client_order_id)}
+                          sx={{
+                            fontFamily: 'monospace',
+                            fontWeight: 700,
+                            fontSize: '0.75rem',
+                            color: 'primary.main',
+                            textDecoration: 'underline',
+                            cursor: 'pointer',
+                            verticalAlign: 'baseline',
+                            p: 0,
+                          }}
+                        >
+                          {thesisModalOrder.order_id || thesisModalOrder.client_order_id}
+                        </Link>
+                      </Tooltip>
+                    </div>
                     <div>Execution Status: <strong>{thesisModalOrder.status}</strong> @ <strong>${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}</strong> ({thesisModalOrder.quantity} shares)</div>
                     {thesisModalOrder.cost_price && (
                       <div>Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | Realized P&L: <strong style={{ color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '#71dd37' : '#ff3e1d' }}>{Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)</strong></div>
                     )}
                     {thesisModalOrder.buy_order_ref && (
-                      <div>Linked Buy Reference: <code style={{ fontFamily: 'monospace' }}>{thesisModalOrder.buy_order_ref}</code></div>
+                      <div>
+                        Linked Buy Reference:{' '}
+                        <Tooltip title={`Click to filter table and show linked buy order #${thesisModalOrder.buy_order_ref}`}>
+                          <Link
+                            component="button"
+                            variant="body2"
+                            onClick={() => handleFilterByOrderRef(thesisModalOrder.buy_order_ref)}
+                            sx={{
+                              fontFamily: 'monospace',
+                              fontWeight: 700,
+                              fontSize: '0.75rem',
+                              color: 'primary.main',
+                              textDecoration: 'underline',
+                              cursor: 'pointer',
+                              verticalAlign: 'baseline',
+                              p: 0,
+                            }}
+                          >
+                            {thesisModalOrder.buy_order_ref}
+                          </Link>
+                        </Tooltip>
+                      </div>
                     )}
                     {thesisModalOrder.hold_duration && thesisModalOrder.hold_duration !== 'N/A' && (
                       <div>Holding Duration: <strong>{thesisModalOrder.hold_duration}</strong></div>
