@@ -212,6 +212,35 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         self.assertEqual(hz.get("s_total"), 73.11)
         self.assertEqual(hz.get("rationale"), "Vol breakout exit")
 
+    def test_haziq_trade_rationale_synthesis_plain_english(self):
+        """Verify Haziq synthesizes plain English trade rationale for both entry and exits without external LLM."""
+        orders = self.pipeline.get_paper_orders(limit=50)
+
+        # 1. NVDA Buy order
+        nvda_buy = next(o for o in orders if o["order_id"] == "ORD_NVDA_01")
+        self.assertIn("trade_rationale", nvda_buy)
+        self.assertIn("Entered at $100.00", nvda_buy["trade_rationale"])
+        self.assertIn("Haziq", nvda_buy["trade_rationale"])
+
+        # 2. NVDA Early Exit order
+        nvda_exit = next(o for o in orders if o["order_id"] == "ORD_NVDA_03")
+        self.assertIn("trade_rationale", nvda_exit)
+        self.assertIn("Exited at $120.00", nvda_exit["trade_rationale"])
+        self.assertIn("protect capital", nvda_exit["trade_rationale"])
+        self.assertIn("stagnant position", nvda_exit["trade_rationale"])
+
+        # 3. TSLA Stop Loss order
+        tsla_exit = next(o for o in orders if o["order_id"] == "ORD_TSLA_02")
+        self.assertIn("Stop Loss triggered at $190.00", tsla_exit["trade_rationale"])
+        self.assertIn("disciplined risk limits", tsla_exit["trade_rationale"])
+
+        # 4. Closed trades contain trade_rationale
+        closed = self.pipeline.get_closed_trades(limit=10)
+        trades = closed.get("trades", [])
+        self.assertTrue(len(trades) > 0)
+        self.assertIn("trade_rationale", trades[0])
+        self.assertTrue(len(trades[0]["trade_rationale"]) > 10)
+
     # =========================================================================
     # 3. AC 4: Server-Side Pagination Boundaries & Filters
     # =========================================================================

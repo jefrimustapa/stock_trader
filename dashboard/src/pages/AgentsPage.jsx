@@ -31,7 +31,11 @@ import {
   DialogContent,
   DialogActions,
   IconButton,
+  Accordion,
+  AccordionSummary,
+  AccordionDetails,
 } from '@mui/material';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
@@ -1378,14 +1382,24 @@ export function AgentsPage({ screenerConfig }) {
         <DialogContent dividers sx={{ py: 2 }}>
           {thesisModalOrder && (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <Box>
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>
-                  ACTION SUMMARY
+              {/* Executive Summary & Trade Rationale */}
+              <Box sx={{ p: 2, borderRadius: 2, bgcolor: 'action.hover', borderLeft: '4px solid', borderColor: sneatTokens.primary.main }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.75, flexWrap: 'wrap', gap: 0.5 }}>
+                  <Typography variant="caption" sx={{ color: sneatTokens.primary.main, fontWeight: 700, letterSpacing: 0.5 }}>
+                    EXECUTIVE SUMMARY & TRADE RATIONALE
+                  </Typography>
+                  <Chip
+                    label={thesisModalOrder.thesis || 'Order Action'}
+                    size="small"
+                    color="primary"
+                    variant="outlined"
+                    sx={{ fontWeight: 600, fontSize: '0.72rem' }}
+                  />
+                </Box>
+                <Typography variant="body1" sx={{ fontWeight: 600, color: 'text.primary', lineHeight: 1.6, fontSize: '0.92rem' }}>
+                  {thesisModalOrder.trade_rationale || thesisModalOrder.thesis_detail?.trade_rationale || thesisModalOrder.thesis_detail?.haziq?.trade_rationale || thesisModalOrder.thesis || thesisModalOrder.message || 'Paper Order Executed'}
                 </Typography>
-                <Typography variant="body1" sx={{ fontWeight: 700, color: 'text.primary', mt: 0.25 }}>
-                  {thesisModalOrder.thesis || thesisModalOrder.message || 'Paper Order Executed'}
-                </Typography>
-                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 1, flexWrap: 'wrap', gap: 1 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 1.5, flexWrap: 'wrap', gap: 1 }}>
                   <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                     <Chip
                       label={`Side: ${thesisModalOrder.order_side || thesisModalOrder.side || 'BUY'}`}
@@ -1419,122 +1433,155 @@ export function AgentsPage({ screenerConfig }) {
                 </Box>
               </Box>
 
-              {thesisModalOrder.thesis_detail?.haziq && Object.keys(thesisModalOrder.thesis_detail.haziq).length > 0 && (
-                <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.primary.main, mb: 0.5 }}>
-                    L2 Haziq Strategy Synthesis
+              {/* Price & Execution Highlights */}
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1.5, p: 1.5, bgcolor: 'background.paper', borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
+                <div>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                    Order Price
                   </Typography>
-                  <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
-                    Composite Score: <strong>{(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total) != null ? Number(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total).toFixed(1) : 'N/A'}</strong> | Mode: <strong>{thesisModalOrder.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    ${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}
                   </Typography>
-
-                  <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1.5, my: 1, p: 1.25, bgcolor: 'background.paper', borderRadius: 1.5 }}>
-                    <div>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
-                        Price at Analysis
-                      </Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                        {thesisModalOrder.thesis_detail.haziq.entry_price ? `$${Number(thesisModalOrder.thesis_detail.haziq.entry_price).toFixed(2)}` : 'N/A'}
-                      </Typography>
-                    </div>
-                    <div>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
-                        Current Price (Live)
-                      </Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 700, color: sneatTokens.primary.main }}>
-                        {modalPriceLoading ? (
-                          <CircularProgress size={12} sx={{ verticalAlign: 'middle' }} />
-                        ) : modalCurrentPrice != null ? (
-                          `$${Number(modalCurrentPrice).toFixed(2)}`
-                        ) : (
-                          '-'
-                        )}
-                      </Typography>
-                    </div>
-                  </Box>
-
-                  {(thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis) && (
-                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic', mt: 0.5 }}>
-                      "{thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis}"
-                    </Typography>
-                  )}
-                </Box>
-              )}
-
-              {thesisModalOrder.thesis_detail?.tariq && Object.keys(thesisModalOrder.thesis_detail.tariq).length > 0 && (
-                <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#03c3ec', mb: 0.5 }}>
-                    L1 Tariq Technical Analysis
+                </div>
+                <div>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                    Current Price (Live)
                   </Typography>
-                  <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 0.75 }}>
-                    <Chip label={`Score: ${thesisModalOrder.thesis_detail.tariq.s_tech || 'N/A'}/100`} size="small" sx={{ fontWeight: 600, fontSize: '0.72rem' }} />
-                    {thesisModalOrder.thesis_detail.tariq.wyckoff_phase && (
-                      <Chip label={`Wyckoff: ${thesisModalOrder.thesis_detail.tariq.wyckoff_phase}`} size="small" variant="outlined" sx={{ fontWeight: 600, fontSize: '0.72rem' }} />
+                  <Typography variant="body2" sx={{ fontWeight: 700, color: sneatTokens.primary.main }}>
+                    {modalPriceLoading ? (
+                      <CircularProgress size={12} sx={{ verticalAlign: 'middle' }} />
+                    ) : modalCurrentPrice != null ? (
+                      `$${Number(modalCurrentPrice).toFixed(2)}`
+                    ) : (
+                      '-'
                     )}
-                    {thesisModalOrder.thesis_detail.tariq.structural_breakdown && (
-                      <Chip label="Structural Breakdown" size="small" color="error" sx={{ fontWeight: 700, fontSize: '0.72rem' }} />
-                    )}
-                    {thesisModalOrder.thesis_detail.tariq.support_level && (
-                      <Chip label={`Support: $${thesisModalOrder.thesis_detail.tariq.support_level}`} size="small" variant="outlined" sx={{ fontSize: '0.72rem' }} />
-                    )}
-                    {thesisModalOrder.thesis_detail.tariq.resistance_level && (
-                      <Chip label={`Resistance: $${thesisModalOrder.thesis_detail.tariq.resistance_level}`} size="small" variant="outlined" sx={{ fontSize: '0.72rem' }} />
-                    )}
-                  </Box>
-                  {thesisModalOrder.thesis_detail.tariq.notes && (
-                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
-                      {thesisModalOrder.thesis_detail.tariq.notes}
-                    </Typography>
-                  )}
-                </Box>
-              )}
-
-              {thesisModalOrder.thesis_detail?.nawwar && Object.keys(thesisModalOrder.thesis_detail.nawwar).length > 0 && (
-                <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#ffab00', mb: 0.5 }}>
-                    L1 Nawwar Sentiment & Macro
                   </Typography>
-                  <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
-                    Sentiment: <strong>{thesisModalOrder.thesis_detail.nawwar.sentiment_label || 'NEUTRAL'}</strong> (Score: {thesisModalOrder.thesis_detail.nawwar.s_sent_norm || 'N/A'}/100)
-                  </Typography>
-                  {thesisModalOrder.thesis_detail.nawwar.notes && (
-                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
-                      {thesisModalOrder.thesis_detail.nawwar.notes}
-                    </Typography>
-                  )}
-                </Box>
-              )}
-
-              {thesisModalOrder.thesis_detail?.danial && Object.keys(thesisModalOrder.thesis_detail.danial).length > 0 && (
-                <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.success.main, mb: 0.5 }}>
-                    L3 Danial Risk & Compliance (8 Hard Rules)
-                  </Typography>
-                  <Typography variant="body2" sx={{ fontSize: '0.82rem' }}>
-                    Status: <strong>{thesisModalOrder.thesis_detail.danial.passed ? 'PASSED ALL HARD RULES' : 'FAILED'}</strong>
-                  </Typography>
-                  {thesisModalOrder.thesis_detail.danial.notes && (
-                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.5 }}>
-                      {thesisModalOrder.thesis_detail.danial.notes}
-                    </Typography>
-                  )}
-                </Box>
-              )}
-
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary', p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5 }}>
-                <div>Order Ref: <code style={{ fontFamily: 'monospace' }}>{thesisModalOrder.order_id || thesisModalOrder.client_order_id}</code></div>
-                <div>Execution Status: <strong>{thesisModalOrder.status}</strong> @ <strong>${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}</strong> ({thesisModalOrder.quantity} shares)</div>
+                </div>
                 {thesisModalOrder.cost_price && (
-                  <div>Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | Realized P&L: <strong style={{ color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '#71dd37' : '#ff3e1d' }}>{Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)</strong></div>
+                  <div>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                      Cost Basis (Buy Ref)
+                    </Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                      ${Number(thesisModalOrder.cost_price).toFixed(2)}
+                    </Typography>
+                  </div>
                 )}
-                {thesisModalOrder.buy_order_ref && (
-                  <div>Linked Buy Reference: <code style={{ fontFamily: 'monospace' }}>{thesisModalOrder.buy_order_ref}</code></div>
+                {thesisModalOrder.cost_price && (
+                  <div>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                      Realized P&L
+                    </Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700, color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? sneatTokens.success.main : sneatTokens.error.main }}>
+                      {Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)
+                    </Typography>
+                  </div>
                 )}
-                {thesisModalOrder.hold_duration && thesisModalOrder.hold_duration !== 'N/A' && (
-                  <div>Holding Duration: <strong>{thesisModalOrder.hold_duration}</strong></div>
-                )}
-                <div>Executed At: {thesisModalOrder.created_at ? new Date(thesisModalOrder.created_at).toLocaleString() : '-'}</div>
               </Box>
+
+              {/* Technical Diagnostics (Collapsible Accordion) */}
+              <Accordion sx={{ bgcolor: 'transparent', boxShadow: 'none', border: '1px solid', borderColor: 'divider', borderRadius: '8px !important', '&:before': { display: 'none' } }}>
+                <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                      Technical Diagnostics (Multi-Agent Audit)
+                    </Typography>
+                    <Chip label="Audit Details" size="small" sx={{ fontSize: '0.68rem', height: 20 }} />
+                  </Box>
+                </AccordionSummary>
+                <AccordionDetails sx={{ px: 1.5, pb: 1.5, pt: 0, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                  {thesisModalOrder.thesis_detail?.haziq && Object.keys(thesisModalOrder.thesis_detail.haziq).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.primary.main, mb: 0.5 }}>
+                        L2 Haziq Strategy Synthesis
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
+                        Composite Score: <strong>{(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total) != null ? Number(thesisModalOrder.thesis_detail.haziq.composite_score ?? thesisModalOrder.thesis_detail.haziq.s_total).toFixed(1) : 'N/A'}</strong> | Mode: <strong>{thesisModalOrder.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
+                      </Typography>
+                      {(thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis) && (
+                        <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic', mt: 0.5 }}>
+                          "{thesisModalOrder.thesis_detail.haziq.rationale || thesisModalOrder.thesis_detail.haziq.thesis}"
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+
+                  {thesisModalOrder.thesis_detail?.tariq && Object.keys(thesisModalOrder.thesis_detail.tariq).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#03c3ec', mb: 0.5 }}>
+                        L1 Tariq Technical Analysis
+                      </Typography>
+                      <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 0.75 }}>
+                        <Chip label={`Score: ${thesisModalOrder.thesis_detail.tariq.s_tech || 'N/A'}/100`} size="small" sx={{ fontWeight: 600, fontSize: '0.72rem' }} />
+                        {thesisModalOrder.thesis_detail.tariq.wyckoff_phase && (
+                          <Chip label={`Wyckoff: ${thesisModalOrder.thesis_detail.tariq.wyckoff_phase}`} size="small" variant="outlined" sx={{ fontWeight: 600, fontSize: '0.72rem' }} />
+                        )}
+                        {thesisModalOrder.thesis_detail.tariq.structural_breakdown && (
+                          <Chip label="Structural Breakdown" size="small" color="error" sx={{ fontWeight: 700, fontSize: '0.72rem' }} />
+                        )}
+                        {thesisModalOrder.thesis_detail.tariq.support_level && (
+                          <Chip label={`Support: $${thesisModalOrder.thesis_detail.tariq.support_level}`} size="small" variant="outlined" sx={{ fontSize: '0.72rem' }} />
+                        )}
+                        {thesisModalOrder.thesis_detail.tariq.resistance_level && (
+                          <Chip label={`Resistance: $${thesisModalOrder.thesis_detail.tariq.resistance_level}`} size="small" variant="outlined" sx={{ fontSize: '0.72rem' }} />
+                        )}
+                      </Box>
+                      {thesisModalOrder.thesis_detail.tariq.notes && (
+                        <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
+                          {thesisModalOrder.thesis_detail.tariq.notes}
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+
+                  {thesisModalOrder.thesis_detail?.nawwar && Object.keys(thesisModalOrder.thesis_detail.nawwar).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#ffab00', mb: 0.5 }}>
+                        L1 Nawwar Sentiment & Macro
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
+                        Sentiment: <strong>{thesisModalOrder.thesis_detail.nawwar.sentiment_label || 'NEUTRAL'}</strong> (Score: {thesisModalOrder.thesis_detail.nawwar.s_sent_norm || 'N/A'}/100)
+                      </Typography>
+                      {thesisModalOrder.thesis_detail.nawwar.notes && (
+                        <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
+                          {thesisModalOrder.thesis_detail.nawwar.notes}
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+
+                  {thesisModalOrder.thesis_detail?.danial && Object.keys(thesisModalOrder.thesis_detail.danial).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.success.main, mb: 0.5 }}>
+                        L3 Danial Risk & Compliance (8 Hard Rules)
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem' }}>
+                        Status: <strong>{thesisModalOrder.thesis_detail.danial.passed ? 'PASSED ALL HARD RULES' : 'FAILED'}</strong>
+                      </Typography>
+                      {thesisModalOrder.thesis_detail.danial.notes && (
+                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.5 }}>
+                          {thesisModalOrder.thesis_detail.danial.notes}
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary', p: 1.25, bgcolor: 'background.paper', borderRadius: 1.5 }}>
+                    <div>Order Ref: <code style={{ fontFamily: 'monospace' }}>{thesisModalOrder.order_id || thesisModalOrder.client_order_id}</code></div>
+                    <div>Execution Status: <strong>{thesisModalOrder.status}</strong> @ <strong>${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}</strong> ({thesisModalOrder.quantity} shares)</div>
+                    {thesisModalOrder.cost_price && (
+                      <div>Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | Realized P&L: <strong style={{ color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '#71dd37' : '#ff3e1d' }}>{Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)</strong></div>
+                    )}
+                    {thesisModalOrder.buy_order_ref && (
+                      <div>Linked Buy Reference: <code style={{ fontFamily: 'monospace' }}>{thesisModalOrder.buy_order_ref}</code></div>
+                    )}
+                    {thesisModalOrder.hold_duration && thesisModalOrder.hold_duration !== 'N/A' && (
+                      <div>Holding Duration: <strong>{thesisModalOrder.hold_duration}</strong></div>
+                    )}
+                    <div>Executed At: {thesisModalOrder.created_at ? new Date(thesisModalOrder.created_at).toLocaleString() : '-'}</div>
+                  </Box>
+                </AccordionDetails>
+              </Accordion>
             </Box>
           )}
         </DialogContent>

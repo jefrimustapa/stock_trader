@@ -29,7 +29,11 @@ import {
   DialogActions,
   Divider,
   TablePagination,
+  Accordion,
+  AccordionSummary,
+  AccordionDetails,
 } from '@mui/material';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
@@ -1163,65 +1167,88 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
         <DialogContent dividers sx={{ py: 2 }}>
           {thesisModalTrade && (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <Box>
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>
-                  EXIT RATIONALE / THESIS
-                </Typography>
-                <Typography variant="body1" sx={{ fontWeight: 700, color: 'text.primary', mt: 0.25 }}>
-                  {thesisModalTrade.thesis || 'Position Closed'}
+              {/* Executive Summary & Trade Rationale */}
+              <Box sx={{ p: 2, borderRadius: 2, bgcolor: 'action.hover', borderLeft: '4px solid', borderColor: sneatTokens.primary.main }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.75, flexWrap: 'wrap', gap: 0.5 }}>
+                  <Typography variant="caption" sx={{ color: sneatTokens.primary.main, fontWeight: 700, letterSpacing: 0.5 }}>
+                    EXECUTIVE SUMMARY & TRADE RATIONALE
+                  </Typography>
+                  <Chip
+                    label={thesisModalTrade.thesis || 'Position Closed'}
+                    size="small"
+                    color="primary"
+                    variant="outlined"
+                    sx={{ fontWeight: 600, fontSize: '0.72rem' }}
+                  />
+                </Box>
+                <Typography variant="body1" sx={{ fontWeight: 600, color: 'text.primary', lineHeight: 1.6, fontSize: '0.92rem' }}>
+                  {thesisModalTrade.trade_rationale || thesisModalTrade.thesis_detail?.trade_rationale || thesisModalTrade.thesis_detail?.haziq?.trade_rationale || thesisModalTrade.thesis || 'Position Closed'}
                 </Typography>
               </Box>
 
-              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1.5, bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1.5, bgcolor: 'background.paper', p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
                 <div>
-                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>Buy Price</Typography>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Buy Price</Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>
                     {thesisModalTrade.buy_price ? `$${Number(thesisModalTrade.buy_price).toFixed(2)}` : 'N/A'}
                   </Typography>
                 </div>
                 <div>
-                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>Sell Price</Typography>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Sell Price</Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>
                     ${Number(thesisModalTrade.sell_price || 0).toFixed(2)}
                   </Typography>
                 </div>
                 <div>
-                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>Quantity</Typography>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Quantity</Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>
                     {thesisModalTrade.quantity} shares
                   </Typography>
                 </div>
                 <div>
-                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>Realized P&L</Typography>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Realized P&L</Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700, color: thesisModalTrade.realized_pnl_usd >= 0 ? sneatTokens.success.main : sneatTokens.error.main }}>
                     {thesisModalTrade.realized_pnl_usd >= 0 ? '+' : ''}${Number(thesisModalTrade.realized_pnl_usd || 0).toFixed(2)} ({thesisModalTrade.realized_pnl_pct >= 0 ? '+' : ''}${Number(thesisModalTrade.realized_pnl_pct || 0).toFixed(2)}%)
                   </Typography>
                 </div>
               </Box>
 
-              {thesisModalTrade.thesis_detail?.haziq && Object.keys(thesisModalTrade.thesis_detail.haziq).length > 0 && (
-                <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.primary.main, mb: 0.5 }}>
-                    L2 Haziq Strategy Synthesis
-                  </Typography>
-                  <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
-                    Composite Score: <strong>{(thesisModalTrade.thesis_detail.haziq.composite_score ?? thesisModalTrade.thesis_detail.haziq.s_total) != null ? Number(thesisModalTrade.thesis_detail.haziq.composite_score ?? thesisModalTrade.thesis_detail.haziq.s_total).toFixed(1) : 'N/A'}</strong> | Mode: <strong>{thesisModalTrade.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
-                  </Typography>
-                  {(thesisModalTrade.thesis_detail.haziq.rationale || thesisModalTrade.thesis_detail.haziq.thesis) && (
-                    <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic', mt: 0.5 }}>
-                      "{thesisModalTrade.thesis_detail.haziq.rationale || thesisModalTrade.thesis_detail.haziq.thesis}"
+              {/* Technical Diagnostics (Collapsible Accordion) */}
+              <Accordion sx={{ bgcolor: 'transparent', boxShadow: 'none', border: '1px solid', borderColor: 'divider', borderRadius: '8px !important', '&:before': { display: 'none' } }}>
+                <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                      Technical Diagnostics (Multi-Agent Audit)
                     </Typography>
+                    <Chip label="Audit Details" size="small" sx={{ fontSize: '0.68rem', height: 20 }} />
+                  </Box>
+                </AccordionSummary>
+                <AccordionDetails sx={{ px: 1.5, pb: 1.5, pt: 0, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                  {thesisModalTrade.thesis_detail?.haziq && Object.keys(thesisModalTrade.thesis_detail.haziq).length > 0 && (
+                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.primary.main, mb: 0.5 }}>
+                        L2 Haziq Strategy Synthesis
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem', mb: 0.5 }}>
+                        Composite Score: <strong>{(thesisModalTrade.thesis_detail.haziq.composite_score ?? thesisModalTrade.thesis_detail.haziq.s_total) != null ? Number(thesisModalTrade.thesis_detail.haziq.composite_score ?? thesisModalTrade.thesis_detail.haziq.s_total).toFixed(1) : 'N/A'}</strong> | Mode: <strong>{thesisModalTrade.thesis_detail.haziq.trading_mode || 'DAY'}</strong>
+                      </Typography>
+                      {(thesisModalTrade.thesis_detail.haziq.rationale || thesisModalTrade.thesis_detail.haziq.thesis) && (
+                        <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', fontStyle: 'italic', mt: 0.5 }}>
+                          "{thesisModalTrade.thesis_detail.haziq.rationale || thesisModalTrade.thesis_detail.haziq.thesis}"
+                        </Typography>
+                      )}
+                    </Box>
                   )}
-                </Box>
-              )}
 
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary' }}>
-                <div>Entry Order: <code style={{ fontFamily: 'monospace' }}>{thesisModalTrade.entry_order_id}</code></div>
-                <div>Exit Order: <code style={{ fontFamily: 'monospace' }}>{thesisModalTrade.exit_order_id}</code></div>
-                <div>Holding Duration: <strong>{thesisModalTrade.hold_duration || '-'}</strong></div>
-                <div>Entry Date: {thesisModalTrade.entry_date ? new Date(thesisModalTrade.entry_date).toLocaleString() : '-'}</div>
-                <div>Exit Date: {thesisModalTrade.exit_date ? new Date(thesisModalTrade.exit_date).toLocaleString() : '-'}</div>
-              </Box>
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary', p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5 }}>
+                    <div>Entry Order: <code style={{ fontFamily: 'monospace' }}>{thesisModalTrade.entry_order_id}</code></div>
+                    <div>Exit Order: <code style={{ fontFamily: 'monospace' }}>{thesisModalTrade.exit_order_id}</code></div>
+                    <div>Holding Duration: <strong>{thesisModalTrade.hold_duration || '-'}</strong></div>
+                    <div>Entry Date: {thesisModalTrade.entry_date ? new Date(thesisModalTrade.entry_date).toLocaleString() : '-'}</div>
+                    <div>Exit Date: {thesisModalTrade.exit_date ? new Date(thesisModalTrade.exit_date).toLocaleString() : '-'}</div>
+                  </Box>
+                </AccordionDetails>
+              </Accordion>
             </Box>
           )}
         </DialogContent>

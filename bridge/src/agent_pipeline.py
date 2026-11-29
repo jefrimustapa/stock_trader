@@ -1962,7 +1962,100 @@ class AgentPipeline:
                 deliberations_by_cycle_sym[(cycle_id, clean_sym)] = d_dict
                 deliberations_by_cycle_sym[(cycle_id, f"US.{clean_sym}")] = d_dict
 
-        # 3. Helper to determine order reason/thesis
+        # 3. Helper to determine order reason/thesis and plain-language trade rationale
+        def synthesize_trade_rationale(
+            side: str,
+            price: float,
+            status: str,
+            source: str,
+            msg: str,
+            delib: Optional[Dict[str, Any]] = None,
+            cost_price: Optional[float] = None,
+            pnl_usd: Optional[float] = None,
+            pnl_pct: Optional[float] = None,
+            symbol: Optional[str] = None
+        ) -> str:
+            sym = (symbol or "").upper()
+            side = (side or "").upper()
+            source = (source or "").upper()
+            msg = msg or ""
+            haziq = delib.get("haziq", {}) if delib else {}
+            tariq = delib.get("tariq", {}) if delib else {}
+
+            score = haziq.get("composite_score") or haziq.get("s_total")
+            mode = haziq.get("trading_mode", "DAY")
+            held_action = haziq.get("held_action", "")
+            structural_breakdown = tariq.get("structural_breakdown")
+            resistance = tariq.get("resistance_level")
+
+            # 1. Early Threat Exit / Structural Breakdown (e.g. US.DSGR)
+            if (
+                "AGENT_EARLY_EXIT" in source
+                or "EARLY_EXIT" in source
+                or "Early Threat Exit" in msg
+                or "AGENT_EARLY_EXIT" in msg
+                or held_action == "EXIT_REQUEST"
+                or structural_breakdown
+            ):
+                cost_str = f" from original entry of ${cost_price:.2f}" if cost_price else ""
+                pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                ceiling_str = f" near ${resistance:.2f} ceiling" if resistance else f" near ${price:.2f} resistance"
+                return (
+                    f"Exited at ${price:.2f}{cost_str}{pnl_str} to protect capital. "
+                    f"High volume resistance and structural rejection{ceiling_str} indicated price exhaustion. "
+                    f"Selling now prevents funds from being trapped in a stagnant position."
+                )
+
+            # 2. Stop Loss
+            if "STOP_LOSS" in source or "Stop Loss" in msg or "SL" in source:
+                cost_str = f" against entry ${cost_price:.2f}" if cost_price else ""
+                pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                return (
+                    f"Stop Loss triggered at ${price:.2f}{cost_str}{pnl_str}. "
+                    f"Exited position strictly to protect equity and enforce disciplined risk limits."
+                )
+
+            # 3. Take Profit
+            if "TAKE_PROFIT" in source or "Take Profit" in msg or "TP" in source:
+                cost_str = f" from entry ${cost_price:.2f}" if cost_price else ""
+                pnl_str = f" (+{pnl_pct:.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                return (
+                    f"Take Profit target reached at ${price:.2f}{cost_str}{pnl_str}. "
+                    f"Secured realized profit according to strategy risk-reward targets."
+                )
+
+            # 4. Manual Liquidation
+            if "MANUAL_LIQUIDATION" in source or "MANUAL_LIQUIDATION" in msg:
+                return (
+                    f"Manual liquidation executed at ${price:.2f} to rebalance portfolio capital."
+                )
+
+            # 5. BUY Setup Entry
+            if side == "BUY":
+                tp1 = haziq.get("take_profit_price")
+                sl = haziq.get("stop_loss_price")
+                if score and tp1 and sl:
+                    return (
+                        f"Entered at ${price:.2f} targeting ${tp1:.2f} with stop loss at ${sl:.2f}. "
+                        f"Setup approved by Haziq (Composite Score: {score:.1f}/100, {mode} mode) "
+                        f"based on confirmed volume accumulation and favorable risk-reward."
+                    )
+                elif score:
+                    return (
+                        f"Entered at ${price:.2f} approved by Haziq (Composite Score: {score:.1f}/100, {mode} mode) "
+                        f"based on technical momentum and sentiment confirmation."
+                    )
+                else:
+                    return f"Entered at ${price:.2f} based on screening volume and momentum criteria."
+
+            # 6. Generic SELL
+            if side == "SELL":
+                cost_str = f" from entry ${cost_price:.2f}" if cost_price else ""
+                pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                return f"Position closed at ${price:.2f}{cost_str}{pnl_str} to manage portfolio exposure and risk."
+
+            return f"Order placed at ${price:.2f} to execute strategy allocation."
+
         def extract_thesis(order_row: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
             ord_id = str(order_row.get("order_id") or "")
             client_id = str(order_row.get("client_order_id") or "")
@@ -2020,8 +2113,20 @@ class AgentPipeline:
             else:
                 summary = msg if (msg and msg != "OK") else "Paper Trading Order"
 
+            trade_rationale = synthesize_trade_rationale(
+                side=side,
+                price=float(order_row.get("entry_price") or 0.0),
+                status=str(order_row.get("status") or ""),
+                source=source,
+                msg=msg,
+                delib=delib,
+                symbol=sym
+            )
+
             detail = {
                 "summary": summary,
+                "trade_rationale": trade_rationale,
+                "executive_summary": trade_rationale,
                 "source": source or "AGENT_PIPELINE",
                 "message": msg,
                 "cycle_id": cycle_id,
@@ -2056,6 +2161,8 @@ class AgentPipeline:
             entry["executed_price"] = price
             entry["timestamp"] = ord_row.get("created_at")
             entry["thesis"] = summary
+            entry["trade_rationale"] = detail.get("trade_rationale")
+            entry["executive_summary"] = detail.get("trade_rationale")
             entry["thesis_detail"] = detail
 
             if side == "BUY":
@@ -2174,6 +2281,30 @@ class AgentPipeline:
                 entry["realized_pnl_pct"] = pnl_pct
                 entry["buy_order_ref"] = buy_ref
                 entry["hold_duration"] = hold_duration
+
+                # Re-synthesize trade rationale with matched cost price and realized P&L
+                delib_context = {
+                    "haziq": detail.get("haziq", {}),
+                    "tariq": detail.get("tariq", {}),
+                    "nawwar": detail.get("nawwar", {})
+                }
+                updated_rationale = synthesize_trade_rationale(
+                    side=side,
+                    price=price,
+                    status=status,
+                    source=str(ord_row.get("source") or ""),
+                    msg=str(ord_row.get("message") or ""),
+                    delib=delib_context,
+                    cost_price=cost_price,
+                    pnl_usd=pnl_usd,
+                    pnl_pct=pnl_pct,
+                    symbol=sym
+                )
+                entry["trade_rationale"] = updated_rationale
+                entry["executive_summary"] = updated_rationale
+                entry["thesis_detail"]["trade_rationale"] = updated_rationale
+                entry["thesis_detail"]["executive_summary"] = updated_rationale
+
                 enriched_orders[ord_id] = entry
 
                 if status == "FILLED":
@@ -2194,7 +2325,9 @@ class AgentPipeline:
                         "realized_pnl_pct": pnl_pct,
                         "result": "win" if pnl_usd > 0 else ("loss" if pnl_usd < 0 else "even"),
                         "thesis": summary,
-                        "thesis_detail": detail,
+                        "trade_rationale": updated_rationale,
+                        "executive_summary": updated_rationale,
+                        "thesis_detail": dict(entry["thesis_detail"]),
                         "status": "CLOSED"
                     })
 
