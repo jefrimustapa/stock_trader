@@ -91,6 +91,7 @@ export function AgentsPage({ screenerConfig }) {
   const [ordersSideFilter, setOrdersSideFilter] = useState('all');
   const [ordersQtyFilter, setOrdersQtyFilter] = useState('all');
   const [ordersPnlFilter, setOrdersPnlFilter] = useState('all');
+  const [ordersStatusFilter, setOrdersStatusFilter] = useState('all');
   const [paginatedOrders, setPaginatedOrders] = useState([]);
   const [ordersTotal, setOrdersTotal] = useState(0);
   const [ordersLoading, setOrdersLoading] = useState(false);
@@ -153,7 +154,8 @@ export function AgentsPage({ screenerConfig }) {
     srch = ordersSearch,
     sideFilt = ordersSideFilter,
     qtyFilt = ordersQtyFilter,
-    pnlFilt = ordersPnlFilter
+    pnlFilt = ordersPnlFilter,
+    statusFilt = ordersStatusFilter
   ) => {
     try {
       setOrdersLoading(true);
@@ -166,6 +168,7 @@ export function AgentsPage({ screenerConfig }) {
       if (sideFilt && sideFilt !== 'all') params.append('side', sideFilt);
       if (qtyFilt && qtyFilt !== 'all') params.append('qty_filter', qtyFilt);
       if (pnlFilt && pnlFilt !== 'all') params.append('pnl_filter', pnlFilt);
+      if (statusFilt && statusFilt !== 'all') params.append('status', statusFilt);
 
       const res = await fetch(`/api/agents/orders?${params.toString()}`);
       if (res.ok) {
@@ -178,11 +181,11 @@ export function AgentsPage({ screenerConfig }) {
     } finally {
       setOrdersLoading(false);
     }
-  }, [ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter]);
+  }, [ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter]);
 
   useEffect(() => {
-    fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter);
-  }, [fetchOrders, ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter]);
+    fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
+  }, [fetchOrders, ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter]);
 
   const handleFilterByOrderRef = useCallback((refId, targetSide = null) => {
     if (!refId) return;
@@ -194,8 +197,9 @@ export function AgentsPage({ screenerConfig }) {
     setOrdersSideFilter(desiredSide);
     setOrdersQtyFilter('all');
     setOrdersPnlFilter('all');
+    setOrdersStatusFilter('all');
     setOrdersPage(0);
-    fetchOrders(0, rowsPerPage, 'all', cleanRef, desiredSide, 'all', 'all');
+    fetchOrders(0, rowsPerPage, 'all', cleanRef, desiredSide, 'all', 'all', 'all');
   }, [fetchOrders, rowsPerPage, thesisModalOrder]);
 
   const fetchPauseBuying = useCallback(async () => {
@@ -1145,7 +1149,7 @@ export function AgentsPage({ screenerConfig }) {
               />
             </Box>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              {(ordersSearch || ordersFilter !== 'all' || ordersSideFilter !== 'all' || ordersQtyFilter !== 'all' || ordersPnlFilter !== 'all') && (
+              {(ordersSearch || ordersFilter !== 'all' || ordersSideFilter !== 'all' || ordersQtyFilter !== 'all' || ordersPnlFilter !== 'all' || ordersStatusFilter !== 'all') && (
                 <Button
                   size="small"
                   variant="text"
@@ -1155,6 +1159,7 @@ export function AgentsPage({ screenerConfig }) {
                     setOrdersSideFilter('all');
                     setOrdersQtyFilter('all');
                     setOrdersPnlFilter('all');
+                    setOrdersStatusFilter('all');
                     setOrdersPage(0);
                   }}
                   sx={{ textTransform: 'none', fontSize: '0.8rem', color: 'text.secondary' }}
@@ -1166,7 +1171,7 @@ export function AgentsPage({ screenerConfig }) {
                 size="small"
                 variant="outlined"
                 startIcon={<RefreshIcon />}
-                onClick={() => fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter)}
+                onClick={() => fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter)}
                 sx={{ borderRadius: 2, textTransform: 'none', height: 38 }}
               >
                 Refresh
@@ -1281,6 +1286,30 @@ export function AgentsPage({ screenerConfig }) {
                 <MenuItem value="profit">Profit (&gt; $0)</MenuItem>
                 <MenuItem value="loss">Loss (&lt; $0)</MenuItem>
                 <MenuItem value="breakeven">Breakeven ($0)</MenuItem>
+              </Select>
+            </FormControl>
+
+            {/* OpenD Status Filter */}
+            <FormControl size="small" sx={{ minWidth: 140 }}>
+              <InputLabel id="order-status-label" sx={{ fontSize: '0.82rem' }}>OpenD Status</InputLabel>
+              <Select
+                labelId="order-status-label"
+                id="order-status-select"
+                value={ordersStatusFilter}
+                label="OpenD Status"
+                onChange={(e) => {
+                  setOrdersStatusFilter(e.target.value);
+                  setOrdersPage(0);
+                }}
+                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
+              >
+                <MenuItem value="all">All Statuses</MenuItem>
+                <MenuItem value="FILLED">FILLED</MenuItem>
+                <MenuItem value="CANCELLED">CANCELLED</MenuItem>
+                <MenuItem value="SUBMITTED">SUBMITTED</MenuItem>
+                <MenuItem value="PENDING">PENDING</MenuItem>
+                <MenuItem value="REJECTED">REJECTED</MenuItem>
+                <MenuItem value="FAILED">FAILED</MenuItem>
               </Select>
             </FormControl>
           </Box>
@@ -1525,13 +1554,13 @@ export function AgentsPage({ screenerConfig }) {
                 showLastButton
                 onPageChange={(event, newPage) => {
                   setOrdersPage(newPage);
-                  fetchOrders(newPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter);
+                  fetchOrders(newPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
                 }}
                 onRowsPerPageChange={(event) => {
                   const newLimit = parseInt(event.target.value, 10);
                   setRowsPerPage(newLimit);
                   setOrdersPage(0);
-                  fetchOrders(0, newLimit, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter);
+                  fetchOrders(0, newLimit, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
                 }}
                 labelRowsPerPage="Rows per page:"
                 labelDisplayedRows={({ from, to, count }) => `${from}–${to} of ${count !== -1 ? count : `more than ${to}`}`}

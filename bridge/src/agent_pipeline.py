@@ -2392,9 +2392,17 @@ class AgentPipeline:
                 if sym not in (clean_target, target_bare, target_prefixed) and bare_sym not in (clean_target, target_bare, target_prefixed):
                     continue
 
-            # 3. Status filter
+            # 3. Status filter (matches order status e.g. FILLED, CANCELLED, SUBMITTED, REJECTED)
             if status and status.strip() and status.strip().upper() != "ALL":
-                if str(o.get("status") or "").upper() != status.strip().upper():
+                st_upper = status.strip().upper()
+                o_status = str(o.get("status") or "SUBMITTED").upper()
+                if st_upper == "SUBMITTED":
+                    if o_status not in ("SUBMITTED", "SUBMITTED_PAPER_SIM"):
+                        continue
+                elif st_upper in ("REJECTED", "FAILED"):
+                    if o_status not in ("REJECTED", "FAILED") and "REJECT" not in o_status:
+                        continue
+                elif st_upper != o_status:
                     continue
 
             # 4. Side filter (BUY, SELL)

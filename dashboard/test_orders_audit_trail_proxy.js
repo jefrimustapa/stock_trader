@@ -114,6 +114,16 @@ async function runTests() {
     console.error('  Error:', err.message);
   }
 
+  // 7. GET /api/agents/orders with status filter (OpenD status)
+  try {
+    const res = await axios.get(`${DASHBOARD_URL}/api/agents/orders?status=CANCELLED&limit=10`, { headers });
+    check('GET /api/agents/orders?status=CANCELLED returns 200', res.status === 200);
+    check('Orders returned match status CANCELLED', res.data.orders.every(o => (o.status || '').toUpperCase() === 'CANCELLED'));
+  } catch (err) {
+    check('GET /api/agents/orders?status=CANCELLED returns 200', false);
+    console.error('  Error:', err.message);
+  }
+
   console.log('\n================================================================');
   console.log(`  Tests Passed: ${passedTests} / ${totalTests}`);
   console.log('================================================================');

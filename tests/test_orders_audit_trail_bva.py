@@ -73,7 +73,8 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
                 ('CLI_TSLA_01', 'ORD_TSLA_01', 'CYC_102', 'US.TSLA', 'BUY', 15, 200.0, 190.0, 220.0, 'FILLED', 'SUBMITTED', 'OK', 'DAY', 'DAY', 'AGENT_PIPELINE', '2026-11-27 10:15:00'),
                 ('CLI_TSLA_02', 'ORD_TSLA_02', 'EXIT_002', 'US.TSLA', 'SELL', 15, 190.0, 180.0, 210.0, 'FILLED', 'SUBMITTED', 'Position Exit [STOP_LOSS]: Stop Loss Hit', 'DAY', 'DAY', 'STOP_LOSS', '2026-11-27 12:00:00'),
                 ('CLI_AAPL_01', 'ORD_AAPL_01', 'EXIT_003', 'US.AAPL', 'SELL', 10, 150.0, 142.5, 165.0, 'FILLED', 'SUBMITTED', 'Position Exit [MANUAL_LIQUIDATION]: Sold 10 shares', 'DAY', 'DAY', 'MANUAL_LIQUIDATION', '2026-11-27 13:00:00'),
-                ('CLI_AMD_01', 'ORD_AMD_01', 'CYC_103', 'US.AMD', 'BUY', 10, 80.0, 76.0, 90.0, 'SUBMITTED', 'SUBMITTED', 'OK', 'DAY', 'DAY', 'AGENT_PIPELINE', '2026-11-27 14:00:00')
+                ('CLI_AMD_01', 'ORD_AMD_01', 'CYC_103', 'US.AMD', 'BUY', 10, 80.0, 76.0, 90.0, 'SUBMITTED', 'SUBMITTED', 'OK', 'DAY', 'DAY', 'AGENT_PIPELINE', '2026-11-27 14:00:00'),
+                ('CLI_MSFT_01', 'ORD_MSFT_01', 'CYC_104', 'US.MSFT', 'BUY', 5, 400.0, 380.0, 440.0, 'CANCELLED', 'CANCELLED', 'User cancelled', 'DAY', 'DAY', 'AGENT_PIPELINE', '2026-11-27 15:00:00')
             """)
             conn.commit()
 
@@ -249,14 +250,14 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         # limit=0 returns empty list
         res_zero = self.pipeline.get_paper_orders(limit=0, return_meta=True)
         self.assertEqual(len(res_zero["orders"]), 0)
-        self.assertEqual(res_zero["total"], 7)
+        self.assertEqual(res_zero["total"], 8)
 
         # page=1 with limit=2 returns first 2 orders
         res_p1 = self.pipeline.get_paper_orders(page=1, limit=2, return_meta=True)
         self.assertEqual(len(res_p1["orders"]), 2)
         self.assertEqual(res_p1["page"], 1)
         self.assertEqual(res_p1["total_pages"], 4)
-        self.assertEqual(res_p1["total"], 7)
+        self.assertEqual(res_p1["total"], 8)
 
         # page=2 returns next 2 orders
         res_p2 = self.pipeline.get_paper_orders(page=2, limit=2, return_meta=True)
@@ -266,14 +267,14 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         # page=999 returns empty orders list with correct total
         res_large = self.pipeline.get_paper_orders(page=999, limit=10, return_meta=True)
         self.assertEqual(len(res_large["orders"]), 0)
-        self.assertEqual(res_large["total"], 7)
+        self.assertEqual(res_large["total"], 8)
         self.assertEqual(res_large["page"], 999)
 
     def test_filter_presets_active_and_closed(self):
         """Test filter presets: all, active (open), closed (filled sells)."""
         # All
         res_all = self.pipeline.get_paper_orders(filter="all", return_meta=True)
-        self.assertEqual(res_all["total"], 7)
+        self.assertEqual(res_all["total"], 8)
 
         # Active / Open (AMD buy is SUBMITTED)
         res_active = self.pipeline.get_paper_orders(filter="active", return_meta=True)
@@ -404,8 +405,27 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         p_loss = self.pipeline.get_paper_orders(pnl_filter="loss", return_meta=True)
         self.assertTrue(all(o.get("realized_pnl_usd", 0) < 0 for o in p_loss["orders"]))
 
+    def test_orders_status_filter_ac7(self):
+        """Test OpenD / order status filtering (FILLED, CANCELLED, SUBMITTED)."""
+        # Status: FILLED
+        res_filled = self.pipeline.get_paper_orders(status="FILLED", return_meta=True)
+        self.assertEqual(res_filled["total"], 6)
+        self.assertTrue(all(o["status"] == "FILLED" for o in res_filled["orders"]))
+
+        # Status: CANCELLED
+        res_cancelled = self.pipeline.get_paper_orders(status="CANCELLED", return_meta=True)
+        self.assertEqual(res_cancelled["total"], 1)
+        self.assertEqual(res_cancelled["orders"][0]["symbol"], "US.MSFT")
+        self.assertEqual(res_cancelled["orders"][0]["status"], "CANCELLED")
+
+        # Status: SUBMITTED
+        res_submitted = self.pipeline.get_paper_orders(status="SUBMITTED", return_meta=True)
+        self.assertEqual(res_submitted["total"], 1)
+        self.assertEqual(res_submitted["orders"][0]["symbol"], "US.AMD")
+        self.assertEqual(res_submitted["orders"][0]["status"], "SUBMITTED")
+
     def test_fastapi_orders_search_and_filter_params_ac7(self):
-        """Verify /orders endpoint forwards search, side, qty_filter, and pnl_filter."""
+        """Verify /orders endpoint forwards search, side, qty_filter, pnl_filter, and status."""
         from bridge.src.routes import agents
         old_get_pipeline = agents.get_agent_pipeline
         agents.get_agent_pipeline = lambda: self.pipeline
@@ -423,6 +443,14 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
             self.assertEqual(data["orders"][0]["symbol"], "US.NVDA")
             self.assertEqual(data["orders"][0]["order_side"], "SELL")
             self.assertGreater(data["orders"][0]["realized_pnl_usd"], 0)
+
+            # Status filter via API
+            resp_st = client.get("/api/v1/agents/orders?status=CANCELLED", headers=headers)
+            self.assertEqual(resp_st.status_code, 200)
+            data_st = resp_st.json()
+            self.assertEqual(data_st["status"], "OK")
+            self.assertEqual(data_st["total"], 1)
+            self.assertEqual(data_st["orders"][0]["status"], "CANCELLED")
         finally:
             agents.get_agent_pipeline = old_get_pipeline
 
