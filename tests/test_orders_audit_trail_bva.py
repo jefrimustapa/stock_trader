@@ -366,11 +366,17 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         self.assertTrue(all("NVDA" in o["symbol"] for o in res_sym["orders"]))
         self.assertGreaterEqual(res_sym["total"], 3)
 
-        # 2. Search by order ID (matches the exact order only, not sell orders via buy_order_ref)
-        res_id = self.pipeline.get_paper_orders(search="ORD_NVDA_01", return_meta=True)
-        self.assertEqual(res_id["total"], 1)
-        self.assertEqual(res_id["orders"][0]["order_id"], "ORD_NVDA_01")
-        self.assertEqual(res_id["orders"][0]["order_side"], "BUY")
+        # 2. Search by order ID (matches both buy & sell order via buy_order_ref when side=ALL)
+        res_id_all = self.pipeline.get_paper_orders(search="ORD_NVDA_01", return_meta=True)
+        self.assertGreaterEqual(res_id_all["total"], 2)
+        self.assertTrue(any(o.get("order_id") == "ORD_NVDA_01" for o in res_id_all["orders"]))
+        self.assertTrue(any(o.get("order_side") == "SELL" and "ORD_NVDA_01" in str(o.get("buy_order_ref")) for o in res_id_all["orders"]))
+
+        # 2b. Search with side=BUY filter (clicking buy reference filters strictly to BUY order)
+        res_id_buy = self.pipeline.get_paper_orders(search="ORD_NVDA_01", side="BUY", return_meta=True)
+        self.assertEqual(res_id_buy["total"], 1)
+        self.assertEqual(res_id_buy["orders"][0]["order_id"], "ORD_NVDA_01")
+        self.assertEqual(res_id_buy["orders"][0]["order_side"], "BUY")
 
         # 3. Search by thesis/message keyword
         res_kw = self.pipeline.get_paper_orders(search="momentum", return_meta=True)
