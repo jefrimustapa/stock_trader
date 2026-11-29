@@ -2342,6 +2342,9 @@ class AgentPipeline:
         status: Optional[str] = None,
         side: Optional[str] = None,
         filter: Optional[str] = None,
+        search: Optional[str] = None,
+        qty_filter: Optional[str] = None,
+        pnl_filter: Optional[str] = None,
         return_meta: bool = False
     ) -> Any:
         try:
@@ -2366,7 +2369,22 @@ class AgentPipeline:
             bare_sym = sym.split(".")[-1]
             prefixed_sym = f"US.{bare_sym}"
 
-            # 1. Symbol filter
+            # 1. Search filter (symbol, order id, client order id, buy ref, thesis/message)
+            if search and search.strip():
+                q = search.strip().upper()
+                ord_id_str = str(o.get("order_id") or "").upper()
+                client_id_str = str(o.get("client_order_id") or "").upper()
+                buy_ref_str = str(o.get("buy_order_ref") or "").upper()
+                thesis_str = str(o.get("thesis") or "").upper()
+                msg_str = str(o.get("message") or "").upper()
+                rationale_str = str(o.get("trade_rationale") or "").upper()
+                if (q not in sym and q not in bare_sym and q not in ord_id_str
+                        and q not in client_id_str and q not in buy_ref_str
+                        and q not in thesis_str and q not in msg_str
+                        and q not in rationale_str):
+                    continue
+
+            # 2. Symbol filter
             if symbol and symbol.strip():
                 clean_target = symbol.strip().upper()
                 target_bare = clean_target.split(".")[-1]
@@ -2374,17 +2392,17 @@ class AgentPipeline:
                 if sym not in (clean_target, target_bare, target_prefixed) and bare_sym not in (clean_target, target_bare, target_prefixed):
                     continue
 
-            # 2. Status filter
-            if status and status.strip():
+            # 3. Status filter
+            if status and status.strip() and status.strip().upper() != "ALL":
                 if str(o.get("status") or "").upper() != status.strip().upper():
                     continue
 
-            # 3. Side filter
-            if side and side.strip():
+            # 4. Side filter (BUY, SELL)
+            if side and side.strip() and side.strip().upper() != "ALL":
                 if str(o.get("order_side") or o.get("side") or "").upper() != side.strip().upper():
                     continue
 
-            # 4. Preset filter ('all', 'active', 'open', 'closed')
+            # 5. Preset filter ('all', 'active', 'open', 'closed')
             if filter and filter.strip():
                 f_lower = filter.strip().lower()
                 o_status = str(o.get("status") or "").upper()
@@ -2394,6 +2412,34 @@ class AgentPipeline:
                         continue
                 elif f_lower == "closed":
                     if not (o_side == "SELL" and o_status == "FILLED"):
+                        continue
+
+            # 6. Quantity filter ('1-10', '11-50', '51-200', '200+')
+            if qty_filter and qty_filter.strip() and qty_filter.strip().lower() != "all":
+                qf = qty_filter.strip().lower()
+                ord_qty = int(o.get("quantity") or 0)
+                if qf == "1-10" and not (1 <= ord_qty <= 10):
+                    continue
+                elif qf == "11-50" and not (11 <= ord_qty <= 50):
+                    continue
+                elif qf == "51-200" and not (51 <= ord_qty <= 200):
+                    continue
+                elif qf == "200+" and not (ord_qty > 200):
+                    continue
+
+            # 7. P/L filter ('profit'/'win', 'loss', 'breakeven')
+            if pnl_filter and pnl_filter.strip() and pnl_filter.strip().lower() != "all":
+                pf = pnl_filter.strip().lower()
+                has_pnl = o.get("realized_pnl_usd") is not None
+                pnl_val = float(o.get("realized_pnl_usd") or 0.0) if has_pnl else None
+                if pf in ("profit", "win"):
+                    if not (has_pnl and pnl_val > 0):
+                        continue
+                elif pf == "loss":
+                    if not (has_pnl and pnl_val < 0):
+                        continue
+                elif pf == "breakeven":
+                    if not (has_pnl and pnl_val == 0):
                         continue
 
             filtered.append(o)

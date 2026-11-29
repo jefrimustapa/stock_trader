@@ -1121,6 +1121,8 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               count={closedTradesTotal}
               rowsPerPage={closedTradesRowsPerPage}
               page={closedTradesPage}
+              showFirstButton
+              showLastButton
               onPageChange={(event, newPage) => {
                 setClosedTradesPage(newPage);
                 fetchClosedTrades(newPage, closedTradesRowsPerPage, closedTradesSearch, closedTradesResult);

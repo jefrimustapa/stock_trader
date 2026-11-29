@@ -32,6 +32,12 @@ Enhance paper trading orders auditability, visibility, and navigation across the
   * "Click to view agent orders (Drill-down)" instead of "Klik untuk lihat pesanan ejen".
   * Agent pipeline deliberation templates (L1 Tariq, L1 Nawwar, L2 Haziq, L3 Danial, L4 Sentinel) output 100% English theses and audit notes.
   * Formalized in `BLUEPRINT.md` Section 8 as permanent architectural mandate.
+- **AC 7 (Table Search, Dedicated P/L Column, Side/Qty/PnL Filters, First/Last Page Nav & Modal Cleanup)**:
+  * Real-time search bar on Orders Table matching symbol, order ID, and thesis.
+  * Dedicated `P/L` column with color-coded chips ($ and %) for round-trip SELL orders.
+  * Multi-dimensional filters for Side (`All`, `BUY`, `SELL`), Quantity (`All`, `1-10`, `11-50`, `51-200`, `200+`), and P/L (`All`, `Profit`, `Loss`, `Breakeven`).
+  * Remove duplicate "Open K-Line Chart" button from Executive Summary card in thesis modal, preserving footer "View K-Line Chart".
+  * Add `showFirstButton` (`<<`) and `showLastButton` (`>>`) to TablePagination on Agents and Portfolio pages.
 
 ## 2. Root Cause Analysis (RCA)
 N/A (New Feature / Non-bugfix).

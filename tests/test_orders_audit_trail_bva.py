@@ -356,6 +356,69 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         finally:
             agents.get_agent_pipeline = old_get_pipeline
 
+    # =========================================================================
+    # 6. AC 7: Search, Side, Quantity & P/L Filters
+    # =========================================================================
+    def test_orders_search_filter_ac7(self):
+        """Test searching across symbol, order_id, client_id, and thesis rationale."""
+        # 1. Search by bare symbol
+        res_sym = self.pipeline.get_paper_orders(search="nvda", return_meta=True)
+        self.assertTrue(all("NVDA" in o["symbol"] for o in res_sym["orders"]))
+        self.assertGreaterEqual(res_sym["total"], 3)
+
+        # 2. Search by order ID (matches the order and any linked ref)
+        res_id = self.pipeline.get_paper_orders(search="ORD_NVDA_01", return_meta=True)
+        self.assertGreaterEqual(res_id["total"], 1)
+        self.assertTrue(any(o.get("order_id") == "ORD_NVDA_01" for o in res_id["orders"]))
+
+        # 3. Search by thesis/message keyword
+        res_kw = self.pipeline.get_paper_orders(search="momentum", return_meta=True)
+        self.assertGreaterEqual(res_kw["total"], 1)
+
+    def test_orders_side_and_quantity_and_pnl_filters_ac7(self):
+        """Test side (BUY/SELL), quantity range, and P/L status filtering."""
+        # Side BUY
+        buys = self.pipeline.get_paper_orders(side="BUY", return_meta=True)
+        self.assertTrue(all(o["order_side"] == "BUY" for o in buys["orders"]))
+
+        # Side SELL
+        sells = self.pipeline.get_paper_orders(side="SELL", return_meta=True)
+        self.assertTrue(all(o["order_side"] == "SELL" for o in sells["orders"]))
+
+        # Quantity filter: 11-50
+        q_mid = self.pipeline.get_paper_orders(qty_filter="11-50", return_meta=True)
+        self.assertTrue(all(11 <= int(o["quantity"]) <= 50 for o in q_mid["orders"]))
+
+        # P/L filter: profit/win
+        p_win = self.pipeline.get_paper_orders(pnl_filter="profit", return_meta=True)
+        self.assertTrue(all(o.get("realized_pnl_usd", 0) > 0 for o in p_win["orders"]))
+
+        # P/L filter: loss
+        p_loss = self.pipeline.get_paper_orders(pnl_filter="loss", return_meta=True)
+        self.assertTrue(all(o.get("realized_pnl_usd", 0) < 0 for o in p_loss["orders"]))
+
+    def test_fastapi_orders_search_and_filter_params_ac7(self):
+        """Verify /orders endpoint forwards search, side, qty_filter, and pnl_filter."""
+        from bridge.src.routes import agents
+        old_get_pipeline = agents.get_agent_pipeline
+        agents.get_agent_pipeline = lambda: self.pipeline
+
+        try:
+            client = TestClient(app)
+            headers = {"X-Service-Token": "DUMMY_TOKEN"}
+
+            # Search + Side + PnL filter
+            resp = client.get("/api/v1/agents/orders?search=NVDA&side=SELL&pnl_filter=profit", headers=headers)
+            self.assertEqual(resp.status_code, 200)
+            data = resp.json()
+            self.assertEqual(data["status"], "OK")
+            self.assertGreaterEqual(data["total"], 1)
+            self.assertEqual(data["orders"][0]["symbol"], "US.NVDA")
+            self.assertEqual(data["orders"][0]["order_side"], "SELL")
+            self.assertGreater(data["orders"][0]["realized_pnl_usd"], 0)
+        finally:
+            agents.get_agent_pipeline = old_get_pipeline
+
 
 if __name__ == "__main__":
     unittest.main()

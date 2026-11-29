@@ -1283,6 +1283,9 @@ app.get(['/api/agents/orders', '/api/v1/agents/orders'], authenticateDashboard, 
         if (req.query.status) params.status = req.query.status;
         if (req.query.side) params.side = req.query.side;
         if (req.query.filter) params.filter = req.query.filter;
+        if (req.query.search) params.search = req.query.search;
+        if (req.query.qty_filter) params.qty_filter = req.query.qty_filter;
+        if (req.query.pnl_filter) params.pnl_filter = req.query.pnl_filter;
 
         const bridgeRes = await axios.get(`${targetUrl}/api/v1/agents/orders`, {
             params,

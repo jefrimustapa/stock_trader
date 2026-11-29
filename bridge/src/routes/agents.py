@@ -91,6 +91,9 @@ def get_agent_paper_orders(
     status: Optional[str] = Query(None, description="Filter by order status (e.g. FILLED, SUBMITTED)"),
     side: Optional[str] = Query(None, description="Filter by order side (BUY, SELL)"),
     filter: Optional[str] = Query(None, description="Filter preset: all, active, open, closed"),
+    search: Optional[str] = Query(None, description="Search term across symbol, order id, client id, or thesis"),
+    qty_filter: Optional[str] = Query(None, description="Filter by quantity range: 1-10, 11-50, 51-200, 200+"),
+    pnl_filter: Optional[str] = Query(None, description="Filter by P/L result: profit, loss, breakeven"),
     caller: str = Depends(authenticate_request)
 ):
     """Returns list of paper trading orders created by agent pipeline with server-side pagination and audit details."""
@@ -103,6 +106,9 @@ def get_agent_paper_orders(
             status=status,
             side=side,
             filter=filter,
+            search=search,
+            qty_filter=qty_filter,
+            pnl_filter=pnl_filter,
             return_meta=True
         )
         return {

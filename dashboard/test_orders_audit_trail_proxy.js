@@ -93,6 +93,27 @@ async function runTests() {
     console.error('  Error:', err.message);
   }
 
+  // 5. GET /api/agents/orders with search and filters (AC 7)
+  try {
+    const res = await axios.get(`${DASHBOARD_URL}/api/agents/orders?search=DSGR&side=SELL&limit=10`, { headers });
+    check('GET /api/agents/orders?search=DSGR&side=SELL returns 200', res.status === 200);
+    check('All search results contain DSGR', res.data.orders.every(o => o.symbol.includes('DSGR')));
+    check('All search results match side SELL', res.data.orders.every(o => (o.order_side || o.side) === 'SELL'));
+  } catch (err) {
+    check('GET /api/agents/orders with search returns 200', false);
+    console.error('  Error:', err.message);
+  }
+
+  // 6. GET /api/agents/orders with qty_filter
+  try {
+    const res = await axios.get(`${DASHBOARD_URL}/api/agents/orders?qty_filter=1-10&limit=10`, { headers });
+    check('GET /api/agents/orders?qty_filter=1-10 returns 200', res.status === 200);
+    check('Orders returned have quantity between 1 and 10', res.data.orders.every(o => o.quantity >= 1 && o.quantity <= 10));
+  } catch (err) {
+    check('GET /api/agents/orders?qty_filter=1-10 returns 200', false);
+    console.error('  Error:', err.message);
+  }
+
   console.log('\n================================================================');
   console.log(`  Tests Passed: ${passedTests} / ${totalTests}`);
   console.log('================================================================');
