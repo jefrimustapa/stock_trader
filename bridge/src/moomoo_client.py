@@ -181,7 +181,7 @@ class SubscriptionManager:
         norm_sym = self.normalize_symbol(symbol)
         norm_int, subtype, _ = self.normalize_interval(interval)
         if not norm_sym:
-            return {"status": "ERROR", "error": "Simbol kaunter diperlukan"}
+            return {"status": "ERROR", "error": "Symbol is required"}
 
         key = f"{norm_sym}:{norm_int}"
         with self.lock:
@@ -217,7 +217,7 @@ class SubscriptionManager:
                 "symbol": symbol,
                 "interval": interval,
                 "candles": [],
-                "error": "Simbol kaunter diperlukan"
+                "error": "Symbol is required"
             }
 
         norm_int, subtype, kltype = self.normalize_interval(interval)
@@ -288,7 +288,7 @@ class SubscriptionManager:
                             "symbol": norm_sym,
                             "interval": norm_int,
                             "candles": [],
-                            "error": f"Kaunter pasaran OTC ({norm_sym}) tidak disokong untuk data K-line oleh Moomoo OpenAPI"
+                            "error": f"OTC market symbol ({norm_sym}) is not supported for K-line data by Moomoo OpenAPI"
                         }
                     elif is_not_avail:
                         return {
@@ -299,7 +299,7 @@ class SubscriptionManager:
                             "symbol": norm_sym,
                             "interval": norm_int,
                             "candles": [],
-                            "error": f"Sebut harga K-line tidak tersedia untuk {norm_sym}: {err_str}"
+                            "error": f"K-line quote unavailable for {norm_sym}: {err_str}"
                         }
                     return {
                         "status": "ERROR",
@@ -1392,7 +1392,7 @@ class MoomooClient:
                     "success": True,
                     "order_id": clean_id,
                     "status": "CANCELLED",
-                    "message": f"Pesanan {clean_id} berjaya dibatalkan di broker OpenD."
+                    "message": f"Order {clean_id} successfully cancelled at broker OpenD."
                 }
             else:
                 err_msg = str(df_res)

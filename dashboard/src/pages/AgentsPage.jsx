@@ -1170,7 +1170,7 @@ export function AgentsPage({ screenerConfig }) {
                           <TableCell sx={{ fontWeight: 700 }}>
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                               <span>{ord.symbol}</span>
-                              <Tooltip title={`Buka Graf K-Line untuk ${ord.symbol}`}>
+                              <Tooltip title={`Open K-Line Chart for ${ord.symbol}`}>
                                 <IconButton
                                   size="small"
                                   onClick={() => handleOpenChart(ord.symbol, ord.entry_price || ord.price)}
@@ -1414,7 +1414,7 @@ export function AgentsPage({ screenerConfig }) {
                     onClick={() => handleOpenChart(thesisModalOrder.symbol, modalCurrentPrice || thesisModalOrder.entry_price || thesisModalOrder.price)}
                     sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.78rem' }}
                   >
-                    Buka Graf K-Line
+                    Open K-Line Chart
                   </Button>
                 </Box>
               </Box>
@@ -1439,7 +1439,7 @@ export function AgentsPage({ screenerConfig }) {
                     </div>
                     <div>
                       <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
-                        Price Semasa (Live)
+                        Current Price (Live)
                       </Typography>
                       <Typography variant="body2" sx={{ fontWeight: 700, color: sneatTokens.primary.main }}>
                         {modalPriceLoading ? (
@@ -1546,7 +1546,7 @@ export function AgentsPage({ screenerConfig }) {
             size="small"
             sx={{ textTransform: 'none', fontWeight: 600 }}
           >
-            Lihat Graf K-Line
+            View K-Line Chart
           </Button>
           <Button onClick={() => setThesisModalOrder(null)} variant="contained" size="small" sx={{ textTransform: 'none', fontWeight: 600 }}>
             Close

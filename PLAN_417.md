@@ -25,6 +25,13 @@ Enhance paper trading orders auditability, visibility, and navigation across the
   * Adheres to `max_per_page` setting with full `<` / `>` pagination across all historical records.
   * Displays Symbol, Entry Date, Exit Date, Buy Price, Sell Price, Quantity, Realized P&L ($ and %), and Action Thesis.
   * Includes symbol search and status/result filters.
+- **AC 6 (Strict 100% English Language Standardization across UI, Pipeline & Blueprint)**:
+  * Zero Malay or mixed Malay phrases across all dashboard views, modals, drawers, buttons, and tooltips.
+  * "Open K-Line Chart" / "View K-Line Chart" instead of "Buka Graf K-Line" / "Lihat Graf K-Line".
+  * "Current Price (Live)" instead of "Price Semasa (Live)".
+  * "Click to view agent orders (Drill-down)" instead of "Klik untuk lihat pesanan ejen".
+  * Agent pipeline deliberation templates (L1 Tariq, L1 Nawwar, L2 Haziq, L3 Danial, L4 Sentinel) output 100% English theses and audit notes.
+  * Formalized in `BLUEPRINT.md` Section 8 as permanent architectural mandate.
 
 ## 2. Root Cause Analysis (RCA)
 N/A (New Feature / Non-bugfix).
@@ -60,7 +67,11 @@ N/A (New Feature / Non-bugfix).
    - Add Closed Trades History section/tab with table displaying round-trip trades.
    - Implement server-side pagination with `<` and `>` controls honoring `max_per_page`.
    - Include symbol search filter and P&L color badges.
-5. **Testing & SDLC Compliance**:
+5. **Language Standardization (AC 6 & Blueprint Mandate)**:
+   - Ensure all UI button labels, tooltips, dialogs, and headers use 100% standard English.
+   - Standardize backend agent pipeline deliberation templates in `bridge/src/agent_pipeline.py` and API error messages in `bridge/src/routes/agents.py`.
+   - Update `BLUEPRINT.md` Section 8 with the permanent 100% English Language Governance standard.
+6. **Testing & SDLC Compliance**:
    - BVA tests covering matching logic, zero profit, positive profit, negative profit, pagination edge cases (`page=0`, `limit=0`, large page).
    - E2E Playwright test validating Agents Page and Portfolio Page.
    - Deploy beta environment via Cloudflare Named Tunnel.

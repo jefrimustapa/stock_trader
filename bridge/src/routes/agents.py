@@ -79,7 +79,7 @@ def trigger_simulate_run(
         logger.error("Error executing agent simulation run: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ralat pelaksanaan simulasi saluran paip ejen: {str(e)}"
+            detail=f"Agent pipeline simulation execution error: {str(e)}"
         )
 
 
@@ -118,7 +118,7 @@ def get_agent_paper_orders(
         logger.error("Error retrieving agent orders: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Gagal mendapatkan senarai pesanan simulasi: {str(e)}"
+            detail=f"Failed to fetch simulation order list: {str(e)}"
         )
 
 
@@ -168,7 +168,7 @@ def cancel_agent_paper_order(
         if not res.get("success"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=res.get("message", "Gagal membatalkan pesanan.")
+                detail=res.get("message", "Failed to cancel order.")
             )
         return res
     except HTTPException:
@@ -177,7 +177,7 @@ def cancel_agent_paper_order(
         logger.error("Error cancelling order %s: %s", order_id, e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Ralat membatalkan pesanan: {str(e)}"
+            detail=f"Error cancelling order: {str(e)}"
         )
 
 
@@ -200,7 +200,7 @@ def get_pause_buying(caller: str = Depends(authenticate_request)):
         logger.error("Error reading pause_buying: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Gagal membaca status jeda pembelian: {str(e)}"
+            detail=f"Failed to read pause buying status: {str(e)}"
         )
 
 
@@ -221,7 +221,7 @@ def set_pause_buying(
     if not config_db.exists():
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Pangkalan data screener_config.sqlite tidak dijumpai."
+            detail="Database screener_config.sqlite not found."
         )
 
     val = 1 if payload.paused else 0
@@ -236,13 +236,13 @@ def set_pause_buying(
         return {
             "status": "OK",
             "pause_buying": payload.paused,
-            "message": "Pembelian baharu dijeda. Ejen L1-L4 hanya akan menganalisis pasaran dan menjaga kaunter sedia ada." if payload.paused else "Pembelian baharu disambung semula secara normal."
+            "message": "New purchases paused. Agents L1-L4 will only analyze market and monitor existing positions." if payload.paused else "New purchases resumed. Full pipeline operational."
         }
     except Exception as e:
         logger.error("Failed to update pause_buying: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Gagal mengemas kini status jeda pembelian: {str(e)}"
+            detail=f"Failed to update pause buying status: {str(e)}"
         )
 
 

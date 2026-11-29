@@ -710,7 +710,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     >
                       <TableCell component="th" scope="row">
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                          <Tooltip title="Klik untuk lihat pesanan ejen (Drill-down)" arrow>
+                          <Tooltip title="Click to view agent orders (Drill-down)" arrow>
                             <Chip
                               size="small"
                               label={pos.symbol}
@@ -727,7 +727,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                           <Typography variant="body2" sx={{ fontWeight: 600 }}>
                             {pos.stock_name}
                           </Typography>
-                          <Tooltip title="Drill-down pesanan ejen">
+                          <Tooltip title="Drill-down agent orders">
                             <OpenInNewIcon sx={{ fontSize: 15, color: 'text.secondary', opacity: 0.7 }} />
                           </Tooltip>
                         </Box>

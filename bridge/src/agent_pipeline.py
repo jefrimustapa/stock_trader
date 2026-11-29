@@ -479,7 +479,7 @@ class AgentPipeline:
 
         if news_items and len(news_items) > 0:
             data_source = "MOOMOO_NEWS_REAL" if data_source == "HEURISTIC_MOCK" else f"{data_source}+NEWS_REAL"
-            news_headline = news_items[0].get("title", f"Liputan Berita Terkini {clean_ticker}")
+            news_headline = news_items[0].get("title", f"Latest News Coverage {clean_ticker}")
             news_url = news_items[0].get("url") or f"https://finance.yahoo.com/quote/{clean_ticker}/news/"
 
             # Sentiment keyword analysis from real headlines
@@ -503,7 +503,7 @@ class AgentPipeline:
         else:
             # Fallback heuristic from momentum and trend indicators
             if not news_headline:
-                news_headline = f"Liputan Berita Terkini & Sentimen Pasaran {clean_ticker}"
+                news_headline = f"Latest News & Market Sentiment {clean_ticker}"
             if not news_url:
                 news_url = f"https://finance.yahoo.com/quote/{clean_ticker}/news/"
             raw_sent = 70.0 + min(25.0, change_pct * 3.0)
@@ -852,7 +852,7 @@ class AgentPipeline:
             all_passed = False
             rejection_reason = f"Rule 8 Violation: Broker OpenD connection lost ({opend_status})"
 
-        # Kawalan Kedudukan Aktif: Elak pembelian berulang bagi kaunter yang sama
+        # Active Position Control: Avoid duplicate buys for the same symbol
         active_order_count = 0
         active_order_status = None
         try:
@@ -885,7 +885,7 @@ class AgentPipeline:
             all_passed = False
             rejection_reason = f"Symbol {symbol} already has active order/open position ({active_order_status}). Repeat buy blocked."
 
-        # Kawalan Mod Jeda (Pause Pembelian Baharu): Pengguna menjeda belian (hanya analisis & pantau)
+        # Pause Mode Control (Pause New Buys): User paused new purchases (analysis & monitoring only)
         is_buying_paused = self.get_pause_buying_status()
         rule_checks.append({
             "rule": "Pause Mode Control (Pause New Buys)",
@@ -2347,14 +2347,14 @@ class AgentPipeline:
             if not row:
                 return {
                     "success": False,
-                    "message": f"Pesanan {order_id_or_client_id} tidak dijumpai."
+                    "message": f"Order {order_id_or_client_id} not found."
                 }
 
             current_status = row["status"]
             if current_status in ("CANCELLED", "FILLED", "REJECTED"):
                 return {
                     "success": False,
-                    "message": f"Pesanan tidak boleh dibatalkan kerana sudah berstatus {current_status}."
+                    "message": f"Order cannot be cancelled because it is already {current_status}."
                 }
 
             order_id = row["order_id"]
@@ -2368,7 +2368,7 @@ class AgentPipeline:
                     logger.warning("Broker cancel error for %s: %s", order_id, e)
                     broker_msg = str(e)
 
-            cancel_msg = f"Dibatalkan oleh pengguna melalui dashboard ({broker_msg})" if broker_msg else "Dibatalkan oleh pengguna melalui dashboard"
+            cancel_msg = f"Cancelled by user via dashboard ({broker_msg})" if broker_msg else "Cancelled by user via dashboard"
             conn.execute(
                 "UPDATE paper_orders SET status = 'CANCELLED', message = ? WHERE id = ?",
                 (cancel_msg, row["id"])
@@ -2381,7 +2381,7 @@ class AgentPipeline:
                 "client_order_id": row["client_order_id"],
                 "symbol": row["symbol"],
                 "status": "CANCELLED",
-                "message": f"Pesanan {order_id} ({row['symbol']}) berjaya dibatalkan."
+                "message": f"Order {order_id} ({row['symbol']}) successfully cancelled."
             }
 
     def close(self) -> None:
