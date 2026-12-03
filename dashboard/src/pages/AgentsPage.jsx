@@ -1326,6 +1326,7 @@ export function AgentsPage({ screenerConfig }) {
                     <TableRow>
                       <TableCell sx={{ fontWeight: 700 }}>ORDER ID</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>SYMBOL</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>SOURCE</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>SIDE</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>QUANTITY</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>ORDER PRICE</TableCell>
@@ -1367,6 +1368,35 @@ export function AgentsPage({ screenerConfig }) {
                                 </IconButton>
                               </Tooltip>
                             </Box>
+                          </TableCell>
+                          <TableCell>
+                            {(() => {
+                              const orderSource = (ord.source || 'AGENT_PIPELINE').toUpperCase();
+                              const isBroker = orderSource === 'BROKER_IMPORT';
+                              const isAgent = orderSource === 'AGENT_PIPELINE';
+                              return (
+                                <Chip
+                                  label={orderSource}
+                                  size="small"
+                                  data-testid={`order-source-badge-${orderSource}`}
+                                  sx={{
+                                    fontWeight: 700,
+                                    fontSize: '0.68rem',
+                                    borderRadius: 1.5,
+                                    bgcolor: isAgent
+                                      ? sneatTokens.primary.soft
+                                      : isBroker
+                                      ? sneatTokens.warning.soft
+                                      : sneatTokens.secondary.soft,
+                                    color: isAgent
+                                      ? sneatTokens.primary.main
+                                      : isBroker
+                                      ? sneatTokens.warning.main
+                                      : sneatTokens.secondary.main,
+                                  }}
+                                />
+                              );
+                            })()}
                           </TableCell>
                           <TableCell>
                             <Chip

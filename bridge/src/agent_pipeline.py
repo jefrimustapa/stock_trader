@@ -193,6 +193,37 @@ class AgentPipeline:
                 logger.warning("Could not read max_buying_power from %s: %s", config_db, e)
         return 100000.0
 
+    def calculate_dynamic_buying_limit(
+        self,
+        active_positions: Optional[List[Dict[str, Any]]] = None,
+        max_buying_power: Optional[float] = None,
+    ) -> Dict[str, float]:
+        """
+        Computes portfolio-aware dynamic buying ceiling:
+        New Stock Buying Limit = max(0.0, Dashboard Ceiling - Current Portfolio Value).
+        """
+        dashboard_ceiling = float(max_buying_power) if max_buying_power is not None else self.get_max_buying_power_limit()
+        current_portfolio_value = 0.0
+        for pos in active_positions or []:
+            qty = abs(float(pos.get("qty") or pos.get("held_qty") or 0.0))
+            if qty <= 0:
+                continue
+            raw_mkt = pos.get("market_price")
+            price = (
+                float(raw_mkt)
+                if raw_mkt is not None and float(raw_mkt) > 0
+                else float(pos.get("cost_price") or pos.get("entry_price") or 0.0)
+            )
+            if price > 0:
+                current_portfolio_value += qty * price
+        current_portfolio_value = round(current_portfolio_value, 2)
+        new_stock_buying_limit = round(max(0.0, dashboard_ceiling - current_portfolio_value), 2)
+        return {
+            "dashboard_ceiling": round(dashboard_ceiling, 2),
+            "current_portfolio_value": current_portfolio_value,
+            "new_stock_buying_limit": new_stock_buying_limit,
+        }
+
     def get_pause_buying_status(self) -> bool:
         """
         Reads pause_buying boolean from screener_config.sqlite.
@@ -772,7 +803,8 @@ class AgentPipeline:
         tariq_res: Dict[str, Any],
         nawwar_res: Dict[str, Any],
         account_equity: float,
-        trading_mode: Optional[str] = None
+        trading_mode: Optional[str] = None,
+        new_stock_buying_limit: Optional[float] = None
     ) -> Dict[str, Any]:
         """
         Haziq combines L1 scores into composite S_total = 0.65*S_tech + 0.35*S_sent_norm.
@@ -813,7 +845,11 @@ class AgentPipeline:
         # Position Sizing
         shares_by_risk = math.floor(total_risk_capital / risk_per_share)
         shares_by_cap = math.floor(max_position_value / price) if price > 0 else 0
-        allocated_shares = max(1, min(shares_by_risk, shares_by_cap))
+        if new_stock_buying_limit is not None:
+            shares_by_ceiling = math.floor(new_stock_buying_limit / price) if (price > 0 and new_stock_buying_limit > 0) else 0
+            allocated_shares = max(0, min(shares_by_risk, shares_by_cap, shares_by_ceiling))
+        else:
+            allocated_shares = max(1, min(shares_by_risk, shares_by_cap))
         position_value = round(allocated_shares * price, 2)
         actual_risk_amount = round(allocated_shares * risk_per_share, 2)
 
@@ -823,21 +859,28 @@ class AgentPipeline:
         rr_ratio = round((tp1_price - price) / risk_per_share, 2)
 
         # Moomoo Realistic Fee Model & Dynamic Break-Even Stop Loss (HOM-374 / Issue #12)
-        fee_rt_details = MoomooFeeModel.calculate_roundtrip_fee(
-            entry_price=price,
-            quantity=allocated_shares,
-            exit_price=price
-        )
-        fee_roundtrip = fee_rt_details["total_fee"]
-        be_buffer_per_share = round(fee_roundtrip / allocated_shares, 4) if allocated_shares > 0 else 0.0
-        break_even_stop_loss = MoomooFeeModel.calculate_breakeven_sl(
-            entry_price=price,
-            quantity=allocated_shares
-        )
+        if allocated_shares > 0:
+            fee_rt_details = MoomooFeeModel.calculate_roundtrip_fee(
+                entry_price=price,
+                quantity=allocated_shares,
+                exit_price=price
+            )
+            fee_roundtrip = fee_rt_details["total_fee"]
+            be_buffer_per_share = round(fee_roundtrip / allocated_shares, 4)
+            break_even_stop_loss = MoomooFeeModel.calculate_breakeven_sl(
+                entry_price=price,
+                quantity=allocated_shares
+            )
+        else:
+            fee_roundtrip = 0.0
+            be_buffer_per_share = 0.0
+            break_even_stop_loss = price
 
         # Active Position Watch for held positions (Anti-Stop-Hunt & Early Threat Exit)
         is_held = bool(candidate.get("is_held"))
         allow_scale_in = bool(candidate.get("allow_scale_in"))
+        if new_stock_buying_limit is not None and (not is_held or allow_scale_in) and allocated_shares <= 0:
+            passed_entry_gate = False
         held_action = "ENTER"
         if is_held:
             if tariq_res.get("wyckoff_spring_detected"):
@@ -897,6 +940,7 @@ class AgentPipeline:
             "fee_roundtrip": fee_roundtrip,
             "be_buffer_per_share": be_buffer_per_share,
             "break_even_stop_loss": break_even_stop_loss,
+            "new_stock_buying_limit": new_stock_buying_limit,
             "thesis": thesis
         }
 
@@ -911,7 +955,8 @@ class AgentPipeline:
         now_ny: datetime,
         mock_market_window: bool = False,
         force_simulation: bool = False,
-        trading_mode: Optional[str] = None
+        trading_mode: Optional[str] = None,
+        new_stock_buying_limit: Optional[float] = None
     ) -> Dict[str, Any]:
         """
         Danial audits the candidate order strictly against the 8 Hard Rules:
@@ -931,7 +976,8 @@ class AgentPipeline:
         symbol = candidate.get("symbol", "UNKNOWN")
         price = float(haziq_res.get("entry_price", candidate.get("price", 10.0)))
         stop_loss = float(haziq_res.get("stop_loss_price", price * 0.95))
-        quantity = int(haziq_res.get("allocated_shares", 10))
+        raw_quantity = int(haziq_res.get("allocated_shares") if "allocated_shares" in haziq_res else 10)
+        quantity = max(1, raw_quantity)
         adv_20 = float(candidate.get("adv_20", 5000000.0))
         trade_date = now_ny.strftime("%Y-%m-%d")
 
@@ -1097,6 +1143,23 @@ class AgentPipeline:
             all_passed = False
             rejection_reason = f"Symbol {symbol} already has active order/open position ({active_order_status}). Repeat buy blocked."
 
+        # Dynamic Portfolio Buying Ceiling Control (HOM-439 / Issue #44)
+        if new_stock_buying_limit is not None:
+            order_value = round(price * raw_quantity, 2)
+            r_ceiling_pass = (new_stock_buying_limit > 0) and (raw_quantity > 0) and (order_value <= new_stock_buying_limit)
+            rule_checks.append({
+                "rule": "Dynamic Portfolio Buying Ceiling",
+                "passed": r_ceiling_pass,
+                "detail": (
+                    f"Order ${order_value:,.2f} <= Available Limit ${new_stock_buying_limit:,.2f}"
+                    if r_ceiling_pass
+                    else f"Order ${order_value:,.2f} exceeds Available Limit ${new_stock_buying_limit:,.2f} (Portfolio Ceiling Reached)"
+                )
+            })
+            if not r_ceiling_pass and all_passed:
+                all_passed = False
+                rejection_reason = f"Portfolio Ceiling Violation: Order value ${order_value:,.2f} exceeds remaining buying limit ${new_stock_buying_limit:,.2f}"
+
         # Pause Mode Control (Pause New Buys): User paused new purchases (analysis & monitoring only)
         is_buying_paused = self.get_pause_buying_status()
         rule_checks.append({
@@ -1106,9 +1169,11 @@ class AgentPipeline:
         })
         if is_buying_paused and all_passed:
             all_passed = False
-            rejection_reason = "New buys paused by user (Watch Mode Only: Analysis & Monitoring Existing Holdings)"
+            rejection_reason = "REJECT: New buys paused by user (Watch Mode Only)"
 
         order_dict = order.model_dump()
+        if raw_quantity <= 0:
+            order_dict["quantity"] = 0
         return {
             "agent": "Danial",
             "role": "L3 Risk & Compliance Officer",
@@ -1197,8 +1262,14 @@ class AgentPipeline:
         effective_equity = min(raw_equity, max_buying_power) if max_buying_power and max_buying_power > 0 else raw_equity
         account_equity = effective_equity
 
-        # Query active broker positions if requested
-        active_broker_positions = client.query_positions() if (include_active_positions and client.is_connected()) else []
+        # Query active broker positions for dynamic portfolio ceiling & optional monitoring
+        connected_positions = client.query_positions() if client.is_connected() else []
+        active_broker_positions = connected_positions if include_active_positions else []
+        ceiling_info = self.calculate_dynamic_buying_limit(
+            active_positions=connected_positions,
+            max_buying_power=max_buying_power,
+        )
+        new_stock_buying_limit = ceiling_info["new_stock_buying_limit"]
         held_positions_dict: Dict[str, Dict[str, Any]] = {}
         for b_pos in active_broker_positions:
             b_code = str(b_pos.get("code", "")).strip()
@@ -1318,7 +1389,8 @@ class AgentPipeline:
                 tariq_res=tariq_res,
                 nawwar_res=nawwar_res,
                 account_equity=account_equity,
-                trading_mode=mode
+                trading_mode=mode,
+                new_stock_buying_limit=new_stock_buying_limit
             )
             l2_passed = l1_passed and haziq_res["passed"]
             if l2_passed:
@@ -1377,7 +1449,8 @@ class AgentPipeline:
                     now_ny=now_ny,
                     mock_market_window=mock_market_window or force_simulation,
                     force_simulation=force_simulation,
-                    trading_mode=mode
+                    trading_mode=mode,
+                    new_stock_buying_limit=new_stock_buying_limit
                 )
                 l3_passed = l2_passed and danial_res["passed"]
                 if l3_passed:
@@ -1409,6 +1482,15 @@ class AgentPipeline:
                 client_order_id = danial_res["client_order_id"]
 
                 # L4 Execution to OpenD Paper Trading if fully approved
+                if l3_passed and self.get_pause_buying_status():
+                    logger.warning(
+                        "[L4 Dispatcher] ABORTED: pause_buying is active. Order for %s not submitted.",
+                        symbol,
+                    )
+                    stage_reached = "L4_PAUSE_ABORT"
+                    final_decision = "ABORTED_L4_PAUSE_BUYING_ACTIVE"
+                    l3_passed = False
+
                 if l3_passed:
                     order_req_data = danial_res["order_request"]
                     order_req_obj = OrderRequest(**order_req_data)
