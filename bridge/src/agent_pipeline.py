@@ -50,6 +50,16 @@ def calculate_composite_score(tech_score: float, sent_norm: float) -> float:
     return round((0.65 * float(tech_score)) + (0.35 * float(sent_norm)), 2)
 
 
+def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, float, float]:
+    """Return (live_price, cost_price, nominal_price), preferring nominal_price > 0 over cost_price."""
+    if not pos:
+        return 0.0, 0.0, 0.0
+    cost_price = float(pos.get("cost_price", 0.0) or 0.0)
+    nominal_price = float(pos.get("nominal_price", 0.0) or 0.0)
+    live_price = nominal_price if nominal_price > 0 else cost_price
+    return live_price, cost_price, nominal_price
+
+
 class AgentPipeline:
     """
     Coordinates and persists deliberative AI workflow and Moomoo OpenD simulation execution.
@@ -1219,11 +1229,12 @@ class AgentPipeline:
                 # Only held portfolio positions are evaluated for Exit Sentinel / threat monitoring.
                 for b_code, b_pos in held_positions_dict.items():
                     b_qty = int(b_pos.get("qty", 0))
-                    b_cost = float(b_pos.get("cost_price", 0.0))
+                    live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
                     cycle_candidates.append({
                         "symbol": b_code,
-                        "price": b_cost,
+                        "price": live_price,
                         "cost_price": b_cost,
+                        "nominal_price": b_nominal,
                         "is_held": True,
                         "held_qty": b_qty,
                         "trading_mode": mode,
@@ -1242,9 +1253,13 @@ class AgentPipeline:
                     cand_copy["trading_mode"] = mode
                     if sym in held_positions_dict:
                         b_pos = held_positions_dict[sym]
+                        live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
                         cand_copy["is_held"] = True
                         cand_copy["held_qty"] = int(b_pos.get("qty", 0))
-                        cand_copy["cost_price"] = float(b_pos.get("cost_price", 0.0))
+                        cand_copy["cost_price"] = b_cost
+                        cand_copy["nominal_price"] = b_nominal
+                        if not cand_copy.get("price") or float(cand_copy.get("price") or 0.0) <= 0:
+                            cand_copy["price"] = live_price
                         cand_copy["allow_scale_in"] = True
                     else:
                         cand_copy["is_held"] = False
@@ -1255,11 +1270,12 @@ class AgentPipeline:
                     for b_code, b_pos in held_positions_dict.items():
                         if b_code not in seen_symbols:
                             b_qty = int(b_pos.get("qty", 0))
-                            b_cost = float(b_pos.get("cost_price", 0.0))
+                            live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
                             cycle_candidates.append({
                                 "symbol": b_code,
-                                "price": b_cost,
+                                "price": live_price,
                                 "cost_price": b_cost,
+                                "nominal_price": b_nominal,
                                 "is_held": True,
                                 "held_qty": b_qty,
                                 "trading_mode": mode,
@@ -1338,7 +1354,7 @@ class AgentPipeline:
                         symbol=symbol,
                         quantity=candidate.get("held_qty"),
                         reason="AGENT_EARLY_EXIT",
-                        exit_price=candidate.get("price")
+                        exit_price=None
                     )
                     if exit_res.get("success"):
                         order_id = exit_res.get("order_id")
@@ -1600,7 +1616,7 @@ class AgentPipeline:
                 break
 
         pos_qty = int(matching_pos.get("qty", 0)) if matching_pos else 0
-        cost_price = float(matching_pos.get("cost_price", 0.0)) if matching_pos else 0.0
+        fallback_price, cost_price, _ = _extract_position_prices(matching_pos)
 
         if pos_qty <= 0:
             # Check local filled positions from paper_orders
@@ -1613,6 +1629,7 @@ class AgentPipeline:
                 if po_row:
                     pos_qty = int(po_row["quantity"])
                     cost_price = float(po_row["entry_price"])
+                    fallback_price = cost_price
 
         if pos_qty <= 0:
             return {
@@ -1621,7 +1638,7 @@ class AgentPipeline:
             }
 
         sell_qty = min(quantity, pos_qty) if quantity and quantity > 0 else pos_qty
-        current_price = exit_price or cost_price or 10.0
+        current_price = exit_price or fallback_price or 10.0
         if not exit_price and client and hasattr(client, "is_connected") and client.is_connected():
             try:
                 quote = client.get_stock_quote(symbol)
@@ -1747,11 +1764,10 @@ class AgentPipeline:
         for pos in positions:
             symbol = str(pos.get("code", "")).strip()
             qty = int(pos.get("qty", 0))
-            cost_price = float(pos.get("cost_price", 0.0))
+            current_price, cost_price, _ = _extract_position_prices(pos)
             if qty <= 0 or not symbol:
                 continue
 
-            current_price = cost_price
             if mock_market_prices and symbol in mock_market_prices:
                 current_price = float(mock_market_prices[symbol])
             elif client and hasattr(client, "is_connected") and client.is_connected():
