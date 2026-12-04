@@ -174,7 +174,8 @@ def get_agent_closed_trades(
             "total": res["total"],
             "page": res["page"],
             "limit": res["limit"],
-            "total_pages": res["total_pages"]
+            "total_pages": res["total_pages"],
+            "summary": res["summary"],
         }
     except Exception as e:
         logger.error("Error retrieving closed trades: %s", e, exc_info=True)

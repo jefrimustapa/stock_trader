@@ -79,6 +79,13 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
   const [closedTradesSearch, setClosedTradesSearch] = useState('');
   const [closedTradesResult, setClosedTradesResult] = useState('all');
   const [closedTradesLoading, setClosedTradesLoading] = useState(false);
+  const [closedTradesSummary, setClosedTradesSummary] = useState({
+    total_gross_realized_pnl: 0,
+    total_fees: 0,
+    total_net_realized_pnl: 0,
+    total_net_realized_pnl_pct: 0,
+    trade_count: 0,
+  });
   const [thesisModalTrade, setThesisModalTrade] = useState(null);
 
   useEffect(() => {
@@ -98,6 +105,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
         const json = await res.json();
         setClosedTrades(json.trades || []);
         setClosedTradesTotal(json.total !== undefined ? json.total : (json.trades?.length || 0));
+        if (json.summary) {
+          setClosedTradesSummary(json.summary);
+        }
       }
     } catch (err) {
       console.warn('[PortfolioPage] Fetch closed trades error:', err);
@@ -236,6 +246,14 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
   const isPositiveNet = totalNetPl >= 0;
   const isPositiveTotal = summary.total_unrealized_pl >= 0;
 
+  const totalGrossRealizedPl = Number(closedTradesSummary.total_gross_realized_pnl || 0);
+  const totalRealizedFees = Number(closedTradesSummary.total_fees || 0);
+  const totalNetRealizedPl = closedTradesSummary.total_net_realized_pnl !== undefined
+    ? Number(closedTradesSummary.total_net_realized_pnl)
+    : Number((totalGrossRealizedPl - totalRealizedFees).toFixed(2));
+  const totalNetRealizedPlPct = Number(closedTradesSummary.total_net_realized_pnl_pct || 0);
+  const isPositiveRealizedNet = totalNetRealizedPl >= 0;
+
   return (
     <Box sx={{ pb: 6 }}>
       {/* Header */}
@@ -316,10 +334,10 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
         </Alert>
       )}
 
-      {/* 4 Summary KPI Cards */}
+      {/* 5 Summary KPI Cards */}
       <Grid container spacing={2.5} sx={{ mb: 3 }}>
         {/* Card 1: Total Market Value */}
-        <Grid item xs={12} sm={6} md={3}>
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
           <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, backgroundColor: 'background.paper', height: '100%' }}>
             <CardContent sx={{ p: 2.5 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
@@ -358,7 +376,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
         </Grid>
 
         {/* Card 2: Total Cost Basis */}
-        <Grid item xs={12} sm={6} md={3}>
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
           <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, backgroundColor: 'background.paper', height: '100%' }}>
             <CardContent sx={{ p: 2.5 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
@@ -395,7 +413,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
         </Grid>
 
         {/* Card 3: Net Unrealized P&L */}
-        <Grid item xs={12} sm={6} md={3}>
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
           <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, backgroundColor: 'background.paper', height: '100%' }}>
             <CardContent sx={{ p: 2.5 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
@@ -449,8 +467,63 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
           </Card>
         </Grid>
 
-        {/* Card 4: Active Positions Count */}
-        <Grid item xs={12} sm={6} md={3}>
+        {/* Card 4: Net Realized P&L */}
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+          <Card data-testid="net-realized-pnl-card" sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, backgroundColor: 'background.paper', height: '100%' }}>
+            <CardContent sx={{ p: 2.5 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
+                <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 500 }}>
+                  Net Realized P&amp;L
+                </Typography>
+                <Box
+                  sx={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: '8px',
+                    backgroundColor: isPositiveRealizedNet ? sneatTokens.success.soft : sneatTokens.error.soft,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: isPositiveRealizedNet ? sneatTokens.success.main : sneatTokens.error.main,
+                  }}
+                >
+                  {isPositiveRealizedNet ? <TrendingUpIcon sx={{ fontSize: 20 }} /> : <TrendingDownIcon sx={{ fontSize: 20 }} />}
+                </Box>
+              </Box>
+              {closedTradesLoading && closedTrades.length === 0 && closedTradesSummary.trade_count === 0 ? (
+                <Skeleton variant="rounded" width={150} height={32} sx={{ my: 0.5 }} />
+              ) : (
+                <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
+                  <Typography
+                    variant="h5"
+                    sx={{
+                      fontWeight: 700,
+                      color: isPositiveRealizedNet ? sneatTokens.success.main : sneatTokens.error.main,
+                    }}
+                  >
+                    {formatCurrency(totalNetRealizedPl, true)}
+                  </Typography>
+                  <Chip
+                    size="small"
+                    label={`${isPositiveRealizedNet ? '+' : ''}${totalNetRealizedPlPct.toFixed(2)}%`}
+                    sx={{
+                      fontWeight: 700,
+                      fontSize: '0.72rem',
+                      backgroundColor: isPositiveRealizedNet ? sneatTokens.success.soft : sneatTokens.error.soft,
+                      color: isPositiveRealizedNet ? sneatTokens.success.main : sneatTokens.error.main,
+                    }}
+                  />
+                </Box>
+              )}
+              <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.5, display: 'block' }}>
+                Gross: {formatCurrency(totalGrossRealizedPl, true)} | Fees: -${totalRealizedFees.toFixed(2)}
+              </Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        {/* Card 5: Active Positions Count */}
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
           <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, backgroundColor: 'background.paper', height: '100%' }}>
             <CardContent sx={{ p: 2.5 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
@@ -937,7 +1010,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 Closed Trades History (Round-Trip Completed)
               </Typography>
               <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                Historical audit log of completed round-trip trades with FIFO realized P&L
+                Historical audit log of completed round-trip trades with FIFO realized P&amp;L (Gross &amp; Net)
               </Typography>
             </Box>
             <Chip
@@ -1026,8 +1099,10 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     <TableCell align="right" sx={{ fontWeight: 700 }}>QTY</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>BUY PRICE</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>SELL PRICE</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700 }}>REALIZED P&L ($)</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700 }}>RETURN (%)</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>GROSS P&amp;L ($)</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>FEES ($)</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>NET P&amp;L ($)</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>NET RETURN (%)</TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>HOLD DURATION</TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>EXIT DATE</TableCell>
                     <TableCell sx={{ fontWeight: 700 }}>ACTION THESIS</TableCell>
@@ -1035,7 +1110,12 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 </TableHead>
                 <TableBody>
                   {closedTrades.map((trade, tIdx) => {
-                    const isGain = trade.realized_pnl_usd >= 0;
+                    const grossPnl = Number(trade.realized_pnl_usd || 0);
+                    const feesUsd = Number(trade.fees_usd || 0);
+                    const netPnl = trade.net_realized_pnl_usd !== undefined ? Number(trade.net_realized_pnl_usd) : Number((grossPnl - feesUsd).toFixed(2));
+                    const netPct = trade.net_realized_pnl_pct !== undefined ? Number(trade.net_realized_pnl_pct) : Number(trade.realized_pnl_pct || 0);
+                    const isGrossGain = grossPnl >= 0;
+                    const isNetGain = netPnl >= 0;
                     return (
                       <TableRow key={trade.id || tIdx} hover>
                         <TableCell sx={{ fontWeight: 700, fontFamily: 'monospace' }}>
@@ -1050,15 +1130,21 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                         <TableCell align="right" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
                           ${Number(trade.sell_price || 0).toFixed(2)}
                         </TableCell>
+                        <TableCell align="right" sx={{ fontFamily: 'monospace', color: isGrossGain ? sneatTokens.success.main : sneatTokens.error.main }}>
+                          {formatCurrency(grossPnl, true)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
+                          -${feesUsd.toFixed(2)}
+                        </TableCell>
                         <TableCell align="right">
                           <Chip
-                            label={`${isGain ? '+' : ''}$${Number(trade.realized_pnl_usd || 0).toFixed(2)}`}
+                            label={formatCurrency(netPnl, true)}
                             size="small"
                             sx={{
                               fontWeight: 700,
                               fontSize: '0.72rem',
-                              bgcolor: isGain ? sneatTokens.success.soft : sneatTokens.error.soft,
-                              color: isGain ? sneatTokens.success.main : sneatTokens.error.main,
+                              bgcolor: isNetGain ? sneatTokens.success.soft : sneatTokens.error.soft,
+                              color: isNetGain ? sneatTokens.success.main : sneatTokens.error.main,
                             }}
                           />
                         </TableCell>
@@ -1068,10 +1154,10 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                             sx={{
                               fontWeight: 700,
                               fontSize: '0.75rem',
-                              color: isGain ? sneatTokens.success.main : sneatTokens.error.main,
+                              color: isNetGain ? sneatTokens.success.main : sneatTokens.error.main,
                             }}
                           >
-                            {isGain ? '+' : ''}{Number(trade.realized_pnl_pct || 0).toFixed(2)}%
+                            {isNetGain ? '+' : ''}{netPct.toFixed(2)}%
                           </Typography>
                         </TableCell>
                         <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary' }}>
@@ -1208,10 +1294,32 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                   </Typography>
                 </div>
                 <div>
-                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Realized P&L</Typography>
-                  <Typography variant="body2" sx={{ fontWeight: 700, color: thesisModalTrade.realized_pnl_usd >= 0 ? sneatTokens.success.main : sneatTokens.error.main }}>
-                    {thesisModalTrade.realized_pnl_usd >= 0 ? '+' : ''}${Number(thesisModalTrade.realized_pnl_usd || 0).toFixed(2)} ({thesisModalTrade.realized_pnl_pct >= 0 ? '+' : ''}${Number(thesisModalTrade.realized_pnl_pct || 0).toFixed(2)}%)
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Gross Realized P&amp;L</Typography>
+                  <Typography variant="body2" sx={{ fontWeight: 700, color: (thesisModalTrade.realized_pnl_usd || 0) >= 0 ? sneatTokens.success.main : sneatTokens.error.main }}>
+                    {formatCurrency(thesisModalTrade.realized_pnl_usd || 0, true)} ({(thesisModalTrade.realized_pnl_pct || 0) >= 0 ? '+' : ''}{Number(thesisModalTrade.realized_pnl_pct || 0).toFixed(2)}%)
                   </Typography>
+                </div>
+                <div>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Trading Fees</Typography>
+                  <Typography variant="body2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                    -${Number(thesisModalTrade.fees_usd || 0).toFixed(2)}
+                  </Typography>
+                </div>
+                <div>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Net Realized P&amp;L</Typography>
+                  {(() => {
+                    const modalNet = thesisModalTrade.net_realized_pnl_usd !== undefined
+                      ? Number(thesisModalTrade.net_realized_pnl_usd)
+                      : Number(((thesisModalTrade.realized_pnl_usd || 0) - (thesisModalTrade.fees_usd || 0)).toFixed(2));
+                    const modalNetPct = thesisModalTrade.net_realized_pnl_pct !== undefined
+                      ? Number(thesisModalTrade.net_realized_pnl_pct)
+                      : Number(thesisModalTrade.realized_pnl_pct || 0);
+                    return (
+                      <Typography variant="body2" sx={{ fontWeight: 700, color: modalNet >= 0 ? sneatTokens.success.main : sneatTokens.error.main }}>
+                        {formatCurrency(modalNet, true)} ({modalNetPct >= 0 ? '+' : ''}{modalNetPct.toFixed(2)}%)
+                      </Typography>
+                    );
+                  })()}
                 </div>
               </Box>
 
