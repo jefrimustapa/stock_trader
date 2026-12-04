@@ -1,4 +1,5 @@
 import logging
+import math
 import sqlite3
 import uuid
 from datetime import datetime, date, time, timedelta, timezone
@@ -11,6 +12,20 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger(__name__)
 
 NY_TZ = ZoneInfo("America/New_York")
+
+
+def resolve_market_price(*values: Any) -> Optional[float]:
+    """Return the first finite positive numeric price as float, or None."""
+    for val in values:
+        if val is None or isinstance(val, bool):
+            continue
+        try:
+            num = float(val)
+            if math.isfinite(num) and num > 0:
+                return num
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def get_rolling_business_day_start(current_date_str: str, business_days: int = 5) -> str:
@@ -84,10 +99,17 @@ class HardRulesEngine:
                     symbol TEXT NOT NULL,
                     quantity INTEGER NOT NULL,
                     price REAL NOT NULL,
+                    market_price REAL,
                     status TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 )
             """)
+            proc_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(processed_orders)").fetchall()
+            }
+            if "market_price" not in proc_cols:
+                conn.execute("ALTER TABLE processed_orders ADD COLUMN market_price REAL")
             # Rolling day trade log for PDT guard (Rule 3)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS day_trade_log (
@@ -416,14 +438,15 @@ class HardRulesEngine:
                     status_code=409
                 )
 
-    def register_order_processed(self, order: OrderRequest) -> None:
-        """Saves processed order ID to enforce idempotency."""
+    def register_order_processed(self, order: OrderRequest, market_price: Optional[float] = None) -> None:
+        """Saves processed order ID and optional market price snapshot to enforce idempotency."""
         now = datetime.now(timezone.utc).isoformat()
+        resolved_market_price = resolve_market_price(market_price)
         with self._get_connection() as conn:
             conn.execute("""
-                INSERT INTO processed_orders (client_order_id, symbol, quantity, price, status, created_at)
-                VALUES (?, ?, ?, ?, 'ACCEPTED', ?)
-            """, (order.client_order_id, order.symbol, order.quantity, order.entry_price, now))
+                INSERT INTO processed_orders (client_order_id, symbol, quantity, price, market_price, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'ACCEPTED', ?)
+            """, (order.client_order_id, order.symbol, order.quantity, order.entry_price, resolved_market_price, now))
             conn.commit()
 
     def execute_rule8_kill_switch(self, moomoo_client: Optional[Any] = None) -> Dict[str, Any]:

@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 from .config import BridgeConfig
 from .fee_model import MoomooFeeModel
-from .hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation
+from .hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price as _resolve_market_price
 from .moomoo_client import get_moomoo_client
 from .paperclip_dispatcher import get_dispatcher, PaperclipDispatcher
 
@@ -58,20 +58,6 @@ def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, floa
     nominal_price = float(pos.get("nominal_price", 0.0) or 0.0)
     live_price = nominal_price if nominal_price > 0 else cost_price
     return live_price, cost_price, nominal_price
-
-
-def _resolve_market_price(*values: Any) -> Optional[float]:
-    """Return the first finite positive numeric price as float, or None."""
-    for val in values:
-        if val is None or isinstance(val, bool):
-            continue
-        try:
-            num = float(val)
-            if math.isfinite(num) and num > 0:
-                return num
-        except (TypeError, ValueError):
-            continue
-    return None
 
 
 class AgentPipeline:
@@ -1546,14 +1532,16 @@ class AgentPipeline:
                         order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
                         status_str = gateway_resp.get("status", "REJECTED")
 
-                    # Register in hard rules engine for idempotency
-                    self.hard_rules_engine.register_order_processed(order_req_obj)
-
-                    # Persist to paper_orders table
+                    # Resolve market price snapshot at order time
                     market_price = _resolve_market_price(
                         candidate.get("price"),
                         candidate.get("nominal_price"),
                     )
+
+                    # Register in hard rules engine for idempotency
+                    self.hard_rules_engine.register_order_processed(order_req_obj, market_price=market_price)
+
+                    # Persist to paper_orders table
                     with self._get_connection() as conn:
                         conn.execute("""
                             INSERT INTO paper_orders (
@@ -1800,7 +1788,7 @@ class AgentPipeline:
             status_str = "FILLED"
 
         # Register order processed for idempotency
-        self.hard_rules_engine.register_order_processed(order_obj)
+        self.hard_rules_engine.register_order_processed(order_obj, market_price=market_price)
 
         # Detect round-trip & update Rule 3 PDT
         self.hard_rules_engine.register_order_and_record_day_trade_if_roundtrip(trade_date, order_obj)
@@ -2069,9 +2057,18 @@ class AgentPipeline:
                         b_side = str(b_ord.get("trd_side", "BUY")).strip().upper()
                         b_qty = int(b_ord.get("qty", 0))
                         b_price = float(b_ord.get("price", 0.0))
+                        b_quote_price = None
+                        if b_ord.get("market_price") is None and b_code and hasattr(client, "get_stock_quote"):
+                            try:
+                                b_quote = client.get_stock_quote(b_code)
+                                if isinstance(b_quote, dict):
+                                    b_quote_price = _resolve_market_price(b_quote.get("cur_price"), b_quote.get("price"))
+                            except Exception:
+                                b_quote_price = None
                         b_market_price = _resolve_market_price(
-                            b_ord.get("dealt_avg_price"),
                             b_ord.get("market_price"),
+                            b_quote_price,
+                            b_ord.get("dealt_avg_price"),
                             b_price,
                         )
                         b_time = str(b_ord.get("create_time", "")) or datetime.now(timezone.utc).isoformat()

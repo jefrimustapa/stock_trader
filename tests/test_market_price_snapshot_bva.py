@@ -23,9 +23,11 @@ from fastapi.testclient import TestClient
 
 from bridge.src.agent_pipeline import AgentPipeline, _resolve_market_price
 from bridge.src.routes.agents import router
+from bridge.src.routes.trade import router as trade_router
 
 app = FastAPI()
 app.include_router(router)
+app.include_router(trade_router)
 
 
 class TestMarketPriceSnapshotBVA(unittest.TestCase):
@@ -246,6 +248,175 @@ class TestMarketPriceSnapshotBVA(unittest.TestCase):
             self.assertIsNone(by_oid["ORD_2"]["market_price"])
         finally:
             agents_route.get_agent_pipeline = orig_get_pipeline
+            app.dependency_overrides.clear()
+
+    def test_processed_orders_migration_and_register_market_price_bva(self):
+        """processed_orders migrates market_price REAL and stores positive finite snapshots."""
+        from bridge.src.hard_rules import HardRulesEngine, OrderRequest
+
+        rules_db = Path(self.tmp_dir.name) / "legacy_rules.sqlite"
+        with sqlite3.connect(str(rules_db)) as conn:
+            conn.execute("""
+                CREATE TABLE processed_orders (
+                    client_order_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    price REAL NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                INSERT INTO processed_orders (client_order_id, symbol, quantity, price, status, created_at)
+                VALUES ('LEGACY-1', 'US.AAPL', 5, 190.0, 'ACCEPTED', '2026-12-01T10:00:00+00:00')
+            """)
+            conn.commit()
+
+        engine = HardRulesEngine(rules_db)
+        with engine._get_connection() as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(processed_orders)").fetchall()}
+        self.assertIn("market_price", cols)
+
+        ord_pos = OrderRequest(
+            client_order_id="REAL-POS-1",
+            symbol="US.NVDA",
+            quantity=5,
+            entry_price=130.0,
+            stop_loss_price=125.0,
+        )
+        ord_zero = OrderRequest(
+            client_order_id="REAL-ZERO-1",
+            symbol="US.NVDA",
+            quantity=5,
+            entry_price=130.0,
+            stop_loss_price=125.0,
+        )
+        engine.register_order_processed(ord_pos, market_price=131.45)
+        engine.register_order_processed(ord_zero, market_price=0.0)
+
+        with engine._get_connection() as conn:
+            rows = {
+                r["client_order_id"]: r["market_price"]
+                for r in conn.execute("SELECT client_order_id, market_price FROM processed_orders").fetchall()
+            }
+        self.assertIsNone(rows["LEGACY-1"])
+        self.assertEqual(rows["REAL-POS-1"], 131.45)
+        self.assertIsNone(rows["REAL-ZERO-1"])
+
+    def test_sync_broker_orders_prefers_live_quote_when_available(self):
+        """sync_broker_orders records live quote market_price for imported real/broker orders."""
+        mock_client = MagicMock()
+        mock_client.is_connected.return_value = True
+        mock_client.get_stock_quote.return_value = {"cur_price": 248.90}
+        mock_client.query_orders.return_value = [
+            {
+                "order_id": "BRK_LIVE_1",
+                "code": "US.TSLA",
+                "trd_side": "BUY",
+                "qty": 3,
+                "price": 245.0,
+                "dealt_avg_price": 0.0,
+                "order_status": "SUBMITTED",
+                "create_time": "2026-12-04T09:15:00+00:00",
+            }
+        ]
+
+        self.pipeline = AgentPipeline(db_path=self.db_path, moomoo_client=mock_client)
+        res = self.pipeline.sync_broker_orders()
+        self.assertTrue(res["synced"])
+        self.assertEqual(res["imported_count"], 1)
+
+        self.pipeline.sync_broker_orders = lambda: {"synced": False}
+        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
+        orders = self.pipeline.get_paper_orders(limit=10)
+        self.assertEqual(orders[0]["market_price"], 248.90)
+
+    def test_api_trade_submit_and_orders_store_and_expose_market_price(self):
+        """POST /api/v1/trade/submit stores market_price in processed_orders and GET /api/v1/trade/orders enriches broker_orders."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from bridge.src.hard_rules import HardRulesEngine
+        from bridge.src.routes import trade as trade_route
+        from bridge.src.security import authenticate_request
+
+        rules_db = Path(self.tmp_dir.name) / "trade_rules.sqlite"
+        test_engine = HardRulesEngine(rules_db)
+        today_ny = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+        test_engine.set_opening_baseline(today_ny, 100000.0)
+
+        self.pipeline = AgentPipeline(db_path=self.db_path)
+        self.pipeline.sync_broker_orders = lambda: {"synced": False}
+        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
+        with self.pipeline._get_connection() as conn:
+            conn.execute("""
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side,
+                    quantity, entry_price, market_price, stop_loss_price, take_profit_price,
+                    status, opend_status, message, time_in_force, trading_mode, source, created_at
+                ) VALUES (
+                    'CLI_BRK_1', 'BRK_ORD_99', 'EXTERNAL_BROKER', 'US.MSFT', 'BUY',
+                    2, 480.0, 482.35, 465.0, 520.0,
+                    'SUBMITTED', 'CONNECTED', 'Broker order', 'DAY', 'DAY', 'BROKER_IMPORT', '2026-12-04T10:00:00+00:00'
+                )
+            """)
+            conn.commit()
+
+        mock_client = MagicMock()
+        mock_client.trd_env = "SIMULATE"
+        mock_client.is_connected.return_value = True
+        mock_client.get_connection_status.return_value = "CONNECTED"
+        mock_client.get_account_equity.return_value = 100000.0
+        mock_client.get_stock_quote.return_value = {"cur_price": 483.75}
+        mock_client.submit_order.return_value = {"status": "SUBMITTED", "order_id": "BRK_ORD_100"}
+        mock_client.query_orders.return_value = [
+            {"order_id": "BRK_ORD_99", "code": "US.MSFT", "price": 480.0, "qty": 2}
+        ]
+
+        orig_engine = trade_route.engine
+        orig_get_client = trade_route.get_moomoo_client
+        orig_validate_all = test_engine.validate_all
+        trade_route.engine = test_engine
+        trade_route.get_moomoo_client = lambda: mock_client
+        test_engine.validate_all = lambda **kwargs: None
+
+        from bridge.src import agent_pipeline as ap_mod
+        orig_get_pipeline = ap_mod.get_agent_pipeline
+        ap_mod.get_agent_pipeline = lambda: self.pipeline
+        app.dependency_overrides[authenticate_request] = lambda: "test-user"
+
+        try:
+            client = TestClient(app)
+            submit_resp = client.post(
+                "/api/v1/trade/submit",
+                json={
+                    "client_order_id": "REAL-SUBMIT-1",
+                    "symbol": "US.MSFT",
+                    "quantity": 2,
+                    "entry_price": 480.0,
+                    "stop_loss_price": 465.0,
+                    "order_side": "BUY",
+                    "time_in_force": "DAY",
+                    "trading_mode": "DAY",
+                },
+            )
+            self.assertEqual(submit_resp.status_code, 200)
+            self.assertEqual(submit_resp.json()["market_price"], 483.75)
+
+            with test_engine._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT market_price FROM processed_orders WHERE client_order_id = 'REAL-SUBMIT-1'"
+                ).fetchone()
+            self.assertEqual(row["market_price"], 483.75)
+
+            orders_resp = client.get("/api/v1/trade/orders")
+            self.assertEqual(orders_resp.status_code, 200)
+            broker_orders = orders_resp.json()["broker_orders"]
+            self.assertEqual(broker_orders[0]["market_price"], 482.35)
+        finally:
+            test_engine.validate_all = orig_validate_all
+            trade_route.engine = orig_engine
+            trade_route.get_moomoo_client = orig_get_client
+            ap_mod.get_agent_pipeline = orig_get_pipeline
             app.dependency_overrides.clear()
 
 
