@@ -222,10 +222,12 @@ class TestExitSentinelBVA(unittest.TestCase):
         self.assertEqual(exits[0]["quantity"], 50, "Expected 50% of 100 shares = 50")
         self.assertEqual(exits[0]["exit_price"], 104.50)
 
-        # Verify stop loss in paper_orders raised to Break-Even (entry_price = 100.00)
+        # Verify stop loss in paper_orders raised to Fee-Aware Break-Even (remaining 50 shares)
+        from bridge.src.fee_model import MoomooFeeModel
+        expected_be_sl = MoomooFeeModel.calculate_breakeven_sl(entry_price=100.00, quantity=50)
         with self.pipeline._get_connection() as conn:
             row = conn.execute("SELECT stop_loss_price FROM paper_orders WHERE symbol = 'US.NVDA' AND order_side = 'BUY'").fetchone()
-            self.assertEqual(float(row["stop_loss_price"]), 100.00, "SL must be raised to Break-Even after TP1")
+            self.assertEqual(float(row["stop_loss_price"]), expected_be_sl, "SL must be raised to fee-aware Break-Even after TP1")
 
     def test_bva_tp1_boundary_one_cent_below_tp1_does_not_trigger(self):
         """Price $0.01 below TP1 ($104.49) must NOT trigger TP1 exit."""
