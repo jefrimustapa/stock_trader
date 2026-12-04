@@ -22,12 +22,20 @@ export function KpiCards({ statusData, dataPayload }) {
 
   // OpenD Gateway KPI
   const opendStatus = bridge.opend_status || bridge.status || 'UNKNOWN';
-  const trdEnv = bridge.trd_env || 'SIMULATE';
+  const trdEnv = bridge.trd_env || bridge.environment || bridge.account_info?.env || 'SIMULATE';
   const isOpendConnected = String(opendStatus).toUpperCase().includes('CONNECT') && !String(opendStatus).toUpperCase().includes('ERROR');
 
+  const formatCurrency = (val) => {
+    if (val === null || val === undefined || val === '') return 'N/A';
+    const num = Number(val);
+    if (!Number.isFinite(num)) return 'N/A';
+    return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  };
+
   // Moomoo Account Balance KPI
-  const cashBalance = bridge.cash_balance !== undefined ? `$${Number(bridge.cash_balance).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'N/A';
-  const totalEquity = bridge.total_equity !== undefined ? `$${Number(bridge.total_equity).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'N/A';
+  const cashBalance = formatCurrency(bridge.cash_balance ?? bridge.account_info?.cash_balance);
+  const totalEquity = formatCurrency(bridge.total_equity ?? bridge.account_info?.total_equity);
+  const buyingPower = formatCurrency(bridge.buying_power ?? bridge.account_info?.buying_power);
   const availableAccs = bridge.account_info?.available_accounts || bridge.available_accounts || bridge.accounts || [];
   const activeAccId = String(bridge.account_id || bridge.active_acc_id || availableAccs[0]?.account_id || availableAccs[0]?.acc_id || 'SIMULATED-ACC');
 
@@ -169,7 +177,7 @@ export function KpiCards({ statusData, dataPayload }) {
 
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 2, pt: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
                 <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.75rem' }}>
-                  Total Equity: <strong>{totalEquity}</strong>
+                  Total Equity: <strong>{totalEquity}</strong> &bull; Buying Power: <strong>{buyingPower}</strong>
                 </Typography>
                 <ArrowForwardIosIcon sx={{ fontSize: 11, color: 'text.secondary' }} />
               </Box>

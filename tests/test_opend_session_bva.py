@@ -69,14 +69,21 @@ class TestOpenDSessionBVA(unittest.TestCase):
             {"account_id": "1002", "trd_env": "SIMULATE", "sim_acc_type": "Stock", "card_num": "C1002"}
         ]
 
+        import pandas as pd
+
         mock_ctx = MagicMock()
-        mock_ctx.accinfo_query.return_value = (0, None)
+        mock_ctx.accinfo_query.return_value = (
+            0,
+            pd.DataFrame([{"cash": 75000.0, "total_assets": 125000.0, "power": 75000.0}])
+        )
         with patch("bridge.src.moomoo_client.OpenSecTradeContext", return_value=mock_ctx), \
              patch("bridge.src.moomoo_client.TrdEnv", MagicMock()), \
              patch("bridge.src.moomoo_client.TrdMarket", MagicMock()):
             success, msg = self.client.switch_account("1002")
             self.assertTrue(success)
             self.assertEqual(self.client._account_id, "1002")
+            self.assertEqual(self.client._cash_balance, 75000.0)
+            self.assertEqual(self.client._total_equity, 125000.0)
             self.assertIn("1002", msg)
 
     def test_defect_sign_out_cleans_token_data_and_sets_idle(self):
