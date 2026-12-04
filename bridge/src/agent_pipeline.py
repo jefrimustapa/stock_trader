@@ -60,6 +60,20 @@ def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, floa
     return live_price, cost_price, nominal_price
 
 
+def _resolve_market_price(*values: Any) -> Optional[float]:
+    """Return the first finite positive numeric price as float, or None."""
+    for val in values:
+        if val is None or isinstance(val, bool):
+            continue
+        try:
+            num = float(val)
+            if math.isfinite(num) and num > 0:
+                return num
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 class AgentPipeline:
     """
     Coordinates and persists deliberative AI workflow and Moomoo OpenD simulation execution.
@@ -135,6 +149,7 @@ class AgentPipeline:
                     order_side TEXT NOT NULL,
                     quantity INTEGER NOT NULL,
                     entry_price REAL NOT NULL,
+                    market_price REAL,
                     stop_loss_price REAL NOT NULL,
                     take_profit_price REAL NOT NULL,
                     status TEXT NOT NULL,
@@ -154,6 +169,8 @@ class AgentPipeline:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN trading_mode TEXT DEFAULT 'DAY'")
             if "source" not in paper_cols:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN source TEXT DEFAULT 'AGENT_PIPELINE'")
+            if "market_price" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN market_price REAL")
 
             # Migration check: simulation_cycles columns
             sim_cols = [r["name"] for r in conn.execute("PRAGMA table_info(simulation_cycles)").fetchall()]
@@ -1533,13 +1550,17 @@ class AgentPipeline:
                     self.hard_rules_engine.register_order_processed(order_req_obj)
 
                     # Persist to paper_orders table
+                    market_price = _resolve_market_price(
+                        candidate.get("price"),
+                        candidate.get("nominal_price"),
+                    )
                     with self._get_connection() as conn:
                         conn.execute("""
                             INSERT INTO paper_orders (
                                 client_order_id, order_id, cycle_id, symbol, order_side,
-                                quantity, entry_price, stop_loss_price, take_profit_price,
+                                quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                                 status, opend_status, message, time_in_force, trading_mode, source, created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             client_order_id,
                             order_id,
@@ -1548,6 +1569,7 @@ class AgentPipeline:
                             order_req_data["order_side"],
                             order_req_data["quantity"],
                             order_req_data["entry_price"],
+                            market_price,
                             order_req_data["stop_loss_price"],
                             haziq_res["take_profit_price"],
                             status_str,
@@ -1567,6 +1589,7 @@ class AgentPipeline:
                         "symbol": symbol,
                         "quantity": order_req_data["quantity"],
                         "entry_price": order_req_data["entry_price"],
+                        "market_price": market_price,
                         "stop_loss_price": order_req_data["stop_loss_price"],
                         "take_profit_price": haziq_res["take_profit_price"],
                         "time_in_force": order_req_data.get("time_in_force", "DAY"),
@@ -1700,7 +1723,7 @@ class AgentPipeline:
                 break
 
         pos_qty = int(matching_pos.get("qty", 0)) if matching_pos else 0
-        fallback_price, cost_price, _ = _extract_position_prices(matching_pos)
+        fallback_price, cost_price, nominal_price = _extract_position_prices(matching_pos)
 
         if pos_qty == 0:
             # Check local filled positions from paper_orders (both Long BUY and Short SELL)
@@ -1727,13 +1750,18 @@ class AgentPipeline:
         exit_side = "BUY" if is_short else "SELL"
         exit_qty = min(abs(quantity), abs_qty) if quantity and abs(quantity) > 0 else abs_qty
         current_price = exit_price or fallback_price or 10.0
+        quote_price = None
         if not exit_price and client and hasattr(client, "is_connected") and client.is_connected():
             try:
                 quote = client.get_stock_quote(symbol)
                 if quote and (quote.get("cur_price") or quote.get("price")):
-                    current_price = float(quote.get("cur_price") or quote.get("price"))
+                    quote_price = _resolve_market_price(quote.get("cur_price"), quote.get("price"))
+                    if quote_price is not None:
+                        current_price = quote_price
             except Exception as q_err:
                 logger.warning("Could not fetch real-time quote for %s during exit: %s", symbol, q_err)
+
+        market_price = _resolve_market_price(quote_price, nominal_price, exit_price)
 
         client_order_id = f"EXIT-{uuid.uuid4().hex[:8]}"
         exit_sl_price = round(current_price * (1.05 if is_short else 0.95), 2)
@@ -1783,9 +1811,9 @@ class AgentPipeline:
             conn.execute("""
                 INSERT INTO paper_orders (
                     client_order_id, order_id, cycle_id, symbol, order_side,
-                    quantity, entry_price, stop_loss_price, take_profit_price,
+                    quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                     status, opend_status, message, time_in_force, trading_mode, source, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 client_order_id,
                 order_id,
@@ -1794,6 +1822,7 @@ class AgentPipeline:
                 exit_side,
                 exit_qty,
                 current_price,
+                market_price,
                 exit_sl_price,
                 exit_tp_price,
                 status_str,
@@ -2040,6 +2069,11 @@ class AgentPipeline:
                         b_side = str(b_ord.get("trd_side", "BUY")).strip().upper()
                         b_qty = int(b_ord.get("qty", 0))
                         b_price = float(b_ord.get("price", 0.0))
+                        b_market_price = _resolve_market_price(
+                            b_ord.get("dealt_avg_price"),
+                            b_ord.get("market_price"),
+                            b_price,
+                        )
                         b_time = str(b_ord.get("create_time", "")) or datetime.now(timezone.utc).isoformat()
                         
                         # Anti-Stop-Hunt: Use 1.5x ATR buffer instead of fixed 5% fallback
@@ -2048,9 +2082,9 @@ class AgentPipeline:
                         conn.execute("""
                             INSERT INTO paper_orders (
                                 client_order_id, order_id, cycle_id, symbol, order_side,
-                                quantity, entry_price, stop_loss_price, take_profit_price,
+                                quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                                 status, opend_status, message, time_in_force, trading_mode, source, created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             f"BROKER-{b_id}",
                             b_id,
@@ -2059,6 +2093,7 @@ class AgentPipeline:
                             b_side,
                             b_qty,
                             b_price,
+                            b_market_price,
                             b_sl,
                             round(b_price * 1.15, 2),
                             mapped_status,
@@ -2143,12 +2178,13 @@ class AgentPipeline:
                         else:
                             pos_sl = round(max(0.01, cost_price - (1.5 * pos_atr)), 2)
                             pos_tp = round(cost_price * 1.15, 2)
+                        pos_market_price = _resolve_market_price(pos.get("nominal_price"))
                         conn.execute("""
                             INSERT INTO paper_orders (
                                 client_order_id, order_id, cycle_id, symbol, order_side,
-                                quantity, entry_price, stop_loss_price, take_profit_price,
+                                quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                                 status, opend_status, message, time_in_force, trading_mode, source, created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             client_order_id,
                             order_id,
@@ -2157,6 +2193,7 @@ class AgentPipeline:
                             order_side,
                             abs_qty,
                             cost_price,
+                            pos_market_price,
                             pos_sl,
                             pos_tp,
                             "FILLED",
@@ -2311,7 +2348,7 @@ class AgentPipeline:
         # 1. Retrieve all orders ordered chronologically
         all_cur = conn.execute("""
             SELECT id, client_order_id, order_id, cycle_id, symbol, order_side,
-                   quantity, entry_price, stop_loss_price, take_profit_price,
+                   quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                    status, opend_status, message, time_in_force, trading_mode, source, created_at
             FROM paper_orders
             ORDER BY created_at ASC, id ASC
@@ -2565,10 +2602,13 @@ class AgentPipeline:
             status = str(ord_row.get("status") or "").upper()
 
             summary, detail = extract_thesis(ord_row)
+            raw_market_price = ord_row.get("market_price")
+            market_price = float(raw_market_price) if raw_market_price is not None else None
             entry = dict(ord_row)
             entry["side"] = side
             entry["price"] = price
             entry["executed_price"] = price
+            entry["market_price"] = market_price
             entry["timestamp"] = ord_row.get("created_at")
             entry["thesis"] = summary
             entry["trade_rationale"] = detail.get("trade_rationale")
