@@ -324,6 +324,45 @@ export const DOC_TOPICS = [
           ],
         },
       },
+      {
+        heading: '3. Account Balance, Total Equity & Buying Power',
+        description:
+          'Account summary metrics distinguish net cash in the account from total liquidation value and margin-adjusted purchasing power.',
+        bullets: [
+          {
+            label: 'Cash Balance (cash_balance, OpenD cash)',
+            detail:
+              'Net cash balance in the account only. Does not include the market value of open stock holdings.',
+          },
+          {
+            label: 'Total Equity (total_equity, OpenD total_assets)',
+            detail:
+              'Total overall account value (Cash Balance plus the market value of open holdings / Net Liquidation Value).',
+          },
+          {
+            label: 'Buying Power (buying_power, OpenD power)',
+            detail:
+              'Maximum broker-permitted purchasing power for opening new positions. Includes margin buying power and can exceed Total Equity.',
+          },
+        ],
+        table: {
+          headers: ['UI Card Element ("Cash Balance & Total Equity")', 'Displayed Metric & Meaning'],
+          rows: [
+            [
+              'Primary Figure (Top)',
+              'Displays Cash Balance (cash_balance) — net cash in the account excluding open stock holdings.',
+            ],
+            [
+              'Secondary Row (Bottom Left)',
+              'Displays Total Equity (total_equity) — Cash Balance plus market value of open holdings.',
+            ],
+            [
+              'Secondary Row (Bottom Right)',
+              'Displays Buying Power (buying_power) — maximum broker purchasing power including margin.',
+            ],
+          ],
+        },
+      },
     ],
   },
 ];
