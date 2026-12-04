@@ -13,8 +13,9 @@ import { QuotaPage } from './pages/QuotaPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { PortfolioPage } from './pages/PortfolioPage';
 import { LogsPage } from './pages/LogsPage';
+import { DocumentationPage } from './pages/DocumentationPage';
 
-const VALID_PAGES = ['overview', 'portfolio', 'l0', 'agents', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs'];
+const VALID_PAGES = ['overview', 'portfolio', 'l0', 'agents', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs', 'docs'];
 
 export function App() {
   const [mode, setMode] = useState(() => {
@@ -196,6 +197,8 @@ export function App() {
         return <QuotaPage />;
       case 'logs':
         return <LogsPage />;
+      case 'docs':
+        return <DocumentationPage />;
       case 'overview':
       default:
         return (
