@@ -127,10 +127,10 @@ export function OpendControlPanel({ statusData, onRefresh }) {
       setAccounts(liveAccs);
     }
     const liveActiveId = extractAccId(bridge.account_id || bridge.active_acc_id);
-    if (liveActiveId && !selectedAccount) {
+    if (liveActiveId && liveActiveId !== 'N/A' && liveActiveId !== selectedAccount && !switchingAcc) {
       setSelectedAccount(liveActiveId);
     }
-  }, [bridge.account_id, bridge.active_acc_id, bridge.account_info]);
+  }, [bridge.account_id, bridge.active_acc_id, bridge.account_info, selectedAccount, switchingAcc]);
 
   // Automatically trigger OTP dialog if OpenD is in WAIT_OTP state
   useEffect(() => {

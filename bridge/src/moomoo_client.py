@@ -1,5 +1,6 @@
 import concurrent.futures
 import logging
+import math
 import socket
 import threading
 import time
@@ -432,6 +433,7 @@ class MoomooClient:
         self._account_id: Optional[str] = None
         self._cash_balance: Optional[float] = None
         self._total_equity: Optional[float] = None
+        self._buying_power: Optional[float] = None
         self._last_status: str = "DISCONNECTED"
         self._last_error: Optional[str] = None
         self._available_accounts: List[Dict[str, Any]] = []
@@ -440,6 +442,47 @@ class MoomooClient:
         self._quote_ctx: Any = None
         self._trade_ctx: Any = None
         self.subscription_manager = SubscriptionManager(self)
+
+    def _clear_account_state(self, status: str, error: Optional[str] = None) -> None:
+        """Reset connection and cached account balance state."""
+        self._connected = False
+        self._last_status = status
+        self._last_error = error
+        self._account_id = None
+        self._cash_balance = None
+        self._total_equity = None
+        self._buying_power = None
+
+    @staticmethod
+    def _parse_finite_float(series_or_val: Any) -> Optional[float]:
+        """Extract a finite float from a pandas Series or scalar; return None if missing/non-finite."""
+        if series_or_val is None:
+            return None
+        if hasattr(series_or_val, "iloc"):
+            if len(series_or_val) == 0:
+                return None
+            raw = series_or_val.iloc[0]
+        else:
+            raw = series_or_val
+        if raw is None:
+            return None
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return None
+        return val if math.isfinite(val) else None
+
+    @classmethod
+    def _extract_account_balances(cls, df_info: Any) -> Optional[Tuple[float, float, Optional[float]]]:
+        """Extract (cash_balance, total_equity, buying_power) from accinfo_query DataFrame."""
+        if df_info is None or getattr(df_info, "empty", True):
+            return None
+        cash = cls._parse_finite_float(df_info.get("cash", None))
+        total_equity = cls._parse_finite_float(df_info.get("total_assets", None))
+        if cash is None or total_equity is None:
+            return None
+        buying_power = cls._parse_finite_float(df_info.get("power", None))
+        return cash, total_equity, buying_power
 
     def get_trade_context(self) -> Any:
         """Returns or creates a shared OpenSecTradeContext for paper trading execution."""
@@ -854,11 +897,7 @@ class MoomooClient:
             with socket.create_connection((self.host, self.port), timeout=1.0):
                 pass
         except (socket.timeout, ConnectionRefusedError, OSError) as e:
-            self._connected = False
-            self._last_status = "DISCONNECTED"
-            self._account_id = None
-            self._cash_balance = None
-            self._total_equity = None
+            self._clear_account_state("DISCONNECTED")
             logger.info("OpenD daemon not reachable at %s:%d (%s). OpenD status: DISCONNECTED.", self.host, self.port, e)
             return False
 
@@ -887,12 +926,7 @@ class MoomooClient:
                 except Exception as conn_err:
                     logger.info("OpenSecTradeContext initialization error: %s", conn_err)
                     ctx = None
-                    self._connected = False
-                    self._last_status = "CONNECT_ERROR"
-                    self._last_error = str(conn_err)
-                    self._account_id = None
-                    self._cash_balance = None
-                    self._total_equity = None
+                    self._clear_account_state("CONNECT_ERROR", str(conn_err))
                     return False
 
                 is_ready = False
@@ -929,65 +963,45 @@ class MoomooClient:
                             account_env = str(target_row.get("trd_env", self.trd_env)).strip()
                             env_val = TrdEnv.REAL if account_env == "REAL" else TrdEnv.SIMULATE
 
-                            # Query account financial details
+                            # Query account financial details with cache refresh for fresh broker values
                             acc_num = int(real_acc_id) if real_acc_id.isdigit() else 0
                             ret_info, df_info = ctx.accinfo_query(
                                 trd_env=env_val,
                                 acc_id=acc_num,
-                                currency="USD"
+                                currency="USD",
+                                refresh_cache=True
                             )
-                            if ret_info == RET_OK and df_info is not None and not df_info.empty:
-                                cash_val = df_info.get("cash", None)
-                                total_assets_val = df_info.get("total_assets", None)
-                                if cash_val is not None and total_assets_val is not None:
-                                    self._cash_balance = float(cash_val.iloc[0])
-                                    self._total_equity = float(total_assets_val.iloc[0])
-                                    self._account_id = real_acc_id
-                                    self.trd_env = account_env
-                                    self._connected = True
-                                    self._last_status = "CONNECTED"
-                                    self._last_error = None
-                                    logger.info(
-                                        "MoomooClient connected to OpenD at %s:%d (Env: %s, Acc: %s, Equity: $%.2f)",
-                                        self.host, self.port, self.trd_env, self._account_id, self._total_equity
-                                    )
-                                    return True
+                            balances = self._extract_account_balances(df_info) if ret_info == RET_OK else None
+                            if balances is not None:
+                                self._cash_balance, self._total_equity, self._buying_power = balances
+                                self._account_id = real_acc_id
+                                self.trd_env = account_env
+                                self._connected = True
+                                self._last_status = "CONNECTED"
+                                self._last_error = None
+                                logger.info(
+                                    "MoomooClient connected to OpenD at %s:%d (Env: %s, Acc: %s, Equity: $%.2f)",
+                                    self.host, self.port, self.trd_env, self._account_id, self._total_equity
+                                )
+                                return True
                             else:
-                                self._connected = False
-                                self._last_status = "CONNECT_ERROR"
-                                self._last_error = str(df_info) if ret_info != RET_OK else "Failed to retrieve account financial details"
-                                self._account_id = None
-                                self._cash_balance = None
-                                self._total_equity = None
+                                err_msg = str(df_info) if ret_info != RET_OK else "Failed to retrieve account financial details"
+                                self._clear_account_state("CONNECT_ERROR", err_msg)
                                 logger.error("OpenD accinfo_query failed (ret=%s): %s", ret_info, self._last_error)
                                 return False
                     else:
-                        self._connected = False
-                        self._last_status = "CONNECT_ERROR"
-                        self._last_error = str(df_acc) if ret_code != RET_OK else "No trading accounts returned from get_acc_list"
-                        self._account_id = None
-                        self._cash_balance = None
-                        self._total_equity = None
+                        err_msg = str(df_acc) if ret_code != RET_OK else "No trading accounts returned from get_acc_list"
+                        self._clear_account_state("CONNECT_ERROR", err_msg)
                         logger.error("OpenD get_acc_list failed (ret=%s): %s", ret_code, self._last_error)
                         return False
 
                 # If trade context was not ready:
-                self._connected = False
-                self._last_status = "WAIT_LOGIN"
-                self._last_error = None
-                self._account_id = None
-                self._cash_balance = None
-                self._total_equity = None
+                self._clear_account_state("WAIT_LOGIN")
                 logger.warning("OpenD reachable at %s:%d but broker authentication is pending (status: WAIT_LOGIN).", self.host, self.port)
                 return False
             except Exception as e:
                 logger.warning("OpenD trade context connection error at %s:%d: %s", self.host, self.port, e)
-                self._connected = False
-                self._last_status = "CONNECT_ERROR"
-                self._last_error = str(e)
-                self._account_id = None
-                self._cash_balance = None
-                self._total_equity = None
+                self._clear_account_state("CONNECT_ERROR", str(e))
                 return False
             finally:
                 if ctx is not None:
@@ -997,12 +1011,7 @@ class MoomooClient:
                         pass
         else:
             # SDK is not available
-            self._connected = False
-            self._last_status = "DISCONNECTED"
-            self._last_error = None
-            self._account_id = None
-            self._cash_balance = None
-            self._total_equity = None
+            self._clear_account_state("DISCONNECTED")
             return False
 
     def is_connected(self) -> bool:
@@ -1094,31 +1103,21 @@ class MoomooClient:
             ret_info, df_info = ctx.accinfo_query(
                 trd_env=env_val,
                 acc_id=acc_num,
-                currency="USD"
+                currency="USD",
+                refresh_cache=True
             )
-            if ret_info == RET_OK and df_info is not None and not df_info.empty:
-                cash_val = df_info.get("cash", None)
-                total_assets_val = df_info.get("total_assets", None)
-                if cash_val is not None and total_assets_val is not None:
-                    self._cash_balance = float(cash_val.iloc[0])
-                    self._total_equity = float(total_assets_val.iloc[0])
-                    self._account_id = clean_id
-                    self.trd_env = target_env
-                    logger.info("MoomooClient dynamically switched to account %s (Env: %s, Equity: $%.2f)", clean_id, self.trd_env, self._total_equity)
-                    return True, f"Successfully switched to account {clean_id} ({self.trd_env})"
-
-            if matched:
+            balances = self._extract_account_balances(df_info) if ret_info == RET_OK else None
+            if balances is not None:
+                self._cash_balance, self._total_equity, self._buying_power = balances
                 self._account_id = clean_id
                 self.trd_env = target_env
-                return True, f"Switched to account {clean_id} ({self.trd_env})"
+                logger.info("MoomooClient dynamically switched to account %s (Env: %s, Equity: $%.2f)", clean_id, self.trd_env, self._total_equity)
+                return True, f"Successfully switched to account {clean_id} ({self.trd_env})"
 
-            return False, f"Failed querying account financial info for {clean_id}"
+            error_detail = str(df_info) if ret_info != RET_OK else "Empty or invalid account financial info"
+            return False, f"Failed querying account financial info for {clean_id}: {error_detail}"
         except Exception as e:
             logger.error("Error switching to account %s: %s", clean_id, e)
-            if matched:
-                self._account_id = clean_id
-                self.trd_env = target_env
-                return True, f"Switched to account {clean_id} ({self.trd_env})"
             return False, f"Error switching account: {str(e)}"
         finally:
             if ctx is not None:
@@ -1137,6 +1136,7 @@ class MoomooClient:
             "account_id": self._account_id if self._connected and self._account_id else "N/A",
             "cash_balance": round(self._cash_balance, 2) if self._connected and self._cash_balance is not None else None,
             "total_equity": round(self._total_equity, 2) if self._connected and self._total_equity is not None else None,
+            "buying_power": round(self._buying_power, 2) if self._connected and self._buying_power is not None else None,
             "available_accounts": self.get_accounts()
         }
         if self._last_error and not self._connected:
@@ -1575,12 +1575,7 @@ class MoomooClient:
                     pass
 
     def close(self) -> None:
-        self._connected = False
-        self._last_status = "DISCONNECTED"
-        self._last_error = None
-        self._account_id = None
-        self._cash_balance = None
-        self._total_equity = None
+        self._clear_account_state("DISCONNECTED")
         self._available_accounts = []
         if self._quote_ctx is not None:
             try:
