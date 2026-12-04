@@ -64,6 +64,50 @@ import FilterListIcon from '@mui/icons-material/FilterList';
 import { KlineDrawer } from '../components/KlineDrawer';
 import { sneatTokens } from '../theme';
 
+const getDanialDisplayState = (danial) => {
+  if (!danial) {
+    return {
+      chipLabel: 'NO AUDIT DATA',
+      chipColor: 'default',
+      modalStatus: 'NO AUDIT DATA',
+      borderColor: 'divider',
+      notes: 'No L3 Danial audit data recorded for this deliberation.',
+      emptyRowText: 'No L3 compliance audit data available (monitoring-only or legacy cycle).',
+    };
+  }
+  const isSkipped = Boolean(danial.skipped) || danial.status === 'MONITORING_ONLY';
+  if (isSkipped) {
+    return {
+      chipLabel: 'MONITORING / SKIPPED',
+      chipColor: 'info',
+      modalStatus: 'MONITORING / SKIPPED',
+      borderColor: 'info.main',
+      notes: danial.notes || danial.rejection_reason || 'L3 Danial audit skipped for held position monitoring.',
+      emptyRowText: 'L3 8 Hard Rules audit skipped (held position monitoring only).',
+    };
+  }
+  if (danial.passed === true) {
+    return {
+      chipLabel: '8/8 PASSED',
+      chipColor: 'success',
+      modalStatus: 'PASSED ALL HARD RULES',
+      borderColor: sneatTokens.warning.main,
+      notes: danial.notes || 'Passed all 8 Hard Rules.',
+      emptyRowText: 'No individual rule check rows recorded.',
+    };
+  }
+  return {
+    chipLabel: 'REJECTED',
+    chipColor: 'error',
+    modalStatus: 'FAILED',
+    borderColor: 'divider',
+    notes: danial.notes || danial.rejection_reason || 'No additional compliance notes.',
+    emptyRowText: danial.rejection_reason
+      ? `Rejected without rule breakdown: ${danial.rejection_reason}`
+      : 'No rule check details recorded.',
+  };
+};
+
 export function AgentsPage({ screenerConfig }) {
   const formatCurrency = (val) => {
     return new Intl.NumberFormat('en-US', {
@@ -1064,63 +1108,77 @@ export function AgentsPage({ screenerConfig }) {
 
             {/* Card 4: Danial (L3 Risk & Compliance) */}
             <Grid item xs={12} md={6}>
-              <Card
-                sx={{
-                  height: '100%',
-                  borderRadius: 2,
-                  border: '1px solid',
-                  borderColor: selectedDelib.danial?.passed ? sneatTokens.warning.main : 'divider',
-                }}
-              >
-                <CardContent sx={{ p: 2.5 }}>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <SecurityIcon sx={{ color: sneatTokens.warning.main }} />
-                      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                        Danial (L3 Risk & Compliance Officer)
+              {(() => {
+                const danialState = getDanialDisplayState(selectedDelib.danial);
+                const ruleChecks = selectedDelib.danial?.rule_checks || [];
+                return (
+                  <Card
+                    sx={{
+                      height: '100%',
+                      borderRadius: 2,
+                      border: '1px solid',
+                      borderColor: danialState.borderColor,
+                    }}
+                  >
+                    <CardContent sx={{ p: 2.5 }}>
+                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                          <SecurityIcon sx={{ color: sneatTokens.warning.main }} />
+                          <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                            Danial (L3 Risk & Compliance Officer)
+                          </Typography>
+                        </Box>
+                        <Chip
+                          label={danialState.chipLabel}
+                          size="small"
+                          color={danialState.chipColor}
+                          sx={{ fontWeight: 700 }}
+                        />
+                      </Box>
+
+                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mb: 1, display: 'block' }}>
+                        8 Hard Rules Check (Risk Audit Matrix):
                       </Typography>
-                    </Box>
-                    <Chip
-                      label={selectedDelib.danial?.passed ? '8/8 PASSED' : 'REJECTED'}
-                      size="small"
-                      color={selectedDelib.danial?.passed ? 'success' : 'error'}
-                      sx={{ fontWeight: 700 }}
-                    />
-                  </Box>
 
-                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mb: 1, display: 'block' }}>
-                    8 Hard Rules Check (Risk Audit Matrix):
-                  </Typography>
+                      <TableContainer component={Paper} elevation={0} sx={{ bgcolor: 'action.hover', borderRadius: 1.5 }}>
+                        <Table size="small">
+                          <TableBody>
+                            {ruleChecks.length > 0 ? (
+                              ruleChecks.map((rc, rIdx) => (
+                                <TableRow key={rIdx}>
+                                  <TableCell sx={{ py: 0.5, borderBottom: 'none', width: 24 }}>
+                                    {rc.passed ? (
+                                      <CheckCircleIcon sx={{ color: sneatTokens.success.main, fontSize: 16 }} />
+                                    ) : (
+                                      <CancelIcon sx={{ color: sneatTokens.error.main, fontSize: 16 }} />
+                                    )}
+                                  </TableCell>
+                                  <TableCell sx={{ py: 0.5, borderBottom: 'none', fontWeight: 600, fontSize: '0.75rem' }}>
+                                    {rc.rule}
+                                  </TableCell>
+                                  <TableCell sx={{ py: 0.5, borderBottom: 'none', fontSize: '0.72rem', color: 'text.secondary', textAlign: 'right' }}>
+                                    {rc.detail}
+                                  </TableCell>
+                                </TableRow>
+                              ))
+                            ) : (
+                              <TableRow>
+                                <TableCell colSpan={3} sx={{ py: 1.5, borderBottom: 'none', fontSize: '0.75rem', color: 'text.secondary', textAlign: 'center' }}>
+                                  {danialState.emptyRowText}
+                                </TableCell>
+                              </TableRow>
+                            )}
+                          </TableBody>
+                        </Table>
+                      </TableContainer>
 
-                  <TableContainer component={Paper} elevation={0} sx={{ bgcolor: 'action.hover', borderRadius: 1.5 }}>
-                    <Table size="small">
-                      <TableBody>
-                        {selectedDelib.danial?.rule_checks?.map((rc, rIdx) => (
-                          <TableRow key={rIdx}>
-                            <TableCell sx={{ py: 0.5, borderBottom: 'none', width: 24 }}>
-                              {rc.passed ? (
-                                <CheckCircleIcon sx={{ color: sneatTokens.success.main, fontSize: 16 }} />
-                              ) : (
-                                <CancelIcon sx={{ color: sneatTokens.error.main, fontSize: 16 }} />
-                              )}
-                            </TableCell>
-                            <TableCell sx={{ py: 0.5, borderBottom: 'none', fontWeight: 600, fontSize: '0.75rem' }}>
-                              {rc.rule}
-                            </TableCell>
-                            <TableCell sx={{ py: 0.5, borderBottom: 'none', fontSize: '0.72rem', color: 'text.secondary', textAlign: 'right' }}>
-                              {rc.detail}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </TableContainer>
-
-                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 1.5 }}>
-                    {selectedDelib.danial?.notes}
-                  </Typography>
-                </CardContent>
-              </Card>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 1.5 }}>
+                        {danialState.notes}
+                      </Typography>
+                    </CardContent>
+                  </Card>
+                );
+              })()}
             </Grid>
           </Grid>
         </Box>
@@ -1796,21 +1854,24 @@ export function AgentsPage({ screenerConfig }) {
                     </Box>
                   )}
 
-                  {thesisModalOrder.thesis_detail?.danial && Object.keys(thesisModalOrder.thesis_detail.danial).length > 0 && (
-                    <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
-                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.success.main, mb: 0.5 }}>
-                        L3 Danial Risk & Compliance (8 Hard Rules)
-                      </Typography>
-                      <Typography variant="body2" sx={{ fontSize: '0.82rem' }}>
-                        Status: <strong>{thesisModalOrder.thesis_detail.danial.passed ? 'PASSED ALL HARD RULES' : 'FAILED'}</strong>
-                      </Typography>
-                      {thesisModalOrder.thesis_detail.danial.notes && (
-                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.5 }}>
-                          {thesisModalOrder.thesis_detail.danial.notes}
+                  {thesisModalOrder.thesis_detail?.danial && Object.keys(thesisModalOrder.thesis_detail.danial).length > 0 && (() => {
+                    const modalDanialState = getDanialDisplayState(thesisModalOrder.thesis_detail.danial);
+                    return (
+                      <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.success.main, mb: 0.5 }}>
+                          L3 Danial Risk & Compliance (8 Hard Rules)
                         </Typography>
-                      )}
-                    </Box>
-                  )}
+                        <Typography variant="body2" sx={{ fontSize: '0.82rem' }}>
+                          Status: <strong>{modalDanialState.modalStatus}</strong>
+                        </Typography>
+                        {modalDanialState.notes && (
+                          <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.5 }}>
+                            {modalDanialState.notes}
+                          </Typography>
+                        )}
+                      </Box>
+                    );
+                  })()}
 
                   <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, fontSize: '0.75rem', color: 'text.secondary', p: 1.25, bgcolor: 'background.paper', borderRadius: 1.5 }}>
                     <div>

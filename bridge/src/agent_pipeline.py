@@ -1450,6 +1450,22 @@ class AgentPipeline:
                 else:
                     stage_reached = "ACTIVE_WATCH"
                     final_decision = "HOLD_POSITION_MAINTAINED"
+
+                danial_res = {
+                    "agent": "Danial",
+                    "role": "L3 Risk & Compliance Officer",
+                    "symbol": symbol,
+                    "trading_mode": mode,
+                    "passed": None,
+                    "skipped": True,
+                    "status": "MONITORING_ONLY",
+                    "rejection_reason": None,
+                    "rule_checks": [],
+                    "notes": (
+                        f"[{mode}] L3 Danial Audit skipped (Monitoring Only — {stage_reached}): "
+                        "Existing position held without scale-in; 8 Hard Rules new-entry audit not applicable."
+                    ),
+                }
             else:
                 # Dispatch L3 compliance audit (Danial Risk Gatekeeper)
                 if l2_passed and getattr(self, "dispatcher", None) and wake_agents:
