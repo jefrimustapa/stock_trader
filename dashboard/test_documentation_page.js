@@ -39,6 +39,7 @@ const EXPECTED_TOPIC_IDS = [
   'trading-hard-rules',
   'fee-model',
   'system-architecture',
+  'portfolio-pnl-cost-basis',
 ];
 const SAMPLE_TOPICS = EXPECTED_TOPIC_IDS.map((id) => ({ id }));
 
@@ -88,9 +89,34 @@ check('Branch: valid topic query param resolves exact and case-insensitive IDs',
 });
 
 // 2. Content & Topic Integrity
-check('All 5 required documentation topics are defined in DocumentationPage.jsx', () => {
+check('All 6 required documentation topics are defined in DocumentationPage.jsx', () => {
   for (const id of EXPECTED_TOPIC_IDS) {
     assert.ok(docPageSrc.includes(`id: '${id}'`), `Missing topic id: ${id}`);
+  }
+});
+
+check('No Paperclip ticket numbers (HOM-xxx) appear in DocumentationPage.jsx', () => {
+  assert.strictEqual(/HOM-\d+/i.test(docPageSrc), false, 'Found Paperclip ticket badge/number in DocumentationPage.jsx');
+});
+
+check('Portfolio P&L & Cost Basis topic includes all required metrics and Closed Trades columns', () => {
+  const requiredTerms = [
+    'Total Cost Basis',
+    'SUM(|qty| × cost_price)',
+    'Net Unrealized P&L (%)',
+    'Net Unrealized P&L',
+    'calculateMoomooRoundtripFees',
+    'Net Realized P&L',
+    'fees_usd',
+    'total_cost_basis',
+    'Net Realized P&L (%)',
+    'GROSS P&L ($)',
+    'FEES ($)',
+    'NET P&L ($)',
+    'NET RETURN (%)',
+  ];
+  for (const term of requiredTerms) {
+    assert.ok(docPageSrc.includes(term), `Missing Portfolio P&L term: ${term}`);
   }
 });
 
@@ -144,7 +170,7 @@ const MOCK_TOPICS = [
     id: 'exit-sell-types',
     title: 'Exit & Sell Types',
     subtitle: 'Sentinel, Early Exit & Labels',
-    badge: 'HOM-447',
+    badge: 'Execution',
     summary: 'Complete reference for automated and manual sell triggers.',
     sections: [
       {

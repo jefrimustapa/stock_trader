@@ -2718,6 +2718,27 @@ class AgentPipeline:
                 enriched_orders[ord_id] = entry
 
                 if status == "FILLED":
+                    if cost_price is not None and cost_price > 0 and price > 0 and qty > 0:
+                        fee_info = MoomooFeeModel.calculate_roundtrip_fee(
+                            entry_price=cost_price,
+                            quantity=qty,
+                            exit_price=price,
+                        )
+                        fees_usd = float(fee_info["total_fee"])
+                    elif price > 0 and qty > 0:
+                        fee_info = MoomooFeeModel.calculate_order_fee(
+                            price=price,
+                            quantity=qty,
+                            side="SELL",
+                        )
+                        fees_usd = float(fee_info["total_fee"])
+                    else:
+                        fees_usd = 0.0
+
+                    net_pnl_usd = round(pnl_usd - fees_usd, 2)
+                    total_cost_val = round(cost_price * qty, 2) if cost_price else None
+                    net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
+
                     closed_trades.append({
                         "id": f"TRD-{ord_id}",
                         "symbol": sym,
@@ -2729,11 +2750,15 @@ class AgentPipeline:
                         "quantity": qty,
                         "buy_price": cost_price,
                         "sell_price": price,
-                        "total_cost": round(cost_price * qty, 2) if cost_price else None,
+                        "total_cost": total_cost_val,
                         "total_revenue": round(price * qty, 2),
                         "realized_pnl_usd": pnl_usd,
                         "realized_pnl_pct": pnl_pct,
+                        "fees_usd": fees_usd,
+                        "net_realized_pnl_usd": net_pnl_usd,
+                        "net_realized_pnl_pct": net_pnl_pct,
                         "result": "win" if pnl_usd > 0 else ("loss" if pnl_usd < 0 else "even"),
+                        "net_result": "win" if net_pnl_usd > 0 else ("loss" if net_pnl_usd < 0 else "even"),
                         "thesis": summary,
                         "trade_rationale": updated_rationale,
                         "executive_summary": updated_rationale,
@@ -2923,12 +2948,28 @@ class AgentPipeline:
         offset = (safe_page - 1) * safe_limit
         page_trades = filtered[offset:offset + safe_limit]
 
+        total_gross = round(sum(float(t.get("realized_pnl_usd") or 0.0) for t in closed_trades), 2)
+        total_fees = round(sum(float(t.get("fees_usd") or 0.0) for t in closed_trades), 2)
+        total_net = round(total_gross - total_fees, 2)
+        total_cost_basis = round(sum(float(t.get("total_cost") or 0.0) for t in closed_trades), 2)
+        total_gross_pct = round((total_gross / total_cost_basis) * 100, 2) if total_cost_basis > 0 else 0.0
+        total_net_pct = round((total_net / total_cost_basis) * 100, 2) if total_cost_basis > 0 else 0.0
+
         return {
             "trades": page_trades,
             "total": total,
             "page": safe_page,
             "limit": safe_limit,
-            "total_pages": total_pages
+            "total_pages": total_pages,
+            "summary": {
+                "total_gross_realized_pnl": total_gross,
+                "total_fees": total_fees,
+                "total_net_realized_pnl": total_net,
+                "total_cost_basis": total_cost_basis,
+                "total_gross_realized_pnl_pct": total_gross_pct,
+                "total_net_realized_pnl_pct": total_net_pct,
+                "trade_count": len(closed_trades),
+            },
         }
 
     def cancel_paper_order(self, order_id_or_client_id: str) -> Dict[str, Any]:
