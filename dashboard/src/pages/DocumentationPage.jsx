@@ -31,6 +31,7 @@ import PsychologyIcon from '@mui/icons-material/Psychology';
 import GavelIcon from '@mui/icons-material/Gavel';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import DnsIcon from '@mui/icons-material/Dns';
+import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import MenuOpenIcon from '@mui/icons-material/MenuOpen';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
@@ -44,7 +45,7 @@ export const DOC_TOPICS = [
     title: 'Exit & Sell Types',
     shortTitle: 'Exit & Sell',
     subtitle: 'Sentinel, Early Exit & Labels',
-    badge: 'HOM-447',
+    badge: 'Execution',
     badgeColor: 'primary',
     summary:
       'Complete reference for all automated, agent-driven, and manual sell triggers in Stock Trader, plus how they map to the Dashboard REASON / THESIS column.',
@@ -277,6 +278,54 @@ export const DOC_TOPICS = [
       },
     ],
   },
+  {
+    id: 'portfolio-pnl-cost-basis',
+    title: 'Portfolio P&L & Cost Basis',
+    shortTitle: 'Portfolio P&L',
+    subtitle: 'Cost Basis, Unrealized & Realized P&L',
+    badge: 'Portfolio',
+    badgeColor: 'success',
+    summary:
+      'Reference guide for Portfolio Holdings KPIs, active cost basis, fee-adjusted unrealized and realized P&L formulas, and Closed Trades History columns.',
+    sections: [
+      {
+        heading: '1. Portfolio Holdings KPI Metrics',
+        description:
+          'All Portfolio Holdings summary cards use fee-adjusted calculations across active positions and FIFO-matched closed trades.',
+        bullets: [
+          {
+            label: 'Total Cost Basis',
+            detail:
+              'Calculated as SUM(|qty| × cost_price) across all current active positions (both LONG and SHORT). Serves as the denominator to compute Net Unrealized P&L (%) = (Net Unrealized P&L / Total Cost Basis) × 100.',
+          },
+          {
+            label: 'Net Unrealized P&L',
+            detail:
+              'Gross unrealized P&L minus estimated full round-trip trading fees (calculateMoomooRoundtripFees) for all active positions.',
+          },
+          {
+            label: 'Net Realized P&L',
+            detail:
+              'Gross FIFO realized P&L minus actual trading fees (fees_usd) for closed round-trip completed trades. Uses the closed trades total_cost_basis as the denominator to compute Net Realized P&L (%).',
+          },
+        ],
+      },
+      {
+        heading: '2. Closed Trades History Columns',
+        description:
+          'The Closed Trades History table breaks down each completed round-trip trade into gross performance, trading costs, and net return.',
+        table: {
+          headers: ['Column', 'Definition & Formula'],
+          rows: [
+            ['GROSS P&L ($)', 'Gross FIFO realized profit or loss before trading fees (realized_pnl_usd).'],
+            ['FEES ($)', 'Total round-trip trading fees incurred on the closed trade (fees_usd).'],
+            ['NET P&L ($)', 'Net realized profit or loss after fees (GROSS P&L ($) - FEES ($), net_realized_pnl_usd).'],
+            ['NET RETURN (%)', 'Net realized return percentage relative to the closed trade cost basis (net_realized_pnl_pct).'],
+          ],
+        },
+      },
+    ],
+  },
 ];
 
 const TOPIC_ICONS = {
@@ -285,6 +334,7 @@ const TOPIC_ICONS = {
   'trading-hard-rules': <GavelIcon fontSize="small" />,
   'fee-model': <ReceiptLongIcon fontSize="small" />,
   'system-architecture': <DnsIcon fontSize="small" />,
+  'portfolio-pnl-cost-basis': <AccountBalanceWalletIcon fontSize="small" />,
 };
 
 export function resolveTopicFromHash(hashString, topics = DOC_TOPICS) {
