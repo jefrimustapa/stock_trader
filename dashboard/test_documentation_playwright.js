@@ -67,6 +67,34 @@ const TARGET_URL = process.env.TARGET_URL || 'http://hom-450-stock-trader-beta:3
       () => document.documentElement.scrollWidth > window.innerWidth
     );
     assert.strictEqual(desktopOverflow, false, 'Desktop viewport has horizontal overflow');
+
+    // Desktop Search E2E (HOM-452)
+    await page.click('#doc-topic-fee-model');
+    await page.fill('#doc-search-desktop', 'Chandelier');
+    await page.waitForSelector('#doc-topic-exit-sell-types', { timeout: 5000 });
+    const feeModelVisible = await page.isVisible('#doc-topic-fee-model');
+    assert.strictEqual(feeModelVisible, false, 'Expected fee-model to be filtered out for "Chandelier"');
+    const searchCount = await page.textContent('#doc-search-count');
+    assert.strictEqual(searchCount.trim(), '1/5', `Expected 1/5 match count, got ${searchCount}`);
+    const snippetText = await page.textContent('#doc-topic-exit-sell-types');
+    assert.ok(snippetText.includes('CHANDELIER'), `Expected snippet to mention CHANDELIER, got: ${snippetText}`);
+    await page.click('#doc-topic-exit-sell-types');
+    await page.waitForFunction(
+      () => document.querySelector('#doc-active-title')?.textContent?.trim() === 'Exit & Sell Types',
+      null,
+      { timeout: 5000 }
+    );
+    console.log('  PASS: Desktop search filtered to Exit & Sell Types with snippet and navigated on click');
+
+    // Empty state + clear search
+    await page.fill('#doc-search-desktop', 'xyznonexistent');
+    await page.waitForSelector('#doc-search-empty', { timeout: 5000 });
+    await page.click('#doc-search-empty-clear');
+    await page.waitForSelector('#doc-topic-fee-model', { timeout: 5000 });
+    const restoredCount = await page.locator('aside [id^="doc-topic-"]').count();
+    assert.strictEqual(restoredCount, 5, `Expected 5 topics restored after clear, got ${restoredCount}`);
+    console.log('  PASS: Desktop search empty state and clear button restored all 5 topics');
+
     await page.screenshot({ path: '/qa/hom450_docs_desktop.png', fullPage: true });
     console.log('  PASS: Desktop screenshot saved to /qa/hom450_docs_desktop.png');
     await desktopCtx.close();
@@ -97,6 +125,23 @@ const TARGET_URL = process.env.TARGET_URL || 'http://hom-450-stock-trader-beta:3
     );
     console.log('  PASS: Mobile topic drawer switched to "Fee Model (Moomoo US)"');
     await mPage.waitForTimeout(400);
+
+    // Mobile Search E2E (HOM-452)
+    await mPage.fill('#doc-search-mobile', 'Chandelier');
+    await mPage.waitForSelector('#doc-mobile-chip-exit-sell-types', { timeout: 5000 });
+    assert.strictEqual(await mPage.isVisible('#doc-mobile-chip-fee-model'), false, 'Expected mobile fee-model chip filtered out');
+    await mPage.click('#doc-mobile-chip-exit-sell-types');
+    await mPage.waitForFunction(
+      () => document.querySelector('#doc-active-title')?.textContent?.trim() === 'Exit & Sell Types',
+      null,
+      { timeout: 5000 }
+    );
+
+    await mPage.fill('#doc-search-mobile', 'xyznonexistent');
+    await mPage.waitForSelector('#doc-search-empty', { timeout: 5000 });
+    await mPage.click('#doc-search-clear-mobile');
+    await mPage.waitForSelector('#doc-mobile-chip-fee-model', { timeout: 5000 });
+    console.log('  PASS: Mobile search filter, empty state, and clear button verified');
 
     const mobileOverflow = await mPage.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth

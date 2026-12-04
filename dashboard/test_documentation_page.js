@@ -129,5 +129,94 @@ check('Layout.jsx registers Documentation in navItems', () => {
   assert.ok(layoutSrc.includes("label: 'Documentation'"));
 });
 
+// 4. Documentation Search BVA & Branch Coverage (HOM-452)
+const searchFnStart = docPageSrc.indexOf('export function extractSnippet');
+const searchFnEnd = docPageSrc.indexOf('export function DocumentationPage');
+assert.ok(searchFnStart !== -1 && searchFnEnd > searchFnStart, 'Could not locate search helpers in DocumentationPage.jsx');
+const searchHelpersCode = docPageSrc
+  .slice(searchFnStart, searchFnEnd)
+  .replace(/export function /g, 'function ');
+const loadHelpers = new Function(`${searchHelpersCode}; return { extractSnippet, searchDocTopics };`);
+const { extractSnippet, searchDocTopics } = loadHelpers();
+
+const MOCK_TOPICS = [
+  {
+    id: 'exit-sell-types',
+    title: 'Exit & Sell Types',
+    subtitle: 'Sentinel, Early Exit & Labels',
+    badge: 'HOM-447',
+    summary: 'Complete reference for automated and manual sell triggers.',
+    sections: [
+      {
+        heading: 'L4 Exit Sentinel',
+        description: 'Automated price guards.',
+        table: {
+          headers: ['Label', 'Condition'],
+          rows: [['Stop Loss Hit', 'source == "STOP_LOSS"']],
+        },
+        bullets: [
+          {
+            label: 'EXIT_SENTINEL_CHANDELIER_TRAILING',
+            detail: 'Active after TP1 is hit. Uses 2.0 * ATR trailing stop.',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'fee-model',
+    title: 'Fee Model (Moomoo US)',
+    subtitle: 'Commission & Clearing',
+    badge: 'Fees',
+    summary: 'Exact fee structure used by Haziq.',
+    sections: [],
+  },
+];
+
+check('Search BVA: null/empty topics array returns empty array', () => {
+  assert.deepStrictEqual(searchDocTopics(null, 'exit'), []);
+  assert.deepStrictEqual(searchDocTopics([], 'exit'), []);
+});
+
+check('Search BVA: empty, whitespace, or non-string query returns all topics with null snippet', () => {
+  for (const q of ['', '   ', null, undefined]) {
+    const res = searchDocTopics(MOCK_TOPICS, q);
+    assert.strictEqual(res.length, 2);
+    assert.strictEqual(res[0].snippet, null);
+    assert.strictEqual(res[1].snippet, null);
+  }
+});
+
+check('Search BVA: single-character and case-insensitive query matches', () => {
+  const singleRes = searchDocTopics(MOCK_TOPICS, 'z');
+  assert.strictEqual(singleRes.length, 1);
+  assert.strictEqual(singleRes[0].topic.id, 'fee-model');
+
+  const caseRes = searchDocTopics(MOCK_TOPICS, 'CHANDELIER');
+  assert.strictEqual(caseRes.length, 1);
+  assert.strictEqual(caseRes[0].topic.id, 'exit-sell-types');
+  assert.ok(caseRes[0].snippet.includes('CHANDELIER'));
+});
+
+check('Search BVA: non-matching query returns empty array', () => {
+  const res = searchDocTopics(MOCK_TOPICS, 'xyznonexistent');
+  assert.deepStrictEqual(res, []);
+});
+
+check('Search Branch: matches across title, summary, table cell, and bullet detail', () => {
+  assert.strictEqual(searchDocTopics(MOCK_TOPICS, 'Moomoo US')[0].topic.id, 'fee-model');
+  assert.strictEqual(searchDocTopics(MOCK_TOPICS, 'sell triggers')[0].topic.id, 'exit-sell-types');
+  assert.strictEqual(searchDocTopics(MOCK_TOPICS, 'STOP_LOSS')[0].topic.id, 'exit-sell-types');
+  assert.strictEqual(searchDocTopics(MOCK_TOPICS, '2.0 * ATR')[0].topic.id, 'exit-sell-types');
+});
+
+check('Search UI controls: search inputs, clear buttons, and empty state exist in DocumentationPage.jsx', () => {
+  assert.ok(docPageSrc.includes('doc-search-desktop'), 'Missing desktop search input');
+  assert.ok(docPageSrc.includes('doc-search-mobile'), 'Missing mobile search input');
+  assert.ok(docPageSrc.includes('doc-search-drawer'), 'Missing drawer search input');
+  assert.ok(docPageSrc.includes('doc-search-empty'), 'Missing empty state alert');
+  assert.ok(docPageSrc.includes('doc-search-empty-clear'), 'Missing empty state clear button');
+});
+
 console.log(`\nSummary: ${passedTests}/${totalTests} checks passed.`);
 if (passedTests !== totalTests) process.exit(1);

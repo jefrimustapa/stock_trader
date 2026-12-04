@@ -20,6 +20,9 @@ import {
   Drawer,
   Stack,
   Alert,
+  TextField,
+  InputAdornment,
+  IconButton,
   useTheme,
 } from '@mui/material';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
@@ -31,6 +34,8 @@ import DnsIcon from '@mui/icons-material/Dns';
 import MenuOpenIcon from '@mui/icons-material/MenuOpen';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import SearchIcon from '@mui/icons-material/Search';
+import ClearIcon from '@mui/icons-material/Clear';
 import { sneatTokens } from '../theme';
 
 export const DOC_TOPICS = [
@@ -293,9 +298,66 @@ export function resolveTopicFromHash(hashString, topics = DOC_TOPICS) {
   return matched ? matched.id : topics[0].id;
 }
 
+export function extractSnippet(text, queryLower, maxLen = 72) {
+  if (!text || typeof text !== 'string') return '';
+  if (text.length <= maxLen) return text;
+  const idx = text.toLowerCase().indexOf(queryLower);
+  if (idx === -1) return `${text.slice(0, maxLen - 3)}...`;
+  const start = Math.max(0, idx - 20);
+  const end = Math.min(text.length, start + maxLen);
+  const prefix = start > 0 ? '...' : '';
+  const suffix = end < text.length ? '...' : '';
+  return `${prefix}${text.slice(start, end)}${suffix}`;
+}
+
+export function searchDocTopics(topics, query) {
+  if (!Array.isArray(topics) || topics.length === 0) return [];
+  const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  if (!q) {
+    return topics.map((topic) => ({ topic, snippet: null }));
+  }
+
+  const results = [];
+  for (const topic of topics) {
+    const candidates = [topic.title, topic.subtitle, topic.badge, topic.summary];
+    if (Array.isArray(topic.sections)) {
+      for (const section of topic.sections) {
+        candidates.push(section.heading, section.description);
+        if (section.table) {
+          if (Array.isArray(section.table.headers)) {
+            candidates.push(...section.table.headers);
+          }
+          if (Array.isArray(section.table.rows)) {
+            for (const row of section.table.rows) {
+              if (Array.isArray(row)) candidates.push(...row);
+            }
+          }
+        }
+        if (Array.isArray(section.bullets)) {
+          for (const bullet of section.bullets) {
+            candidates.push(bullet.label, bullet.detail);
+          }
+        }
+      }
+    }
+
+    const matchedText = candidates.find(
+      (text) => typeof text === 'string' && text.toLowerCase().includes(q)
+    );
+    if (matchedText) {
+      results.push({
+        topic,
+        snippet: extractSnippet(matchedText, q),
+      });
+    }
+  }
+  return results;
+}
+
 export function DocumentationPage() {
   const theme = useTheme();
   const [mobileTopicsOpen, setMobileTopicsOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [activeTopicId, setActiveTopicId] = useState(() => {
     if (typeof window === 'undefined') return DOC_TOPICS[0].id;
     return resolveTopicFromHash(window.location.hash, DOC_TOPICS);
@@ -323,6 +385,13 @@ export function DocumentationPage() {
     }
   };
 
+  const handleClearSearch = () => {
+    setSearchQuery('');
+  };
+
+  const trimmedQuery = searchQuery.trim();
+  const filteredResults = searchDocTopics(DOC_TOPICS, searchQuery);
+
   const activeIndex = Math.max(
     0,
     DOC_TOPICS.findIndex((t) => t.id === activeTopicId)
@@ -331,55 +400,106 @@ export function DocumentationPage() {
   const prevTopic = activeIndex > 0 ? DOC_TOPICS[activeIndex - 1] : null;
   const nextTopic = activeIndex < DOC_TOPICS.length - 1 ? DOC_TOPICS[activeIndex + 1] : null;
 
+  const renderSearchInput = (inputId, clearBtnId) => (
+    <TextField
+      id={inputId}
+      size="small"
+      fullWidth
+      placeholder="Search docs..."
+      value={searchQuery}
+      onChange={(e) => setSearchQuery(e.target.value)}
+      inputProps={{ 'aria-label': 'Search documentation' }}
+      InputProps={{
+        startAdornment: (
+          <InputAdornment position="start">
+            <SearchIcon fontSize="small" color="action" />
+          </InputAdornment>
+        ),
+        endAdornment: searchQuery ? (
+          <InputAdornment position="end">
+            <IconButton
+              id={clearBtnId}
+              size="small"
+              aria-label="Clear search"
+              onClick={handleClearSearch}
+              edge="end"
+            >
+              <ClearIcon fontSize="small" />
+            </IconButton>
+          </InputAdornment>
+        ) : null,
+      }}
+    />
+  );
+
   const topicSidebarList = (
     <List sx={{ p: 1 }} aria-label="Documentation topics">
-      {DOC_TOPICS.map((topic) => {
-        const isSelected = topic.id === activeTopic.id;
-        return (
-          <ListItem key={topic.id} disablePadding sx={{ mb: 0.5 }}>
-            <ListItemButton
-              id={`doc-topic-${topic.id}`}
-              selected={isSelected}
-              onClick={() => handleSelectTopic(topic.id)}
-              sx={{
-                borderRadius: '8px',
-                py: 1,
-                px: 1.5,
-                backgroundColor: isSelected ? sneatTokens.primary.soft : 'transparent',
-                color: isSelected ? sneatTokens.primary.main : 'text.primary',
-                '&.Mui-selected': {
-                  backgroundColor: sneatTokens.primary.soft,
-                  color: sneatTokens.primary.main,
-                },
-                '&.Mui-selected:hover': {
-                  backgroundColor: sneatTokens.primary.soft,
-                },
-              }}
-            >
-              <ListItemIcon
+      {filteredResults.length === 0 ? (
+        <Box sx={{ p: 1.5, textAlign: 'center' }}>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            No topics match &ldquo;{trimmedQuery}&rdquo;.
+          </Typography>
+          <Button size="small" variant="outlined" onClick={handleClearSearch}>
+            Clear search
+          </Button>
+        </Box>
+      ) : (
+        filteredResults.map(({ topic, snippet }) => {
+          const isSelected = topic.id === activeTopic.id;
+          return (
+            <ListItem key={topic.id} disablePadding sx={{ mb: 0.5 }}>
+              <ListItemButton
+                id={`doc-topic-${topic.id}`}
+                selected={isSelected}
+                onClick={() => handleSelectTopic(topic.id)}
                 sx={{
-                  minWidth: 32,
-                  color: isSelected ? sneatTokens.primary.main : 'text.secondary',
+                  borderRadius: '8px',
+                  py: 1,
+                  px: 1.5,
+                  backgroundColor: isSelected ? sneatTokens.primary.soft : 'transparent',
+                  color: isSelected ? sneatTokens.primary.main : 'text.primary',
+                  '&.Mui-selected': {
+                    backgroundColor: sneatTokens.primary.soft,
+                    color: sneatTokens.primary.main,
+                  },
+                  '&.Mui-selected:hover': {
+                    backgroundColor: sneatTokens.primary.soft,
+                  },
                 }}
               >
-                {TOPIC_ICONS[topic.id] || <MenuBookIcon fontSize="small" />}
-              </ListItemIcon>
-              <ListItemText
-                primary={topic.title}
-                secondary={topic.subtitle}
-                primaryTypographyProps={{
-                  fontSize: '0.875rem',
-                  fontWeight: isSelected ? 600 : 500,
-                }}
-                secondaryTypographyProps={{
-                  fontSize: '0.72rem',
-                  color: isSelected ? sneatTokens.primary.main : 'text.secondary',
-                }}
-              />
-            </ListItemButton>
-          </ListItem>
-        );
-      })}
+                <ListItemIcon
+                  sx={{
+                    minWidth: 32,
+                    color: isSelected ? sneatTokens.primary.main : 'text.secondary',
+                  }}
+                >
+                  {TOPIC_ICONS[topic.id] || <MenuBookIcon fontSize="small" />}
+                </ListItemIcon>
+                <ListItemText
+                  primary={topic.title}
+                  secondary={snippet || topic.subtitle}
+                  primaryTypographyProps={{
+                    fontSize: '0.875rem',
+                    fontWeight: isSelected ? 600 : 500,
+                  }}
+                  secondaryTypographyProps={{
+                    fontSize: '0.72rem',
+                    color: isSelected ? sneatTokens.primary.main : 'text.secondary',
+                    sx: snippet
+                      ? {
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        }
+                      : undefined,
+                  }}
+                />
+              </ListItemButton>
+            </ListItem>
+          );
+        })
+      )}
     </List>
   );
 
@@ -400,7 +520,7 @@ export function DocumentationPage() {
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <MenuBookIcon color="primary" fontSize="small" />
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-              Topics
+              Topics{trimmedQuery ? ` (${filteredResults.length})` : ''}
             </Typography>
           </Box>
           <Button
@@ -413,23 +533,27 @@ export function DocumentationPage() {
             All Topics
           </Button>
         </Box>
-        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
-          {DOC_TOPICS.map((topic) => {
-            const isSelected = topic.id === activeTopic.id;
-            return (
-              <Chip
-                key={topic.id}
-                label={topic.shortTitle}
-                size="small"
-                clickable
-                onClick={() => handleSelectTopic(topic.id)}
-                color={isSelected ? 'primary' : 'default'}
-                variant={isSelected ? 'filled' : 'outlined'}
-                sx={{ fontWeight: isSelected ? 600 : 500 }}
-              />
-            );
-          })}
-        </Box>
+        {renderSearchInput('doc-search-mobile', 'doc-search-clear-mobile')}
+        {filteredResults.length > 0 && (
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+            {filteredResults.map(({ topic }) => {
+              const isSelected = topic.id === activeTopic.id;
+              return (
+                <Chip
+                  key={topic.id}
+                  id={`doc-mobile-chip-${topic.id}`}
+                  label={topic.shortTitle}
+                  size="small"
+                  clickable
+                  onClick={() => handleSelectTopic(topic.id)}
+                  color={isSelected ? 'primary' : 'default'}
+                  variant={isSelected ? 'filled' : 'outlined'}
+                  sx={{ fontWeight: isSelected ? 600 : 500 }}
+                />
+              );
+            })}
+          </Box>
+        )}
       </Paper>
 
       {/* Mobile Topics Drawer */}
@@ -451,6 +575,9 @@ export function DocumentationPage() {
             Documentation Topics
           </Typography>
         </Box>
+        <Box sx={{ px: 1.5, pb: 1.5 }}>
+          {renderSearchInput('doc-search-drawer', 'doc-search-clear-drawer')}
+        </Box>
         <Divider />
         {topicSidebarList}
       </Drawer>
@@ -470,18 +597,28 @@ export function DocumentationPage() {
           elevation={0}
           sx={{
             display: { xs: 'none', md: 'block' },
-            width: 240,
+            width: 260,
             flexShrink: 0,
             position: 'sticky',
             top: 84,
             border: `1px solid ${theme.palette.divider}`,
           }}
         >
-          <Box sx={{ px: 2, py: 1.75, display: 'flex', alignItems: 'center', gap: 1 }}>
-            <MenuBookIcon color="primary" fontSize="small" />
-            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-              Topics
-            </Typography>
+          <Box sx={{ px: 2, py: 1.75, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <MenuBookIcon color="primary" fontSize="small" />
+              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                Topics
+              </Typography>
+            </Box>
+            {trimmedQuery && (
+              <Typography id="doc-search-count" variant="caption" color="text.secondary">
+                {filteredResults.length}/{DOC_TOPICS.length}
+              </Typography>
+            )}
+          </Box>
+          <Box sx={{ px: 1.5, pb: 1.5 }}>
+            {renderSearchInput('doc-search-desktop', 'doc-search-clear-desktop')}
           </Box>
           <Divider />
           {topicSidebarList}
@@ -489,6 +626,32 @@ export function DocumentationPage() {
 
         {/* Main Documentation Content */}
         <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+          {filteredResults.length === 0 ? (
+            <Paper
+              elevation={0}
+              sx={{
+                p: { xs: 2, sm: 3 },
+                border: `1px solid ${theme.palette.divider}`,
+              }}
+            >
+              <Alert
+                id="doc-search-empty"
+                severity="info"
+                action={
+                  <Button
+                    id="doc-search-empty-clear"
+                    color="inherit"
+                    size="small"
+                    onClick={handleClearSearch}
+                  >
+                    Clear search
+                  </Button>
+                }
+              >
+                No documentation topics match &ldquo;{trimmedQuery}&rdquo;.
+              </Alert>
+            </Paper>
+          ) : (
           <Paper
             elevation={0}
             sx={{
@@ -627,6 +790,7 @@ export function DocumentationPage() {
               )}
             </Box>
           </Paper>
+          )}
         </Box>
       </Box>
     </Box>
