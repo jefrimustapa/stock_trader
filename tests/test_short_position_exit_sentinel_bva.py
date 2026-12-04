@@ -141,11 +141,12 @@ class TestShortPositionExitSentinelBVA(unittest.TestCase):
         self.assertEqual(exits_tp1[0]["order_side"], "BUY")
         self.assertEqual(exits_tp1[0]["quantity"], 5)
 
+        expected_be_sl = self.pipeline._calculate_fee_aware_breakeven_sl(entry_price=420.0, quantity=5, is_short=True)
         with self.pipeline._get_connection() as conn:
             row = conn.execute(
                 "SELECT stop_loss_price FROM paper_orders WHERE symbol='US.MSFT' AND order_side='SELL' ORDER BY id DESC LIMIT 1"
             ).fetchone()
-            self.assertEqual(float(row["stop_loss_price"]), 420.0)
+            self.assertEqual(float(row["stop_loss_price"]), expected_be_sl)
 
     def test_evaluate_exit_sentinel_short_sl_trigger(self):
         """Short position (qty = -1 BVA min short): SL triggers when price >= sl_price."""

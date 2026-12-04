@@ -65,6 +65,98 @@ class AgentPipeline:
     Coordinates and persists deliberative AI workflow and Moomoo OpenD simulation execution.
     """
 
+    TP1_MAX_FEE_DRAG_RATIO = 0.30
+    TP1_MIN_NET_PROFIT_MARGIN_PER_SHARE = 0.05
+
+    @classmethod
+    def _evaluate_tp1_fee_eligibility(
+        cls,
+        entry_price: float,
+        target_price: float,
+        total_qty: int
+    ) -> Dict[str, Any]:
+        """
+        Determines whether a position is eligible for partial TP1 exit (Mode A)
+        or must skip partial TP1 and use full-target / trailing management (Mode B).
+        """
+        abs_qty = abs(int(total_qty))
+        tp_qty = abs_qty // 2
+        if abs_qty < 2 or tp_qty < 1 or entry_price <= 0:
+            return {
+                "eligible": False,
+                "mode": "MODE_B_FULL_TARGET",
+                "tp_qty": tp_qty,
+                "roundtrip_fee": 0.0,
+                "nominal_gross_gain": 0.0,
+                "fee_drag_ratio": float("inf"),
+                "reason": "qty_lt_2"
+            }
+
+        rt_fee = MoomooFeeModel.calculate_roundtrip_fee(
+            entry_price=entry_price,
+            quantity=tp_qty,
+            exit_price=target_price
+        )["total_fee"]
+        nominal_gross_gain = abs(target_price - entry_price) * tp_qty
+        if nominal_gross_gain <= 0:
+            fee_drag_ratio = float("inf")
+        else:
+            fee_drag_ratio = rt_fee / nominal_gross_gain
+
+        eligible = fee_drag_ratio <= cls.TP1_MAX_FEE_DRAG_RATIO
+        return {
+            "eligible": eligible,
+            "mode": "MODE_A_FEE_AWARE_TP1" if eligible else "MODE_B_FULL_TARGET",
+            "tp_qty": tp_qty,
+            "roundtrip_fee": rt_fee,
+            "nominal_gross_gain": round(nominal_gross_gain, 4),
+            "fee_drag_ratio": round(fee_drag_ratio, 4) if fee_drag_ratio != float("inf") else fee_drag_ratio,
+            "reason": "eligible" if eligible else "high_fee_drag"
+        }
+
+    @staticmethod
+    def _calculate_fee_aware_breakeven_sl(
+        entry_price: float,
+        quantity: int,
+        is_short: bool = False
+    ) -> float:
+        """
+        Calculates fee-aware break-even Stop Loss for remaining shares after TP1.
+        Uses MoomooFeeModel.calculate_breakeven_sl for LONG and symmetric fee-covered
+        break-even for SHORT.
+        """
+        if quantity <= 0 or entry_price <= 0:
+            return entry_price
+        if not is_short:
+            return MoomooFeeModel.calculate_breakeven_sl(
+                entry_price=entry_price,
+                quantity=quantity
+            )
+
+        rt_fee = MoomooFeeModel.calculate_roundtrip_fee(
+            entry_price=entry_price,
+            quantity=quantity,
+            exit_price=entry_price
+        )["total_fee"]
+        buffer_per_share = math.ceil((rt_fee / quantity) * 100.0) / 100.0
+        sl_be = round(max(0.01, entry_price - buffer_per_share), 2)
+        sell_fee = MoomooFeeModel.calculate_order_fee(
+            price=entry_price,
+            quantity=quantity,
+            side="SELL"
+        )["total_fee"]
+        while sl_be > 0.01:
+            buy_fee = MoomooFeeModel.calculate_order_fee(
+                price=sl_be,
+                quantity=quantity,
+                side="BUY"
+            )["total_fee"]
+            gross_pl = (entry_price - sl_be) * quantity
+            if round(gross_pl - (sell_fee + buy_fee), 2) >= 0.0:
+                break
+            sl_be = round(max(0.01, sl_be - 0.01), 2)
+        return sl_be
+
     def __init__(
         self,
         db_path: Optional[Path] = None,
@@ -871,6 +963,28 @@ class AgentPipeline:
         tp1_price = round(price + (rr_target_mult * risk_per_share), 2)
         rr_ratio = round((tp1_price - price) / risk_per_share, 2)
 
+        # Hybrid Dynamic Fee-Aware TP1 (HOM-492): Mode A vs Mode B
+        tp1_eval = self._evaluate_tp1_fee_eligibility(
+            entry_price=price,
+            target_price=tp1_price,
+            total_qty=allocated_shares
+        )
+        tp1_partial_eligible = tp1_eval["eligible"]
+        tp1_mode = tp1_eval["mode"]
+        if tp1_partial_eligible and tp1_eval["tp_qty"] >= 1:
+            tp1_be = MoomooFeeModel.calculate_breakeven_sl(
+                entry_price=price,
+                quantity=tp1_eval["tp_qty"]
+            )
+            min_net_margin = max(
+                self.TP1_MIN_NET_PROFIT_MARGIN_PER_SHARE,
+                round(0.10 / tp1_eval["tp_qty"], 2)
+            )
+            tp1_floor = round(tp1_be + min_net_margin, 2)
+            if tp1_price < tp1_floor:
+                tp1_price = tp1_floor
+                rr_ratio = round((tp1_price - price) / risk_per_share, 2)
+
         # Moomoo Realistic Fee Model & Dynamic Break-Even Stop Loss (HOM-374 / Issue #12)
         if allocated_shares > 0:
             fee_rt_details = MoomooFeeModel.calculate_roundtrip_fee(
@@ -953,6 +1067,8 @@ class AgentPipeline:
             "fee_roundtrip": fee_roundtrip,
             "be_buffer_per_share": be_buffer_per_share,
             "break_even_stop_loss": break_even_stop_loss,
+            "tp1_mode": tp1_mode,
+            "tp1_partial_eligible": tp1_partial_eligible,
             "new_stock_buying_limit": new_stock_buying_limit,
             "thesis": thesis
         }
@@ -1981,12 +2097,42 @@ class AgentPipeline:
                 )
                 exits_executed.append(res)
 
-            # 3. Take Profit TP1 Hit -> 50% partial exit, move SL to Break-Even
+            # 3. Take Profit TP1 Hit -> Hybrid Dynamic Mode A/B Fee-Aware Partial Exit (HOM-492)
             elif (current_price <= tp1_price) if is_short else (current_price >= tp1_price):
-                tp_qty = max(1, abs_qty // 2)
+                tp1_eval = self._evaluate_tp1_fee_eligibility(
+                    entry_price=cost_price,
+                    target_price=tp1_price,
+                    total_qty=abs_qty
+                )
+                if not tp1_eval["eligible"]:
+                    logger.info(
+                        "EXIT SENTINEL MODE B (SKIP TP1): %s (%s, qty=%d) reason=%s, fee_drag=%.2f%%. "
+                        "Deferring to full-target / chandelier trailing.",
+                        symbol, "SHORT" if is_short else "LONG", abs_qty,
+                        tp1_eval["reason"],
+                        tp1_eval["fee_drag_ratio"] * 100.0 if tp1_eval["fee_drag_ratio"] != float("inf") else 100.0
+                    )
+                    continue
+
+                tp_qty = tp1_eval["tp_qty"]
+                gross_pnl = ((cost_price - current_price) if is_short else (current_price - cost_price)) * tp_qty
+                rt_fee_actual = MoomooFeeModel.calculate_roundtrip_fee(
+                    entry_price=current_price if is_short else cost_price,
+                    quantity=tp_qty,
+                    exit_price=cost_price if is_short else current_price
+                )["total_fee"]
+
+                if gross_pnl <= rt_fee_actual:
+                    logger.warning(
+                        "EXIT SENTINEL TP1 BLOCKED (NET P&L GUARD): %s (%s, tp_qty=%d) gross_pnl=$%.2f <= roundtrip_fee=$%.2f. "
+                        "Skipping negative-net TP1.",
+                        symbol, "SHORT" if is_short else "LONG", tp_qty, gross_pnl, rt_fee_actual
+                    )
+                    continue
+
                 logger.info(
-                    "EXIT SENTINEL TRIGGERED: %s (%s) price $%.2f hit TP1 $%.2f. Executing 50%% TP %s.",
-                    symbol, "SHORT" if is_short else "LONG", current_price, tp1_price, exit_side
+                    "EXIT SENTINEL TRIGGERED: %s (%s) price $%.2f hit TP1 $%.2f. Executing 50%% TP %s (qty=%d, gross=$%.2f, fee=$%.2f).",
+                    symbol, "SHORT" if is_short else "LONG", current_price, tp1_price, exit_side, tp_qty, gross_pnl, rt_fee_actual
                 )
                 res = self.execute_position_exit(
                     symbol=symbol,
@@ -1994,12 +2140,19 @@ class AgentPipeline:
                     reason="EXIT_SENTINEL_TP1",
                     exit_price=current_price
                 )
-                # Update SL to Break-Even in matching entry order
+                remaining_qty = abs_qty - tp_qty
+                entry_ref = float(entry_row["entry_price"]) if (entry_row and entry_row["entry_price"]) else cost_price
+                be_sl = self._calculate_fee_aware_breakeven_sl(
+                    entry_price=entry_ref,
+                    quantity=remaining_qty,
+                    is_short=is_short
+                )
+                # Update SL to fee-aware Break-Even in matching entry order
                 with self._get_connection() as conn:
                     conn.execute("""
-                        UPDATE paper_orders SET stop_loss_price = entry_price
+                        UPDATE paper_orders SET stop_loss_price = ?
                         WHERE symbol = ? AND order_side = ?
-                    """, (symbol, entry_side))
+                    """, (be_sl, symbol, entry_side))
                     conn.commit()
                 exits_executed.append(res)
 

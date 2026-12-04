@@ -193,13 +193,15 @@ class TestAgentMonitoringExitBVA(unittest.TestCase):
                 exit_price=120.00
             )
 
-        # Verify Stop Loss in BUY order was updated to Break-Even ($100.00)
+        # Verify Stop Loss in BUY order was updated to Fee-Aware Break-Even (remaining 25 shares)
+        from bridge.src.fee_model import MoomooFeeModel
+        expected_be_sl = MoomooFeeModel.calculate_breakeven_sl(entry_price=100.00, quantity=25)
         with self.pipeline._get_connection() as conn:
             row = conn.execute("SELECT stop_loss_price FROM paper_orders WHERE symbol = 'US.TEST_TP' AND order_side = 'BUY'").fetchone()
-            self.assertEqual(float(row["stop_loss_price"]), 100.00)
+            self.assertEqual(float(row["stop_loss_price"]), expected_be_sl)
 
     def test_bva_single_unit_position_partial_exit_rounding(self):
-        """BVA: When holding 1 share (qty=1), 50% partial exit rounds to max(1, 1//2) = 1 share."""
+        """BVA: Mode B skips partial TP1 exit when holding 1 share (abs_qty < 2)."""
         with self.pipeline._get_connection() as conn:
             conn.execute("""
                 INSERT INTO paper_orders (
@@ -215,13 +217,8 @@ class TestAgentMonitoringExitBVA(unittest.TestCase):
 
         with patch.object(self.pipeline, "execute_position_exit", return_value={"success": True, "reason": "EXIT_SENTINEL_TP1"}) as mock_exec:
             exits = self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.TEST_ONE": 60.00})
-            self.assertEqual(len(exits), 1)
-            mock_exec.assert_called_once_with(
-                symbol="US.TEST_ONE",
-                quantity=1,
-                reason="EXIT_SENTINEL_TP1",
-                exit_price=60.00
-            )
+            self.assertEqual(len(exits), 0)
+            mock_exec.assert_not_called()
 
     # =========================================================================
     # 3. Integration: run_simulation_cycle with Dispatcher & Active Positions
