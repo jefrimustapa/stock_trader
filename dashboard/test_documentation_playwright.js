@@ -46,6 +46,7 @@ const TARGET_URL = process.env.TARGET_URL || 'http://hom-450-stock-trader-beta:3
       { id: 'trading-hard-rules', title: 'Trading & Hard Rules' },
       { id: 'fee-model', title: 'Fee Model (Moomoo US)' },
       { id: 'system-architecture', title: 'System Architecture' },
+      { id: 'portfolio-pnl-cost-basis', title: 'Portfolio P&L & Cost Basis' },
       { id: 'exit-sell-types', title: 'Exit & Sell Types' },
     ];
 
@@ -75,7 +76,7 @@ const TARGET_URL = process.env.TARGET_URL || 'http://hom-450-stock-trader-beta:3
     const feeModelVisible = await page.isVisible('#doc-topic-fee-model');
     assert.strictEqual(feeModelVisible, false, 'Expected fee-model to be filtered out for "Chandelier"');
     const searchCount = await page.textContent('#doc-search-count');
-    assert.strictEqual(searchCount.trim(), '1/5', `Expected 1/5 match count, got ${searchCount}`);
+    assert.strictEqual(searchCount.trim(), '1/6', `Expected 1/6 match count, got ${searchCount}`);
     const snippetText = await page.textContent('#doc-topic-exit-sell-types');
     assert.ok(snippetText.includes('CHANDELIER'), `Expected snippet to mention CHANDELIER, got: ${snippetText}`);
     await page.click('#doc-topic-exit-sell-types');
@@ -92,8 +93,25 @@ const TARGET_URL = process.env.TARGET_URL || 'http://hom-450-stock-trader-beta:3
     await page.click('#doc-search-empty-clear');
     await page.waitForSelector('#doc-topic-fee-model', { timeout: 5000 });
     const restoredCount = await page.locator('aside [id^="doc-topic-"]').count();
-    assert.strictEqual(restoredCount, 5, `Expected 5 topics restored after clear, got ${restoredCount}`);
-    console.log('  PASS: Desktop search empty state and clear button restored all 5 topics');
+    assert.strictEqual(restoredCount, 6, `Expected 6 topics restored after clear, got ${restoredCount}`);
+    console.log('  PASS: Desktop search empty state and clear button restored all 6 topics');
+
+    // Verify Account Balance, Total Equity & Buying Power section
+    await page.fill('#doc-search-desktop', 'Buying Power');
+    await page.waitForSelector('#doc-topic-portfolio-pnl-cost-basis', { timeout: 5000 });
+    await page.click('#doc-topic-portfolio-pnl-cost-basis');
+    await page.waitForFunction(
+      () => document.querySelector('#doc-active-title')?.textContent?.trim() === 'Portfolio P&L & Cost Basis',
+      null,
+      { timeout: 5000 }
+    );
+    const portfolioBody = await page.textContent('body');
+    assert.ok(
+      portfolioBody.includes('3. Account Balance, Total Equity & Buying Power'),
+      'Missing Section 3 in Portfolio P&L & Cost Basis'
+    );
+    await page.fill('#doc-search-desktop', '');
+    console.log('  PASS: Buying Power search and Section 3 documentation verified');
 
     await page.screenshot({ path: '/qa/hom450_docs_desktop.png', fullPage: true });
     console.log('  PASS: Desktop screenshot saved to /qa/hom450_docs_desktop.png');

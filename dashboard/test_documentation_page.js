@@ -114,6 +114,12 @@ check('Portfolio P&L & Cost Basis topic includes all required metrics and Closed
     'FEES ($)',
     'NET P&L ($)',
     'NET RETURN (%)',
+    'Account Balance, Total Equity & Buying Power',
+    'Cash Balance (cash_balance, OpenD cash)',
+    'Total Equity (total_equity, OpenD total_assets)',
+    'Buying Power (buying_power, OpenD power)',
+    'Cash Balance & Total Equity',
+    'Net Liquidation Value',
   ];
   for (const term of requiredTerms) {
     assert.ok(docPageSrc.includes(term), `Missing Portfolio P&L term: ${term}`);
