@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..config import BridgeConfig
 from ..security import authenticate_request
-from ..hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation
+from ..hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price
 from ..moomoo_client import get_moomoo_client
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ class TradeSubmitResponse(BaseModel):
     symbol: str
     quantity: int
     entry_price: float
+    market_price: Optional[float] = None
     stop_loss_price: float
     opend_status: str
     message: str
@@ -65,6 +66,30 @@ def _load_market_watchlist() -> Dict[str, Any]:
         except Exception as e:
             logger.warning("Could not read watchlist for ADV20 verification: %s", e)
     return {}
+
+
+def _resolve_trade_market_price(
+    client: Any,
+    symbol: str,
+    market_cache: Dict[str, Any],
+) -> Optional[float]:
+    """Resolve current market price snapshot from live quote or watchlist cache."""
+    quote_price = None
+    if client and hasattr(client, "is_connected") and client.is_connected() and hasattr(client, "get_stock_quote"):
+        try:
+            quote = client.get_stock_quote(symbol)
+            if isinstance(quote, dict):
+                quote_price = resolve_market_price(quote.get("cur_price"), quote.get("price"))
+        except Exception:
+            quote_price = None
+
+    bare_sym = symbol.split(".")[-1] if "." in symbol else symbol
+    cached = market_cache.get(symbol) or market_cache.get(bare_sym) or {}
+    return resolve_market_price(
+        quote_price,
+        cached.get("price") if isinstance(cached, dict) else None,
+        cached.get("nominal_price") if isinstance(cached, dict) else None,
+    )
 
 
 @router.post("/submit", response_model=TradeSubmitResponse)
@@ -130,8 +155,11 @@ def submit_trade(
             }
         )
 
+    # Resolve market price snapshot at order submission time
+    market_price = _resolve_trade_market_price(client, order.symbol, market_cache)
+
     # Register as processed for idempotency
-    engine.register_order_processed(order)
+    engine.register_order_processed(order, market_price=market_price)
 
     # Record day trade strictly when completing an intraday round-trip position closure
     engine.register_order_and_record_day_trade_if_roundtrip(trade_date, order)
@@ -143,6 +171,7 @@ def submit_trade(
         symbol=order.symbol,
         quantity=order.quantity,
         entry_price=order.entry_price,
+        market_price=market_price,
         stop_loss_price=order.stop_loss_price,
         opend_status=opend_status,
         message=f"Order verified against 8 Hard Rules and recorded. OpenD Status: {opend_status}."
@@ -293,10 +322,22 @@ def get_orders_history(caller: str = Depends(authenticate_request)):
     pipeline = get_agent_pipeline()
     paper_orders = pipeline.get_paper_orders(limit=50)
 
+    market_price_by_oid = {
+        str(o["order_id"]): o.get("market_price")
+        for o in paper_orders
+        if o.get("order_id") and o.get("market_price") is not None
+    }
+    enriched_broker_orders = []
+    for b_ord in opend_orders:
+        item = dict(b_ord)
+        oid = str(item.get("order_id", ""))
+        item["market_price"] = resolve_market_price(item.get("market_price"), market_price_by_oid.get(oid))
+        enriched_broker_orders.append(item)
+
     return {
         "opend_status": client.get_connection_status(),
         "env": client.trd_env,
-        "broker_orders": opend_orders,
+        "broker_orders": enriched_broker_orders,
         "paper_orders": paper_orders
     }
 

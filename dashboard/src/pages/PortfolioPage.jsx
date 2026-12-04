@@ -1461,8 +1461,8 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Side</TableCell>
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Status</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Qty</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Price ($)</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Exec Price ($)</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Exec / Order Price ($)</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Market Price ($)</TableCell>
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Cycle ID</TableCell>
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Client Order ID</TableCell>
                   </TableRow>
@@ -1498,11 +1498,13 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                         <TableCell align="right" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
                           {ord.quantity}
                         </TableCell>
-                        <TableCell align="right" sx={{ fontFamily: 'monospace' }}>
-                          ${Number(ord.price !== undefined ? ord.price : ord.entry_price).toFixed(2)}
-                        </TableCell>
                         <TableCell align="right" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
-                          ${Number(ord.executed_price !== undefined ? ord.executed_price : ord.entry_price).toFixed(2)}
+                          ${Number(ord.executed_price ?? ord.price ?? ord.entry_price ?? 0).toFixed(2)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
+                          {ord.market_price !== null && ord.market_price !== undefined && Number(ord.market_price) > 0
+                            ? `$${Number(ord.market_price).toFixed(2)}`
+                            : '-'}
                         </TableCell>
                         <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.72rem', color: 'text.secondary' }}>
                           {ord.cycle_id || '-'}
