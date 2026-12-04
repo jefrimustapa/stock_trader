@@ -45,12 +45,13 @@ class PositionReconciler:
         broker_positions: List[Dict[str, Any]],
         broker_orders: List[Dict[str, Any]],
         atrs: Optional[Dict[str, float]] = None,
-        swing_lows: Optional[Dict[str, float]] = None
+        swing_lows: Optional[Dict[str, float]] = None,
+        swing_highs: Optional[Dict[str, float]] = None
     ) -> List[Dict[str, Any]]:
         """
-        Detects positions without protective Hard Stop Loss orders.
+        Detects open positions (Long qty > 0 or Short qty < 0) without protective Hard Stop Loss orders.
         Returns list of injected SL corrections with DAY or GTC time-in-force.
-        Anti-Stop-Hunt Protection: Eliminates fixed 5% fallback, using structural swing lows
+        Anti-Stop-Hunt Protection: Uses structural swing lows (Long) / swing highs (Short)
         and 1.5x ATR volatility buffer to prevent smart money liquidity sweep traps.
         """
         corrections = []
@@ -61,36 +62,42 @@ class PositionReconciler:
             if order.get("order_type") in ("STOP", "STOP_LIMIT", "STOP_LOSS") and order.get("status") in ("SUBMITTED", "PENDING"):
                 sl_symbols.add(order.get("symbol"))
 
-        # Check each open position
+        # Check each open position (Long or Short)
         for pos in broker_positions:
             symbol = pos["symbol"]
             qty = pos.get("quantity", 0)
-            if qty > 0 and symbol not in sl_symbols:
+            if qty != 0 and symbol not in sl_symbols:
+                is_short = qty < 0
+                abs_qty = abs(qty)
+                time_in_force = "GTC" if self.trading_mode == "SWING" else "DAY"
                 logger.warning(
-                    "RECONCILIATION ALERT: Open position in %s has NO protective Hard Stop Loss. Injecting emergency SL (%s).",
+                    "RECONCILIATION ALERT: Open %s position in %s has NO protective Hard Stop Loss. Injecting emergency SL (%s).",
+                    "SHORT" if is_short else "LONG",
                     symbol,
-                    "GTC" if self.trading_mode == "SWING" else "DAY"
+                    time_in_force
                 )
                 entry_price = float(pos.get("entry_price", 100.0))
-                
+
                 # Volatility buffer calculation (1.5x ATR_14)
                 atr = atrs.get(symbol) if atrs and symbol in atrs else None
                 if not atr or atr <= 0:
                     atr = max(0.10, round(entry_price * 0.03, 2))
                 sl_buffer = round(1.5 * atr, 2)
 
-                # Structural swing low placement if available
-                structural_low = swing_lows.get(symbol) if swing_lows and symbol in swing_lows else None
-                if structural_low is not None and structural_low > 0:
-                    default_sl_price = round(max(0.01, structural_low - sl_buffer), 2)
+                if is_short:
+                    structural_high = swing_highs.get(symbol) if swing_highs and symbol in swing_highs else None
+                    anchor = structural_high if (structural_high is not None and structural_high > 0) else entry_price
+                    default_sl_price = round(anchor + sl_buffer, 2)
                 else:
-                    default_sl_price = round(max(0.01, entry_price - sl_buffer), 2)
+                    structural_low = swing_lows.get(symbol) if swing_lows and symbol in swing_lows else None
+                    anchor = structural_low if (structural_low is not None and structural_low > 0) else entry_price
+                    default_sl_price = round(max(0.01, anchor - sl_buffer), 2)
 
-                time_in_force = "GTC" if self.trading_mode == "SWING" else "DAY"
                 correction = {
                     "action": "INJECT_STOP_LOSS",
                     "symbol": symbol,
-                    "quantity": qty,
+                    "quantity": abs_qty,
+                    "order_side": "BUY" if is_short else "SELL",
                     "stop_price": default_sl_price,
                     "atr": atr,
                     "time_in_force": time_in_force,

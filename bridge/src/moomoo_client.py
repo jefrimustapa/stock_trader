@@ -498,6 +498,39 @@ class MoomooClient:
         """Decrements ref count and triggers delayed unsubscribe cooldown."""
         return self.subscription_manager.release_subscription(symbol=symbol, interval=interval)
 
+    def get_stock_quote(self, symbol: str) -> Dict[str, Any]:
+        """
+        Fetches latest stock quote price via OpenQuoteContext snapshot,
+        falling back to latest daily K-line close when snapshot is unavailable.
+        """
+        norm_sym = symbol.strip().upper()
+        if "." not in norm_sym:
+            norm_sym = f"US.{norm_sym}"
+
+        ctx = self.get_quote_context()
+        if ctx is not None and hasattr(ctx, "get_market_snapshot"):
+            try:
+                ret, data = ctx.get_market_snapshot([norm_sym])
+                if ret == RET_OK and data is not None and not data.empty:
+                    row = data.iloc[0]
+                    price = float(row.get("last_price") or row.get("cur_price") or row.get("nominal_price") or 0.0)
+                    if price > 0:
+                        return {"symbol": norm_sym, "cur_price": price, "price": price}
+            except Exception as e:
+                logger.warning("get_market_snapshot failed for %s: %s", norm_sym, e)
+
+        try:
+            kl = self.get_cur_kline_with_sub(symbol=norm_sym, interval="day", num=1)
+            candles = kl.get("candles") or []
+            if candles:
+                price = float(candles[-1].get("close") or 0.0)
+                if price > 0:
+                    return {"symbol": norm_sym, "cur_price": price, "price": price}
+        except Exception as e:
+            logger.warning("get_cur_kline_with_sub quote fallback failed for %s: %s", norm_sym, e)
+
+        return {}
+
     def get_earnings_calendar(
         self,
         market: str = "US",

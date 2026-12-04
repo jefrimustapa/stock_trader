@@ -1284,7 +1284,7 @@ class AgentPipeline:
         for b_pos in active_broker_positions:
             b_code = str(b_pos.get("code", "")).strip()
             b_qty = int(b_pos.get("qty", 0))
-            if b_qty > 0 and b_code:
+            if b_qty != 0 and b_code:
                 held_positions_dict[b_code] = b_pos
 
         monitored_positions_count = len(held_positions_dict)
@@ -1422,9 +1422,11 @@ class AgentPipeline:
                 if haziq_res.get("held_action") == "EXIT_REQUEST":
                     stage_reached = "L2_EARLY_EXIT"
                     final_decision = "AGENT_EARLY_EXIT_DISPATCHED"
+                    held_qty_raw = candidate.get("held_qty")
+                    exit_qty = abs(int(held_qty_raw)) if held_qty_raw is not None else None
                     exit_res = self.execute_position_exit(
                         symbol=symbol,
-                        quantity=candidate.get("held_qty"),
+                        quantity=exit_qty,
                         reason="AGENT_EARLY_EXIT",
                         exit_price=None
                     )
@@ -1438,7 +1440,7 @@ class AgentPipeline:
                             "symbol": symbol,
                             "quantity": exit_res.get("quantity"),
                             "entry_price": exit_res.get("exit_price"),
-                            "order_side": "SELL",
+                            "order_side": exit_res.get("order_side", "SELL"),
                             "status": exit_res.get("status"),
                             "source": "AGENT_EARLY_EXIT"
                         })
@@ -1700,26 +1702,30 @@ class AgentPipeline:
         pos_qty = int(matching_pos.get("qty", 0)) if matching_pos else 0
         fallback_price, cost_price, _ = _extract_position_prices(matching_pos)
 
-        if pos_qty <= 0:
-            # Check local filled positions from paper_orders
+        if pos_qty == 0:
+            # Check local filled positions from paper_orders (both Long BUY and Short SELL)
             with self._get_connection() as conn:
                 po_row = conn.execute("""
-                    SELECT quantity, entry_price FROM paper_orders
-                    WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
+                    SELECT order_side, quantity, entry_price FROM paper_orders
+                    WHERE symbol = ? AND order_side IN ('BUY', 'SELL') AND status = 'FILLED'
                     ORDER BY id DESC LIMIT 1
                 """, (symbol,)).fetchone()
                 if po_row:
-                    pos_qty = int(po_row["quantity"])
+                    raw_qty = int(po_row["quantity"])
+                    pos_qty = -raw_qty if po_row["order_side"] == "SELL" else raw_qty
                     cost_price = float(po_row["entry_price"])
                     fallback_price = cost_price
 
-        if pos_qty <= 0:
+        if pos_qty == 0:
             return {
                 "success": False,
                 "message": f"No active open position found for {symbol}."
             }
 
-        sell_qty = min(quantity, pos_qty) if quantity and quantity > 0 else pos_qty
+        is_short = pos_qty < 0
+        abs_qty = abs(pos_qty)
+        exit_side = "BUY" if is_short else "SELL"
+        exit_qty = min(abs(quantity), abs_qty) if quantity and abs(quantity) > 0 else abs_qty
         current_price = exit_price or fallback_price or 10.0
         if not exit_price and client and hasattr(client, "is_connected") and client.is_connected():
             try:
@@ -1730,13 +1736,15 @@ class AgentPipeline:
                 logger.warning("Could not fetch real-time quote for %s during exit: %s", symbol, q_err)
 
         client_order_id = f"EXIT-{uuid.uuid4().hex[:8]}"
+        exit_sl_price = round(current_price * (1.05 if is_short else 0.95), 2)
+        exit_tp_price = round(max(0.01, current_price * (0.90 if is_short else 1.10)), 2)
         order_data = {
             "client_order_id": client_order_id,
             "symbol": symbol,
-            "quantity": sell_qty,
+            "quantity": exit_qty,
             "entry_price": current_price,
-            "stop_loss_price": round(current_price * 0.95, 2),
-            "order_side": "SELL",
+            "stop_loss_price": exit_sl_price,
+            "order_side": exit_side,
             "time_in_force": "DAY",
             "trading_mode": mode
         }
@@ -1769,7 +1777,8 @@ class AgentPipeline:
         # Detect round-trip & update Rule 3 PDT
         self.hard_rules_engine.register_order_and_record_day_trade_if_roundtrip(trade_date, order_obj)
 
-        # Persist SELL order in paper_orders
+        # Persist exit order in paper_orders
+        action_verb = "Bought to cover" if is_short else "Sold"
         with self._get_connection() as conn:
             conn.execute("""
                 INSERT INTO paper_orders (
@@ -1782,14 +1791,14 @@ class AgentPipeline:
                 order_id,
                 f"EXIT-{now_utc.strftime('%Y%m%d')}",
                 symbol,
-                "SELL",
-                sell_qty,
+                exit_side,
+                exit_qty,
                 current_price,
-                round(current_price * 0.95, 2),
-                round(current_price * 1.10, 2),
+                exit_sl_price,
+                exit_tp_price,
                 status_str,
                 opend_status,
-                f"Position Exit [{reason}]: Sold {sell_qty} shares at ${current_price:.2f}",
+                f"Position Exit [{reason}]: {action_verb} {exit_qty} shares at ${current_price:.2f}",
                 "DAY",
                 mode,
                 reason,
@@ -1802,11 +1811,12 @@ class AgentPipeline:
             "order_id": order_id,
             "client_order_id": client_order_id,
             "symbol": symbol,
-            "quantity": sell_qty,
+            "order_side": exit_side,
+            "quantity": exit_qty,
             "exit_price": current_price,
             "reason": reason,
             "status": status_str,
-            "message": f"Successfully executed {reason} exit for {sell_qty} shares of {symbol} at ${current_price:.2f}."
+            "message": f"Successfully executed {reason} exit ({exit_side}) for {exit_qty} shares of {symbol} at ${current_price:.2f}."
         }
 
     def evaluate_exit_sentinel(
@@ -1824,22 +1834,27 @@ class AgentPipeline:
         exits_executed = []
 
         if not positions:
-            # Also check local filled positions without sells
+            # Also check local filled positions without matching closing orders (Long BUY & Short SELL)
             with self._get_connection() as conn:
                 unclosed = conn.execute("""
-                    SELECT DISTINCT p1.symbol, p1.quantity, p1.entry_price, p1.stop_loss_price, p1.take_profit_price
+                    SELECT DISTINCT p1.symbol, p1.order_side, p1.quantity, p1.entry_price, p1.stop_loss_price, p1.take_profit_price
                     FROM paper_orders p1
-                    WHERE p1.order_side = 'BUY' AND p1.status = 'FILLED'
+                    WHERE p1.order_side IN ('BUY', 'SELL') AND p1.status = 'FILLED'
+                    AND p1.source NOT LIKE 'EXIT_SENTINEL%' AND p1.source != 'AGENT_EARLY_EXIT'
                     AND NOT EXISTS (
                         SELECT 1 FROM paper_orders p2
-                        WHERE p2.symbol = p1.symbol AND p2.order_side = 'SELL' AND p2.status = 'FILLED'
+                        WHERE p2.symbol = p1.symbol
+                          AND p2.order_side = (CASE WHEN p1.order_side = 'BUY' THEN 'SELL' ELSE 'BUY' END)
+                          AND p2.status = 'FILLED'
+                          AND p2.id > p1.id
                         GROUP BY p2.symbol HAVING SUM(p2.quantity) >= p1.quantity
                     )
                 """).fetchall()
                 for row in unclosed:
+                    signed_qty = -int(row["quantity"]) if row["order_side"] == "SELL" else int(row["quantity"])
                     positions.append({
                         "code": row["symbol"],
-                        "qty": row["quantity"],
+                        "qty": signed_qty,
                         "cost_price": row["entry_price"]
                     })
 
@@ -1847,8 +1862,13 @@ class AgentPipeline:
             symbol = str(pos.get("code", "")).strip()
             qty = int(pos.get("qty", 0))
             current_price, cost_price, _ = _extract_position_prices(pos)
-            if qty <= 0 or not symbol:
+            if qty == 0 or not symbol:
                 continue
+
+            is_short = qty < 0
+            abs_qty = abs(qty)
+            entry_side = "SELL" if is_short else "BUY"
+            exit_side = "BUY" if is_short else "SELL"
 
             if mock_market_prices and symbol in mock_market_prices:
                 current_price = float(mock_market_prices[symbol])
@@ -1860,29 +1880,33 @@ class AgentPipeline:
                 except Exception:
                     pass
 
-            # Fetch structural SL & TP from paper_orders
+            # Fetch structural SL & TP from paper_orders matching the position's entry side
             with self._get_connection() as conn:
-                buy_row = conn.execute("""
+                entry_row = conn.execute("""
                     SELECT stop_loss_price, take_profit_price, entry_price
                     FROM paper_orders
-                    WHERE symbol = ? AND order_side = 'BUY'
+                    WHERE symbol = ? AND order_side = ? AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
                     ORDER BY id DESC LIMIT 1
-                """, (symbol,)).fetchone()
+                """, (symbol, entry_side)).fetchone()
 
                 tp1_row = conn.execute("""
                     SELECT id FROM paper_orders
-                    WHERE symbol = ? AND order_side = 'SELL' AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
+                    WHERE symbol = ? AND order_side = ? AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
                     LIMIT 1
-                """, (symbol,)).fetchone()
+                """, (symbol, exit_side)).fetchone()
 
             atr = (atrs and atrs.get(symbol)) or max(0.10, round(cost_price * 0.03, 2))
-            if buy_row and buy_row["stop_loss_price"] and float(buy_row["stop_loss_price"]) > 0:
-                sl_price = float(buy_row["stop_loss_price"])
+            if entry_row and entry_row["stop_loss_price"] and float(entry_row["stop_loss_price"]) > 0:
+                sl_price = float(entry_row["stop_loss_price"])
+            elif is_short:
+                sl_price = round(cost_price + (1.5 * atr), 2)
             else:
                 sl_price = round(max(0.01, cost_price - (1.5 * atr)), 2)
 
-            if buy_row and buy_row["take_profit_price"] and float(buy_row["take_profit_price"]) > 0:
-                tp1_price = float(buy_row["take_profit_price"])
+            if entry_row and entry_row["take_profit_price"] and float(entry_row["take_profit_price"]) > 0:
+                tp1_price = float(entry_row["take_profit_price"])
+            elif is_short:
+                tp1_price = round(max(0.01, cost_price - (1.5 * max(0.05, sl_price - cost_price))), 2)
             else:
                 tp1_price = round(cost_price + (1.5 * max(0.05, cost_price - sl_price)), 2)
 
@@ -1890,44 +1914,59 @@ class AgentPipeline:
 
             # 1. Chandelier Trailing Exit / Break-Even Defense (Post-TP1)
             if tp1_hit:
-                trailing_stop = max(cost_price, round(current_price - (2.0 * atr), 2))
-                if current_price <= cost_price or current_price <= trailing_stop:
-                    logger.warning("EXIT SENTINEL TRIGGERED: %s price $%.2f <= Trailing/Break-Even Stop $%.2f. Executing trailing SELL.", symbol, current_price, trailing_stop)
+                if is_short:
+                    trailing_stop = min(cost_price, round(current_price + (2.0 * atr), 2))
+                    trailing_triggered = current_price >= cost_price or current_price >= trailing_stop
+                else:
+                    trailing_stop = max(cost_price, round(current_price - (2.0 * atr), 2))
+                    trailing_triggered = current_price <= cost_price or current_price <= trailing_stop
+
+                if trailing_triggered:
+                    logger.warning(
+                        "EXIT SENTINEL TRIGGERED: %s (%s) price $%.2f hit Trailing/Break-Even Stop $%.2f. Executing trailing %s.",
+                        symbol, "SHORT" if is_short else "LONG", current_price, trailing_stop, exit_side
+                    )
                     res = self.execute_position_exit(
                         symbol=symbol,
-                        quantity=qty,
+                        quantity=abs_qty,
                         reason="EXIT_SENTINEL_CHANDELIER_TRAILING",
                         exit_price=current_price
                     )
                     exits_executed.append(res)
 
             # 2. Stop Loss Hit (Pre-TP1) -> 100% full exit
-            elif current_price <= sl_price:
-                logger.warning("EXIT SENTINEL TRIGGERED: %s price $%.2f <= Stop Loss $%.2f. Executing full SELL.", symbol, current_price, sl_price)
+            elif (current_price >= sl_price) if is_short else (current_price <= sl_price):
+                logger.warning(
+                    "EXIT SENTINEL TRIGGERED: %s (%s) price $%.2f hit Stop Loss $%.2f. Executing full %s.",
+                    symbol, "SHORT" if is_short else "LONG", current_price, sl_price, exit_side
+                )
                 res = self.execute_position_exit(
                     symbol=symbol,
-                    quantity=qty,
+                    quantity=abs_qty,
                     reason="EXIT_SENTINEL_STOP_LOSS",
                     exit_price=current_price
                 )
                 exits_executed.append(res)
 
-            # 3. Take Profit TP1 Hit -> 50% partial exit, raise SL to Break-Even
-            elif current_price >= tp1_price:
-                sell_qty = max(1, qty // 2)
-                logger.info("EXIT SENTINEL TRIGGERED: %s price $%.2f >= TP1 $%.2f. Executing 50%% TP SELL.", symbol, current_price, tp1_price)
+            # 3. Take Profit TP1 Hit -> 50% partial exit, move SL to Break-Even
+            elif (current_price <= tp1_price) if is_short else (current_price >= tp1_price):
+                tp_qty = max(1, abs_qty // 2)
+                logger.info(
+                    "EXIT SENTINEL TRIGGERED: %s (%s) price $%.2f hit TP1 $%.2f. Executing 50%% TP %s.",
+                    symbol, "SHORT" if is_short else "LONG", current_price, tp1_price, exit_side
+                )
                 res = self.execute_position_exit(
                     symbol=symbol,
-                    quantity=sell_qty,
+                    quantity=tp_qty,
                     reason="EXIT_SENTINEL_TP1",
                     exit_price=current_price
                 )
-                # Update SL to Break-Even in latest buy order
+                # Update SL to Break-Even in matching entry order
                 with self._get_connection() as conn:
                     conn.execute("""
                         UPDATE paper_orders SET stop_loss_price = entry_price
-                        WHERE symbol = ? AND order_side = 'BUY'
-                    """, (symbol,))
+                        WHERE symbol = ? AND order_side = ?
+                    """, (symbol, entry_side))
                     conn.commit()
                 exits_executed.append(res)
 
@@ -2073,12 +2112,23 @@ class AgentPipeline:
 
                     clean_sym = raw_code.split(".")[-1] if "." in raw_code else raw_code
 
-                    # Check if any order exists in paper_orders for this symbol
+                    # Check if an active/unclosed order exists in paper_orders matching this position side
+                    opposite_side = "BUY" if order_side == "SELL" else "SELL"
                     existing = conn.execute("""
-                        SELECT id, source FROM paper_orders
-                        WHERE symbol = ? OR symbol = ?
-                        ORDER BY id DESC LIMIT 1
-                    """, (raw_code, clean_sym)).fetchone()
+                        SELECT p1.id, p1.source FROM paper_orders p1
+                        WHERE (p1.symbol = ? OR p1.symbol = ?)
+                          AND p1.order_side = ?
+                          AND p1.status IN ('FILLED', 'SUBMITTED', 'PENDING')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM paper_orders p2
+                              WHERE (p2.symbol = ? OR p2.symbol = ?)
+                                AND p2.order_side = ?
+                                AND p2.status = 'FILLED'
+                                AND p2.id > p1.id
+                              GROUP BY p2.symbol HAVING SUM(p2.quantity) >= p1.quantity
+                          )
+                        ORDER BY p1.id DESC LIMIT 1
+                    """, (raw_code, clean_sym, order_side, raw_code, clean_sym, opposite_side)).fetchone()
 
                     if not existing:
                         now_str = datetime.now(timezone.utc).isoformat()
