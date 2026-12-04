@@ -1670,13 +1670,23 @@ export function AgentsPage({ screenerConfig }) {
               </Box>
 
               {/* Price & Execution Highlights */}
-              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1.5, p: 1.5, bgcolor: 'background.paper', borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', sm: 'repeat(3, 1fr)' }, gap: 1.5, p: 1.5, bgcolor: 'background.paper', borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
                 <div>
                   <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
                     Order Price
                   </Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>
                     ${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}
+                  </Typography>
+                </div>
+                <div>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                    Market Price (Snapshot)
+                  </Typography>
+                  <Typography variant="body2" sx={{ fontWeight: 700, color: 'text.primary' }}>
+                    {thesisModalOrder.market_price !== null && thesisModalOrder.market_price !== undefined && Number(thesisModalOrder.market_price) > 0
+                      ? `$${Number(thesisModalOrder.market_price).toFixed(2)}`
+                      : '-'}
                   </Typography>
                 </div>
                 <div>
