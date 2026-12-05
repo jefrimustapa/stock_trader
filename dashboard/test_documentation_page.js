@@ -118,7 +118,8 @@ check('Portfolio P&L & Cost Basis topic includes all required metrics and Closed
     'Cash Balance (cash_balance, OpenD cash)',
     'Total Equity (total_equity, OpenD total_assets)',
     'Buying Power (buying_power, OpenD power)',
-    'Cash Balance & Total Equity',
+    'UI Card Element ("Total Equity")',
+    'Total Portfolio',
     'Net Liquidation Value',
   ];
   for (const term of requiredTerms) {

@@ -15,7 +15,7 @@ import QueryStatsIcon from '@mui/icons-material/QueryStats';
 import ArrowForwardIosIcon from '@mui/icons-material/ArrowForwardIos';
 import { sneatTokens } from '../theme';
 
-export function KpiCards({ statusData, dataPayload }) {
+export function KpiCards({ statusData, dataPayload, portfolioData }) {
   const bridge = statusData?.bridge || {};
   const watchlistData = dataPayload?.watchlist || {};
   const sentinelData = dataPayload?.sentinel || {};
@@ -33,9 +33,23 @@ export function KpiCards({ statusData, dataPayload }) {
   };
 
   // Moomoo Account Balance KPI
+  const rawTotalPortfolio =
+    bridge.total_portfolio ??
+    bridge.account_info?.total_portfolio ??
+    bridge.market_value ??
+    bridge.account_info?.market_value ??
+    bridge.portfolio_value ??
+    bridge.account_info?.portfolio_value ??
+    portfolioData?.summary?.total_market_value;
+  const totalPortfolio = formatCurrency(rawTotalPortfolio);
   const cashBalance = formatCurrency(bridge.cash_balance ?? bridge.account_info?.cash_balance);
   const totalEquity = formatCurrency(bridge.total_equity ?? bridge.account_info?.total_equity);
   const buyingPower = formatCurrency(bridge.buying_power ?? bridge.account_info?.buying_power);
+  const accountFooterMetrics = [
+    { label: 'Total Portfolio', value: totalPortfolio },
+    { label: 'Cash Balance', value: cashBalance },
+    { label: 'Buying Power', value: buyingPower },
+  ];
   const availableAccs = bridge.account_info?.available_accounts || bridge.available_accounts || bridge.accounts || [];
   const activeAccId = String(bridge.account_id || bridge.active_acc_id || availableAccs[0]?.account_id || availableAccs[0]?.acc_id || 'SIMULATED-ACC');
 
@@ -168,18 +182,27 @@ export function KpiCards({ statusData, dataPayload }) {
                 </Box>
 
                 <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 500, fontSize: '0.85rem' }}>
-                  Cash Balance &amp; Total Equity
+                  Total Equity
                 </Typography>
                 <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5 }}>
-                  {cashBalance}
+                  {totalEquity}
                 </Typography>
               </Box>
 
-              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 2, pt: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.75rem' }}>
-                  Total Equity: <strong>{totalEquity}</strong> &bull; Buying Power: <strong>{buyingPower}</strong>
-                </Typography>
-                <ArrowForwardIosIcon sx={{ fontSize: 11, color: 'text.secondary' }} />
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, mt: 2, pt: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: { xs: 1.5, sm: 2 }, flex: 1, minWidth: 0 }}>
+                  {accountFooterMetrics.map((item) => (
+                    <Box key={item.label} sx={{ minWidth: 0 }}>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.68rem', display: 'block', lineHeight: 1.2 }}>
+                        {item.label}
+                      </Typography>
+                      <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '0.75rem', color: 'text.primary' }}>
+                        {item.value}
+                      </Typography>
+                    </Box>
+                  ))}
+                </Box>
+                <ArrowForwardIosIcon sx={{ fontSize: 11, color: 'text.secondary', flexShrink: 0 }} />
               </Box>
             </CardContent>
           </Card>

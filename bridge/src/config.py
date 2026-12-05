@@ -56,7 +56,7 @@ class BridgeConfig:
     MOOMOO_FINRA_TAF_PER_SHARE: float = float(os.getenv("MOOMOO_FINRA_TAF_PER_SHARE", "0.000166"))
     MOOMOO_FINRA_TAF_MIN: float = float(os.getenv("MOOMOO_FINRA_TAF_MIN", "0.01"))
     MOOMOO_FINRA_TAF_MAX: float = float(os.getenv("MOOMOO_FINRA_TAF_MAX", "8.30"))
-    MOOMOO_INCLUDE_STAMP_DUTY: bool = os.getenv("MOOMOO_INCLUDE_STAMP_DUTY", "true").lower() in ("true", "1", "yes")
+    MOOMOO_INCLUDE_STAMP_DUTY: bool = os.getenv("MOOMOO_INCLUDE_STAMP_DUTY", "false").lower() in ("true", "1", "yes")
     MOOMOO_USD_MYR_RATE: float = float(os.getenv("MOOMOO_USD_MYR_RATE", "4.45"))
 
     # External News & Corporate Buyout Screening (Issue #41 / HOM-428 / HOM-429)

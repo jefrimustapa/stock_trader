@@ -138,25 +138,23 @@ class TestClosedTradesMarketPriceBVA(unittest.TestCase):
         self.assertIsNone(by_sym["US.TSLA"]["buy_market_price"])
         self.assertIsNone(by_sym["US.TSLA"]["sell_market_price"])
 
-    def test_last_known_buy_fallback_and_initial_position_sell(self):
-        # 1. Buy 10 @ mkt 50.25, Sell 10 (depletes queue), then Sell 5 more (hits last_known_buy_by_sym)
-        self._insert_order("C1", "O1", "US.PLTR", "BUY", 10, 50.0, "2026-12-01 09:00:00", market_price=50.25)
-        self._insert_order("C2", "O2", "US.PLTR", "SELL", 10, 55.0, "2026-12-01 10:00:00", market_price=55.10)
-        self._insert_order("C3", "O3", "US.PLTR", "SELL", 5, 56.0, "2026-12-01 11:00:00", market_price=56.20)
+    def test_short_round_trip_and_unmatched_short_entry(self):
+        # 1. Open SHORT: SELL 10 @ 55.0 (mkt 55.10), then BUY cover 10 @ 50.0 (mkt 50.25)
+        self._insert_order("C1", "O1", "US.PLTR", "SELL", 10, 55.0, "2026-12-01 09:00:00", market_price=55.10)
+        self._insert_order("C2", "O2", "US.PLTR", "BUY", 10, 50.0, "2026-12-01 10:00:00", market_price=50.25)
 
-        # 2. Initial position SELL with no prior BUY
+        # 2. Unmatched SELL opens a SHORT lot (not a closed trade until covered)
         self._insert_order("C4", "O4", "US.META", "SELL", 5, 500.0, "2026-12-01 12:00:00", market_price=500.75)
 
         res = self.pipeline.get_closed_trades()
         pltr_trades = [t for t in res["trades"] if t["symbol"] == "US.PLTR"]
-        self.assertEqual(len(pltr_trades), 2)
-        # Latest first (O3)
+        self.assertEqual(len(pltr_trades), 1)
+        self.assertEqual(pltr_trades[0]["side"], "SHORT")
         self.assertEqual(pltr_trades[0]["buy_market_price"], 50.25)
-        self.assertEqual(pltr_trades[0]["sell_market_price"], 56.20)
+        self.assertEqual(pltr_trades[0]["sell_market_price"], 55.10)
 
-        meta_trade = next(t for t in res["trades"] if t["symbol"] == "US.META")
-        self.assertIsNone(meta_trade["buy_market_price"])
-        self.assertEqual(meta_trade["sell_market_price"], 500.75)
+        meta_trades = [t for t in res["trades"] if t["symbol"] == "US.META"]
+        self.assertEqual(len(meta_trades), 0)
 
     def test_api_endpoint_returns_buy_and_sell_market_price(self):
         self._insert_order("C1", "O1", "US.AAPL", "BUY", 10, 180.0, "2026-12-01 09:00:00", market_price=179.95)
