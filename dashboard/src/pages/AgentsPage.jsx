@@ -40,6 +40,7 @@ import {
 } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import CancelIcon from '@mui/icons-material/Cancel';
@@ -126,6 +127,9 @@ export function AgentsPage({ screenerConfig }) {
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(() => Number(screenerConfig?.agent_orders_per_page || 10));
   const [pauseBuying, setPauseBuying] = useState(() => Boolean(screenerConfig?.pause_buying));
+  const [tradingEnabled, setTradingEnabled] = useState(() =>
+    screenerConfig?.trading_enabled !== undefined ? Boolean(screenerConfig.trading_enabled) : true
+  );
   const [togglingPause, setTogglingPause] = useState(false);
 
   // Server-side orders state (HOM-417/418 Option B & AC 7)
@@ -189,7 +193,10 @@ export function AgentsPage({ screenerConfig }) {
     if (screenerConfig?.pause_buying !== undefined) {
       setPauseBuying(Boolean(screenerConfig.pause_buying));
     }
-  }, [screenerConfig?.agent_orders_per_page, screenerConfig?.pause_buying]);
+    if (screenerConfig?.trading_enabled !== undefined) {
+      setTradingEnabled(Boolean(screenerConfig.trading_enabled));
+    }
+  }, [screenerConfig?.agent_orders_per_page, screenerConfig?.pause_buying, screenerConfig?.trading_enabled]);
 
   const fetchOrders = useCallback(async (
     p = ordersPage,
@@ -248,13 +255,22 @@ export function AgentsPage({ screenerConfig }) {
 
   const fetchPauseBuying = useCallback(async () => {
     try {
-      const res = await fetch('/api/agents/pause-buying');
-      if (res.ok) {
-        const data = await res.json();
+      const [pauseRes, tradingRes] = await Promise.all([
+        fetch('/api/agents/pause-buying'),
+        fetch('/api/trading-enabled'),
+      ]);
+      if (pauseRes.ok) {
+        const data = await pauseRes.json();
         setPauseBuying(Boolean(data.pause_buying));
       }
+      if (tradingRes.ok) {
+        const tradingData = await tradingRes.json();
+        if (tradingData.trading_enabled !== undefined) {
+          setTradingEnabled(Boolean(tradingData.trading_enabled));
+        }
+      }
     } catch (err) {
-      console.warn('[AgentsPage] Fetch pause-buying error:', err);
+      console.warn('[AgentsPage] Fetch pause-buying/trading-enabled error:', err);
     }
   }, []);
 
@@ -391,7 +407,7 @@ export function AgentsPage({ screenerConfig }) {
             size="medium"
             startIcon={pauseBuying ? <PlayArrowIcon /> : <PauseCircleOutlineIcon />}
             onClick={handleTogglePauseBuying}
-            disabled={togglingPause || loading}
+            disabled={!tradingEnabled || togglingPause || loading}
             sx={{
               borderRadius: 2,
               fontWeight: 700,
@@ -434,8 +450,35 @@ export function AgentsPage({ screenerConfig }) {
         </Alert>
       )}
 
+      {/* Alert Trading Disabled (Master Switch OFF) */}
+      {!tradingEnabled && (
+        <Alert
+          severity="warning"
+          id="alert-agents-trading-disabled"
+          sx={{
+            mb: 3,
+            borderRadius: 2.5,
+            border: '1px solid #8592a3',
+            backgroundColor: 'rgba(133, 146, 163, 0.12)',
+            color: 'text.primary',
+            alignItems: 'center',
+            '& .MuiAlert-icon': { color: '#8592a3' },
+          }}
+          icon={<PowerSettingsNewIcon sx={{ fontSize: 28 }} />}
+        >
+          <Box>
+            <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+              TRADING: OFF (L0–L4 DISABLED)
+            </Typography>
+            <Typography variant="body2" sx={{ mt: 0.25 }}>
+              Master Trading Switch is OFF in Settings. L0 screening, L1–L4 agent deliberations, buy orders, and sell/exit orders are all disabled.
+            </Typography>
+          </Box>
+        </Alert>
+      )}
+
       {/* Alert Monitor-Only Mode (Buying Paused) */}
-      {pauseBuying && (
+      {tradingEnabled && pauseBuying && (
         <Alert
           severity="warning"
           id="alert-pause-buying-active"
@@ -567,16 +610,20 @@ export function AgentsPage({ screenerConfig }) {
             </Typography>
             <Chip
               id="chip-active-portfolio-watch"
-              icon={<SecurityIcon sx={{ fontSize: 16 }} />}
-              label={`Active Portfolio Monitoring: ${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held Positions (ACTIVE)`}
+              icon={tradingEnabled ? <SecurityIcon sx={{ fontSize: 16 }} /> : <PowerSettingsNewIcon sx={{ fontSize: 16 }} />}
+              label={
+                tradingEnabled
+                  ? `Active Portfolio Monitoring: ${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held Positions (ACTIVE)`
+                  : `Active Portfolio Monitoring: ${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held Positions (DISABLED)`
+              }
               size="small"
               sx={{
                 fontWeight: 700,
-                bgcolor: sneatTokens.success.soft,
-                color: sneatTokens.success.main,
+                bgcolor: tradingEnabled ? sneatTokens.success.soft : 'rgba(133, 146, 163, 0.16)',
+                color: tradingEnabled ? sneatTokens.success.main : '#8592a3',
                 border: '1px solid',
-                borderColor: sneatTokens.success.main,
-                '& .MuiChip-icon': { color: sneatTokens.success.main },
+                borderColor: tradingEnabled ? sneatTokens.success.main : '#8592a3',
+                '& .MuiChip-icon': { color: tradingEnabled ? sneatTokens.success.main : '#8592a3' },
               }}
             />
           </Box>
@@ -600,11 +647,12 @@ export function AgentsPage({ screenerConfig }) {
                 borderRadius: 2,
                 bgcolor: 'action.hover',
                 border: '1px solid',
-                borderColor: pauseBuying ? sneatTokens.warning.main : 'divider',
+                borderColor: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : 'divider'),
+                opacity: tradingEnabled ? 1 : 0.65,
                 textAlign: 'center',
               }}
             >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', display: 'block' }}>
+              <Typography variant="caption" sx={{ fontWeight: 700, color: !tradingEnabled ? '#8592a3' : 'text.secondary', display: 'block' }}>
                 L0 SCREENER
               </Typography>
               <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
@@ -613,23 +661,25 @@ export function AgentsPage({ screenerConfig }) {
               <Chip
                 id="chip-l0-buy-candidates"
                 label={
-                  pauseBuying
-                    ? `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (PAUSED)`
-                    : `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (ACTIVE)`
+                  !tradingEnabled
+                    ? `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (DISABLED)`
+                    : (pauseBuying
+                      ? `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (PAUSED)`
+                      : `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (ACTIVE)`)
                 }
                 size="small"
                 sx={{
                   mt: 1,
                   fontWeight: 700,
-                  bgcolor: pauseBuying ? sneatTokens.warning.soft : 'action.selected',
-                  color: pauseBuying ? sneatTokens.warning.main : 'text.primary',
-                  border: pauseBuying ? `1px solid ${sneatTokens.warning.main}` : undefined,
+                  bgcolor: !tradingEnabled ? 'rgba(133, 146, 163, 0.2)' : (pauseBuying ? sneatTokens.warning.soft : 'action.selected'),
+                  color: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : 'text.primary'),
+                  border: !tradingEnabled ? '1px solid #8592a3' : (pauseBuying ? `1px solid ${sneatTokens.warning.main}` : undefined),
                 }}
               />
             </Paper>
 
             {/* Arrow L0 -> L1 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: sneatTokens.primary.main }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: tradingEnabled ? sneatTokens.primary.main : '#8592a3' }}>
               <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
               <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
             </Box>
@@ -642,27 +692,28 @@ export function AgentsPage({ screenerConfig }) {
                 width: '100%',
                 p: 2,
                 borderRadius: 2,
-                bgcolor: sneatTokens.info.soft,
+                bgcolor: tradingEnabled ? sneatTokens.info.soft : 'action.hover',
                 border: '1px solid',
-                borderColor: sneatTokens.info.main,
+                borderColor: tradingEnabled ? sneatTokens.info.main : '#8592a3',
+                opacity: tradingEnabled ? 1 : 0.65,
                 textAlign: 'center',
               }}
             >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: sneatTokens.info.main, display: 'block' }}>
+              <Typography variant="caption" sx={{ fontWeight: 700, color: tradingEnabled ? sneatTokens.info.main : '#8592a3', display: 'block' }}>
                 L1 INTELLIGENCE
               </Typography>
               <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
                 Tariq &amp; Nawwar
               </Typography>
               <Chip
-                label={`${latestCycle?.passed_l1 ?? 0} Passed L1`}
+                label={tradingEnabled ? `${latestCycle?.passed_l1 ?? 0} Passed L1` : 'DISABLED'}
                 size="small"
-                sx={{ mt: 1, fontWeight: 700, bgcolor: sneatTokens.info.main, color: '#fff' }}
+                sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.info.main : '#8592a3', color: '#fff' }}
               />
             </Paper>
 
             {/* Arrow L1 -> L2 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: sneatTokens.primary.main }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: tradingEnabled ? sneatTokens.primary.main : '#8592a3' }}>
               <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
               <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
             </Box>
@@ -675,27 +726,28 @@ export function AgentsPage({ screenerConfig }) {
                 width: '100%',
                 p: 2,
                 borderRadius: 2,
-                bgcolor: sneatTokens.primary.soft,
+                bgcolor: tradingEnabled ? sneatTokens.primary.soft : 'action.hover',
                 border: '1px solid',
-                borderColor: sneatTokens.primary.main,
+                borderColor: tradingEnabled ? sneatTokens.primary.main : '#8592a3',
+                opacity: tradingEnabled ? 1 : 0.65,
                 textAlign: 'center',
               }}
             >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: sneatTokens.primary.main, display: 'block' }}>
+              <Typography variant="caption" sx={{ fontWeight: 700, color: tradingEnabled ? sneatTokens.primary.main : '#8592a3', display: 'block' }}>
                 L2 STRATEGY &amp; PORTFOLIO
               </Typography>
               <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
                 Haziq (Lead)
               </Typography>
               <Chip
-                label={`${latestCycle?.passed_l2 ?? 0} Passed L2`}
+                label={tradingEnabled ? `${latestCycle?.passed_l2 ?? 0} Passed L2` : 'DISABLED'}
                 size="small"
-                sx={{ mt: 1, fontWeight: 700, bgcolor: sneatTokens.primary.main, color: '#fff' }}
+                sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.primary.main : '#8592a3', color: '#fff' }}
               />
             </Paper>
 
             {/* Arrow L2 -> L3 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: sneatTokens.primary.main }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: tradingEnabled ? sneatTokens.primary.main : '#8592a3' }}>
               <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
               <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
             </Box>
@@ -708,27 +760,28 @@ export function AgentsPage({ screenerConfig }) {
                 width: '100%',
                 p: 2,
                 borderRadius: 2,
-                bgcolor: sneatTokens.warning.soft,
+                bgcolor: tradingEnabled ? sneatTokens.warning.soft : 'action.hover',
                 border: '1px solid',
-                borderColor: sneatTokens.warning.main,
+                borderColor: tradingEnabled ? sneatTokens.warning.main : '#8592a3',
+                opacity: tradingEnabled ? 1 : 0.65,
                 textAlign: 'center',
               }}
             >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: sneatTokens.warning.main, display: 'block' }}>
+              <Typography variant="caption" sx={{ fontWeight: 700, color: tradingEnabled ? sneatTokens.warning.main : '#8592a3', display: 'block' }}>
                 L3 RISK AUDIT
               </Typography>
               <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
                 Danial &amp; 8 Hard Rules
               </Typography>
               <Chip
-                label={`${latestCycle?.passed_l3 ?? 0} Passed L3`}
+                label={tradingEnabled ? `${latestCycle?.passed_l3 ?? 0} Passed L3` : 'DISABLED'}
                 size="small"
-                sx={{ mt: 1, fontWeight: 700, bgcolor: sneatTokens.warning.main, color: '#fff' }}
+                sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.warning.main : '#8592a3', color: '#fff' }}
               />
             </Paper>
 
             {/* Arrow L3 -> L4 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: sneatTokens.primary.main }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: tradingEnabled ? sneatTokens.primary.main : '#8592a3' }}>
               <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
               <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
             </Box>
@@ -741,13 +794,14 @@ export function AgentsPage({ screenerConfig }) {
                 width: '100%',
                 p: 2,
                 borderRadius: 2,
-                bgcolor: sneatTokens.success.soft,
+                bgcolor: tradingEnabled ? sneatTokens.success.soft : 'action.hover',
                 border: '1px solid',
-                borderColor: sneatTokens.success.main,
+                borderColor: tradingEnabled ? sneatTokens.success.main : '#8592a3',
+                opacity: tradingEnabled ? 1 : 0.65,
                 textAlign: 'center',
               }}
             >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: sneatTokens.success.main, display: 'block' }}>
+              <Typography variant="caption" sx={{ fontWeight: 700, color: tradingEnabled ? sneatTokens.success.main : '#8592a3', display: 'block' }}>
                 L4 EXECUTION
               </Typography>
               <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
@@ -755,12 +809,16 @@ export function AgentsPage({ screenerConfig }) {
               </Typography>
               <Chip
                 id="chip-pipeline-l4-status"
-                label={pauseBuying ? 'Buying Paused (Monitor-Only)' : `${latestCycle?.orders_placed ?? orders.length} Orders`}
+                label={
+                  !tradingEnabled
+                    ? 'DISABLED (Trading OFF)'
+                    : (pauseBuying ? 'Buying Paused (Monitor-Only)' : `${latestCycle?.orders_placed ?? orders.length} Orders`)
+                }
                 size="small"
                 sx={{
                   mt: 1,
                   fontWeight: 700,
-                  bgcolor: pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main,
+                  bgcolor: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
                   color: '#fff',
                 }}
               />

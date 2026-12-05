@@ -472,9 +472,17 @@ def main():
 
     while running:
         try:
-            logger.info("Starting market universe scan cycle...")
             # Hot-read active configuration from SQLite database before screening
             active_cfg = ScreenerConfig.load_active_config()
+            if not active_cfg.get("trading_enabled", True):
+                logger.info("Trading is disabled (trading_enabled=False). Skipping L0 market universe scan cycle.")
+                for _ in range(interval):
+                    if not running:
+                        break
+                    time.sleep(1)
+                continue
+
+            logger.info("Starting market universe scan cycle...")
             logger.info(
                 "Active Screener Parameters: min_price=$%.2f, min_market_cap=$%.0f, min_adv20=%.0f, min_rvol=%.2f, max_rvol=%.2f, max_candidates_per_lane=%d",
                 ScreenerConfig.CLOUD_MIN_PRICE,

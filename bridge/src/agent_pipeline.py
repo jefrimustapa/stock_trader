@@ -351,6 +351,13 @@ class AgentPipeline:
                 logger.warning("Could not read pause_buying from %s: %s", config_db, e)
         return False
 
+    def get_trading_enabled_status(self) -> bool:
+        """
+        Reads trading_enabled boolean from screener_config.sqlite.
+        When False, all L0-L4 buy, sell, and trading activities are halted.
+        """
+        return BridgeConfig.get_trading_enabled()
+
     # =========================================================================
     # L1: Tariq (Technical Analyst)
     # =========================================================================
@@ -1338,6 +1345,15 @@ class AgentPipeline:
         L0 Screener -> L1 Tariq & Nawwar -> L2 Haziq -> L3 Danial -> L4 OpenD Paper Order.
         Supports DAY and SWING modes, plus Active Position Watch for held positions.
         """
+        if not self.get_trading_enabled_status():
+            logger.info("[AgentPipeline] Trading is disabled (trading_enabled=False). Skipping simulation cycle.")
+            return {
+                "status": "TRADING_DISABLED",
+                "trading_enabled": False,
+                "message": "Trading is disabled in Settings. All L0-L4 buy and sell activities are halted.",
+                "orders_submitted": 0,
+                "candidates_evaluated": 0,
+            }
         with self._pipeline_lock:
             if self._is_running:
                 logger.info("[AgentPipeline] Deliberation cycle already in-flight; rejecting duplicate trigger.")
@@ -1825,6 +1841,14 @@ class AgentPipeline:
         cancels open orders for the symbol, updates hard rules PDT tracking,
         and records the transaction in paper_orders.
         """
+        if not self.get_trading_enabled_status():
+            logger.info("[AgentPipeline] Trading is disabled (trading_enabled=False). Rejecting position exit for %s.", symbol)
+            return {
+                "success": False,
+                "trading_disabled": True,
+                "symbol": symbol,
+                "message": "Trading is disabled in Settings. Position exit halted."
+            }
         client = self.moomoo_client or get_moomoo_client()
         mode = getattr(self, "trading_mode", BridgeConfig.TRADING_MODE).upper()
         now_utc = datetime.now(timezone.utc)
@@ -1989,6 +2013,9 @@ class AgentPipeline:
         Monitors active positions against Stop Loss, Take Profit (TP1 50%), and Chandelier Trailing Stop.
         Executes automated SELL orders to OpenD when thresholds are reached.
         """
+        if not self.get_trading_enabled_status():
+            logger.info("[L4 Exit Sentinel] Trading is disabled (trading_enabled=False). Skipping exit sentinel evaluation.")
+            return []
         client = self.moomoo_client or get_moomoo_client()
         positions = client.query_positions() if (client and hasattr(client, "is_connected") and client.is_connected()) else []
         exits_executed = []

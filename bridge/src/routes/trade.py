@@ -102,6 +102,14 @@ def submit_trade(
     Integrity Guarantee: Account equity is NEVER accepted as a client parameter;
     it is fetched strictly from the verified broker baseline/OpenD.
     """
+    if not BridgeConfig.get_trading_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "rule_code": "TRADING_DISABLED",
+                "error": "Trading is currently disabled in Settings. All L0-L4 buy and sell operations are halted."
+            }
+        )
     now_ny = datetime.now(NY_TZ)
     trade_date = now_ny.strftime("%Y-%m-%d")
 
@@ -187,6 +195,14 @@ def request_position_exit(
     Submits an exit request for an open position to OpenD gateway (Seksyen 3.3 D Blueprint).
     Cancels pending open orders, places SELL order, and records day trade round-trip if intraday.
     """
+    if not BridgeConfig.get_trading_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "rule_code": "TRADING_DISABLED",
+                "error": "Trading is currently disabled in Settings. Position exit requests are halted."
+            }
+        )
     from ..agent_pipeline import get_agent_pipeline
     pipeline = get_agent_pipeline()
     result = pipeline.execute_position_exit(

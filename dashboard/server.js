@@ -268,11 +268,15 @@ app.get('/api/status', authenticateDashboard, async (req, res) => {
         }
     }
     let dbTradingMode = null;
+    let dbTradingEnabled = true;
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT trading_mode FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT trading_mode, trading_enabled FROM screener_config WHERE id = 1').get();
         if (row && row.trading_mode) {
             dbTradingMode = row.trading_mode;
+        }
+        if (row && row.trading_enabled !== undefined && row.trading_enabled !== null) {
+            dbTradingEnabled = Number(row.trading_enabled) !== 0;
         }
     } catch (_) {}
     const tradingMode = (dbTradingMode || process.env.TRADING_MODE || (bridgeStatus && bridgeStatus.trading_mode) || 'DAY').toUpperCase();
@@ -281,6 +285,7 @@ app.get('/api/status', authenticateDashboard, async (req, res) => {
         service: 'trading-dashboard',
         user: req.authUser,
         trading_mode: tradingMode,
+        trading_enabled: dbTradingEnabled,
         bridge: bridgeStatus,
         timestamp: new Date().toISOString()
     });
@@ -495,11 +500,17 @@ function getScreenerDb() {
             screenerDbInstance.exec("ALTER TABLE screener_config ADD COLUMN trading_mode TEXT NOT NULL DEFAULT 'DAY' CHECK (trading_mode IN ('DAY', 'SWING'));");
         }
 
+        // Migration check: ensure trading_enabled exists in screener_config (HOM-523)
+        const hasTradingEnabled = tableCols.some(col => col.name === 'trading_enabled');
+        if (!hasTradingEnabled) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN trading_enabled INTEGER NOT NULL DEFAULT 1 CHECK (trading_enabled IN (0, 1));');
+        }
+
         const row = screenerDbInstance.prepare('SELECT * FROM screener_config WHERE id = 1').get();
         if (!row) {
             const initStmt = screenerDbInstance.prepare(`
-                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, updated_at, updated_by)
-                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 100000.0, 10, 0, 'DAY', ?, 'system')
+                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, updated_at, updated_by)
+                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 100000.0, 10, 0, 'DAY', 1, ?, 'system')
             `);
             initStmt.run(new Date().toISOString());
         }
@@ -510,7 +521,7 @@ function getScreenerDb() {
 app.get('/api/screener/config', authenticateDashboard, (req, res) => {
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!row) {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
@@ -525,7 +536,8 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
                 max_buying_power: Number(row.max_buying_power ?? 100000.0),
                 agent_orders_per_page: Number(row.agent_orders_per_page ?? 10),
                 pause_buying: Boolean(row.pause_buying === 1),
-                trading_mode: String(row.trading_mode || 'DAY').toUpperCase()
+                trading_mode: String(row.trading_mode || 'DAY').toUpperCase(),
+                trading_enabled: row.trading_enabled === undefined || row.trading_enabled === null ? true : Number(row.trading_enabled) !== 0
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: row.updated_at,
@@ -1369,6 +1381,61 @@ app.post('/api/agents/orders/:order_id/cancel', authenticateDashboard, async (re
         return res.status(err.response?.status || 502).json({
             error: 'Gagal membatalkan pesanan ejen: ' + (err.response?.data?.detail || err.message)
         });
+    }
+});
+
+app.get('/api/trading-enabled', authenticateDashboard, (req, res) => {
+    try {
+        const db = getScreenerDb();
+        const row = db.prepare('SELECT trading_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const tradingEnabled = row && row.trading_enabled !== undefined && row.trading_enabled !== null
+            ? Number(row.trading_enabled) !== 0
+            : true;
+        return res.json({
+            status: 'OK',
+            trading_enabled: tradingEnabled,
+            updated_at: row ? row.updated_at : null,
+            updated_by: row ? row.updated_by : null
+        });
+    } catch (err) {
+        console.error('[Dashboard] Error reading trading_enabled:', err);
+        return res.status(500).json({ error: 'Failed to read trading status: ' + err.message });
+    }
+});
+
+app.post('/api/trading-enabled', authenticateDashboard, (req, res) => {
+    try {
+        const { enabled } = req.body || {};
+        if (typeof enabled !== 'boolean') {
+            return res.status(400).json({ error: 'Parameter "enabled" (boolean) is required.' });
+        }
+        const db = getScreenerDb();
+        const current = db.prepare('SELECT trading_enabled FROM screener_config WHERE id = 1').get();
+        const prevVal = current && current.trading_enabled !== undefined && current.trading_enabled !== null
+            ? Number(current.trading_enabled)
+            : 1;
+        const newVal = enabled ? 1 : 0;
+        const now = new Date().toISOString();
+        const user = String(req.authUser || 'anonymous').replace(/[\r\n]/g, '').slice(0, 100);
+
+        db.prepare('UPDATE screener_config SET trading_enabled = ?, updated_at = ?, updated_by = ? WHERE id = 1').run(newVal, now, user);
+        db.prepare(`
+            INSERT INTO screener_config_audit (timestamp, user, action, previous_values, new_values)
+            VALUES (?, ?, ?, ?, ?)
+        `).run(now, user, enabled ? 'ENABLE_TRADING' : 'DISABLE_TRADING', JSON.stringify({ trading_enabled: prevVal }), JSON.stringify({ trading_enabled: newVal }));
+
+        return res.json({
+            status: 'OK',
+            trading_enabled: enabled,
+            updated_at: now,
+            updated_by: user,
+            message: enabled
+                ? 'Trading enabled. L0-L4 pipeline and order execution are active.'
+                : 'Trading disabled. All L0-L4 screening, buy, and sell activities are halted.'
+        });
+    } catch (err) {
+        console.error('[Dashboard] Error toggling trading_enabled:', err);
+        return res.status(500).json({ error: 'Failed to update trading status: ' + err.message });
     }
 });
 

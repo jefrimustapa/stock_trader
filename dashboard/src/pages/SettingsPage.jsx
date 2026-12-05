@@ -15,7 +15,9 @@ import {
   Tabs,
   Tab,
   Paper,
+  Switch,
 } from '@mui/material';
+import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import SettingsIcon from '@mui/icons-material/Settings';
 import SaveIcon from '@mui/icons-material/Save';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
@@ -47,6 +49,7 @@ const DEFAULT_CONFIG = {
   max_candidates_per_lane: 5,
   max_buying_power: 100000.0,
   agent_orders_per_page: 10,
+  trading_enabled: true,
 };
 
 export function SettingsPage({
@@ -114,6 +117,8 @@ export function SettingsPage({
   const [auditLogs, setAuditLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [togglingTrading, setTogglingTrading] = useState(false);
+  const [tradingEnabled, setTradingEnabled] = useState(true);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -134,6 +139,7 @@ export function SettingsPage({
         if (data.config) {
           setConfig(data.config);
           setOriginalConfig(data.config);
+          setTradingEnabled(data.config.trading_enabled !== false);
           setLimits(data.limits);
           setUpdatedAt(data.updated_at);
           setUpdatedBy(data.updated_by);
@@ -358,6 +364,38 @@ export function SettingsPage({
 
   const currentTradingMode = String(statusData?.trading_mode || config?.trading_mode || 'DAY').toUpperCase();
 
+  const handleToggleTradingEnabled = async (event) => {
+    const nextEnabled = Boolean(event?.target?.checked);
+    try {
+      setTogglingTrading(true);
+      setErrorMsg('');
+      setSuccessMsg('');
+      const res = await fetch('/api/trading-enabled', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setTradingEnabled(Boolean(data.trading_enabled));
+        setConfig((prev) => ({ ...prev, trading_enabled: Boolean(data.trading_enabled) }));
+        setSuccessMsg(
+          data.message ||
+            (nextEnabled
+              ? 'Trading enabled. L0-L4 pipeline and order execution are active.'
+              : 'Trading disabled. All L0-L4 screening, buy, and sell activities are halted.')
+        );
+        if (onRefresh) onRefresh();
+      } else {
+        setErrorMsg(data.error || 'Failed to update trading status.');
+      }
+    } catch (err) {
+      setErrorMsg('Network error while updating trading status.');
+    } finally {
+      setTogglingTrading(false);
+    }
+  };
+
   const handleSettingsToggleTradingMode = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
     const nextMode = currentTradingMode === 'SWING' ? 'DAY' : 'SWING';
@@ -527,6 +565,115 @@ export function SettingsPage({
           />
         </Box>
       </Box>
+
+      {/* Master Trading On/Off Control (HOM-523) */}
+      <Card
+        id="card-master-trading-toggle"
+        sx={{
+          border: '1px solid',
+          borderColor: tradingEnabled ? 'rgba(40, 199, 111, 0.45)' : 'rgba(133, 146, 163, 0.45)',
+          borderRadius: 2.5,
+          backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.04)' : 'rgba(133, 146, 163, 0.06)',
+        }}
+      >
+        <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+              <Box
+                sx={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: '10px',
+                  backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.16)' : 'rgba(133, 146, 163, 0.18)',
+                  color: tradingEnabled ? '#28c76f' : '#8592a3',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <PowerSettingsNewIcon sx={{ fontSize: 24 }} />
+              </Box>
+              <Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+                    Master Trading Switch (L0–L4)
+                  </Typography>
+                  <Chip
+                    id="chip-trading-enabled-status"
+                    size="small"
+                    label={tradingEnabled ? 'TRADING: ON (ACTIVE)' : 'TRADING: OFF (DISABLED)'}
+                    sx={{
+                      fontWeight: 700,
+                      fontSize: '0.75rem',
+                      backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.18)' : 'rgba(133, 146, 163, 0.22)',
+                      color: tradingEnabled ? '#1f9d57' : '#5f6b7a',
+                    }}
+                  />
+                </Box>
+                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500, display: 'block', mt: 0.25 }}>
+                  {tradingEnabled
+                    ? 'Green (ON): L0 screener, L1–L4 agent pipeline, buy orders, and sell/exit orders are running normally.'
+                    : 'Gray (OFF): All L0–L4 screening, buy, sell, and automated trading activities are halted.'}
+                </Typography>
+              </Box>
+            </Box>
+
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+              <Typography
+                variant="body2"
+                sx={{
+                  fontWeight: 700,
+                  color: tradingEnabled ? '#28c76f' : '#8592a3',
+                }}
+              >
+                {tradingEnabled ? 'ON' : 'OFF'}
+              </Typography>
+              <Switch
+                id="switch-trading-enabled"
+                checked={tradingEnabled}
+                disabled={loading || togglingTrading}
+                onChange={handleToggleTradingEnabled}
+                inputProps={{ 'aria-label': 'Master Trading On Off Toggle' }}
+                sx={{
+                  width: 58,
+                  height: 34,
+                  padding: 0,
+                  '& .MuiSwitch-switchBase': {
+                    padding: '4px',
+                    transitionDuration: '200ms',
+                    '&.Mui-checked': {
+                      transform: 'translateX(24px)',
+                      color: '#fff',
+                      '& + .MuiSwitch-track': {
+                        backgroundColor: '#28c76f',
+                        opacity: 1,
+                        border: 0,
+                      },
+                    },
+                  },
+                  '& .MuiSwitch-thumb': {
+                    width: 26,
+                    height: 26,
+                    backgroundColor: '#ffffff',
+                  },
+                  '& .MuiSwitch-track': {
+                    borderRadius: 17,
+                    backgroundColor: '#8592a3',
+                    opacity: 1,
+                  },
+                }}
+              />
+            </Box>
+          </Box>
+
+          {!tradingEnabled && (
+            <Alert id="alert-trading-disabled" severity="warning" sx={{ mt: 2, borderRadius: 2 }}>
+              Trading is currently OFF. L0 market scans, L1–L4 agent deliberations, buy orders, and sell/exit orders are all disabled until switched back ON.
+            </Alert>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Navigation Tabs between Screener Config, Capital & Risk, and OpenD Gateway */}
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>

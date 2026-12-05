@@ -44,6 +44,7 @@ def get_status(caller: str = Depends(authenticate_request)):
         "environment": account_info["env"],
         "trd_env": account_info["env"],
         "trading_mode": BridgeConfig.get_trading_mode(),
+        "trading_enabled": BridgeConfig.get_trading_enabled(),
         "opend_target": f"{BridgeConfig.OPEND_HOST}:{BridgeConfig.OPEND_PORT}",
         "opend_status": account_info["status"],
         "account_id": account_info["account_id"],
