@@ -1749,7 +1749,7 @@ export function AgentsPage({ screenerConfig }) {
                 </div>
                 <div>
                   <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
-                    Current Price (Live)
+                    Current Market Price (Live)
                   </Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700, color: sneatTokens.primary.main }}>
                     {modalPriceLoading ? (

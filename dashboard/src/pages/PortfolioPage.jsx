@@ -717,7 +717,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     direction={orderBy === 'current_price' ? orderDir : 'asc'}
                     onClick={() => handleRequestSort('current_price')}
                   >
-                    Current Price ($)
+                    Current Market Price (Live) ($)
                   </TableSortLabel>
                 </TableCell>
                 <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.8rem' }}>
@@ -1134,9 +1134,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     <TableCell sx={{ fontWeight: 700 }}>SYMBOL</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>QTY</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>BUY PRICE</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700 }}>BUY MKT PRICE</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>BUY MKT PRICE (SNAPSHOT)</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>SELL PRICE</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700 }}>SELL MKT PRICE</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>SELL MKT PRICE (SNAPSHOT)</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>GROSS P&amp;L ($)</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>FEES ($)</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>NET P&amp;L ($)</TableCell>
@@ -1344,7 +1344,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                         </Typography>
                       </div>
                       <div>
-                        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Entry Market Price</Typography>
+                        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Entry Market Price (Snapshot)</Typography>
                         <Typography variant="body2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
                           {formatMarketPrice(entryMarketPrice)}
                         </Typography>
@@ -1358,7 +1358,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                         </Typography>
                       </div>
                       <div>
-                        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Exit Market Price</Typography>
+                        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Exit Market Price (Snapshot)</Typography>
                         <Typography variant="body2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
                           {formatMarketPrice(exitMarketPrice)}
                         </Typography>
@@ -1541,7 +1541,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Status</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Qty</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Exec / Order Price ($)</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Market Price ($)</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Market Price (Snapshot) ($)</TableCell>
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Cycle ID</TableCell>
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem' }}>Client Order ID</TableCell>
                   </TableRow>
