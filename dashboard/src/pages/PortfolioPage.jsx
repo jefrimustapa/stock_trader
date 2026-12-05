@@ -1274,8 +1274,16 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <HistoryIcon sx={{ color: sneatTokens.primary.main }} />
             <Typography variant="h6" sx={{ fontWeight: 700, fontSize: '1.05rem' }}>
-              Trade Audit & Rationale: {thesisModalTrade?.symbol}
+              Trade Audit &amp; Rationale: {thesisModalTrade?.symbol}
             </Typography>
+            {thesisModalTrade && (
+              <Chip
+                label={(thesisModalTrade.side || 'LONG').toUpperCase()}
+                size="small"
+                color={(thesisModalTrade.side || 'LONG').toUpperCase() === 'SHORT' ? 'warning' : 'info'}
+                sx={{ fontWeight: 700, fontSize: '0.72rem', height: 22 }}
+              />
+            )}
           </Box>
           <IconButton size="small" onClick={() => setThesisModalTrade(null)}>
             <CloseIcon fontSize="small" />
@@ -1304,18 +1312,31 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               </Box>
 
               <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1.5, bgcolor: 'background.paper', p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
-                <div>
-                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Buy Price</Typography>
-                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                    {thesisModalTrade.buy_price ? `$${Number(thesisModalTrade.buy_price).toFixed(2)}` : 'N/A'}
-                  </Typography>
-                </div>
-                <div>
-                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Sell Price</Typography>
-                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                    ${Number(thesisModalTrade.sell_price || 0).toFixed(2)}
-                  </Typography>
-                </div>
+                {(() => {
+                  const isShortTrade = (thesisModalTrade.side || 'LONG').toUpperCase() === 'SHORT';
+                  const entryPrice = isShortTrade ? thesisModalTrade.sell_price : thesisModalTrade.buy_price;
+                  const exitPrice = isShortTrade ? thesisModalTrade.buy_price : thesisModalTrade.sell_price;
+                  return (
+                    <>
+                      <div>
+                        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>
+                          {isShortTrade ? 'Entry Price (Short)' : 'Entry Price (Buy)'}
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                          {entryPrice !== null && entryPrice !== undefined ? `$${Number(entryPrice).toFixed(2)}` : 'N/A'}
+                        </Typography>
+                      </div>
+                      <div>
+                        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>
+                          {isShortTrade ? 'Exit Price (Cover)' : 'Exit Price (Sell)'}
+                        </Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                          {exitPrice !== null && exitPrice !== undefined ? `$${Number(exitPrice).toFixed(2)}` : 'N/A'}
+                        </Typography>
+                      </div>
+                    </>
+                  );
+                })()}
                 <div>
                   <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Quantity</Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>
