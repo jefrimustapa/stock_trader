@@ -346,18 +346,22 @@ export const DOC_TOPICS = [
           },
         ],
         table: {
-          headers: ['UI Card Element ("Cash Balance & Total Equity")', 'Displayed Metric & Meaning'],
+          headers: ['UI Card Element ("Total Equity")', 'Displayed Metric & Meaning'],
           rows: [
             [
               'Primary Figure (Top)',
-              'Displays Cash Balance (cash_balance) — net cash in the account excluding open stock holdings.',
-            ],
-            [
-              'Secondary Row (Bottom Left)',
               'Displays Total Equity (total_equity) — Cash Balance plus market value of open holdings.',
             ],
             [
-              'Secondary Row (Bottom Right)',
+              'Footer Row (Total Portfolio)',
+              'Displays Total Portfolio (total_portfolio / total_market_value) — current market value of open holdings.',
+            ],
+            [
+              'Footer Row (Cash Balance)',
+              'Displays Cash Balance (cash_balance) — net cash in the account excluding open stock holdings.',
+            ],
+            [
+              'Footer Row (Buying Power)',
               'Displays Buying Power (buying_power) — maximum broker purchasing power including margin.',
             ],
           ],

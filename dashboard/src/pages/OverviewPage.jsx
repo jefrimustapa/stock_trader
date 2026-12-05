@@ -31,7 +31,7 @@ import ArrowOutwardIcon from '@mui/icons-material/ArrowOutward';
 import { sneatTokens } from '../theme';
 import { KpiCards } from '../components/KpiCards';
 
-export function OverviewPage({ statusData, dataPayload, onNavigate }) {
+export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigate }) {
   const bridge = statusData?.bridge || {};
   const opendStatus = bridge.opend_status || bridge.status || 'UNKNOWN';
   const watchlist = dataPayload?.watchlist || {};
@@ -153,7 +153,7 @@ export function OverviewPage({ statusData, dataPayload, onNavigate }) {
       </Box>
 
       {/* 2. Unified KPI Cards Row (4 Cards) */}
-      <KpiCards statusData={statusData} dataPayload={dataPayload} />
+      <KpiCards statusData={statusData} dataPayload={dataPayload} portfolioData={portfolioData} />
 
       {/* 3. Balanced 2-Column Sneat Content Architecture */}
       <Grid container spacing={2.5}>
