@@ -41,6 +41,7 @@ export function App() {
   const [currentPage, setCurrentPage] = useState(getPageFromHash);
   const [statusData, setStatusData] = useState(null);
   const [dataPayload, setDataPayload] = useState(null);
+  const [portfolioData, setPortfolioData] = useState(null);
   const [screenerConfig, setScreenerConfig] = useState(null);
   const [configLoading, setConfigLoading] = useState(true);
   const [configError, setConfigError] = useState(false);
@@ -114,10 +115,11 @@ export function App() {
 
   const fetchDashboardData = useCallback(async () => {
     try {
-      const [statusRes, dataRes, configRes] = await Promise.all([
+      const [statusRes, dataRes, configRes, portfolioRes] = await Promise.all([
         fetch('/api/status').catch((e) => ({ ok: false, err: e })),
         fetch('/api/data').catch((e) => ({ ok: false, err: e })),
         fetch('/api/screener/config').catch((e) => ({ ok: false, err: e })),
+        fetch('/api/portfolio').catch((e) => ({ ok: false, err: e })),
       ]);
 
       if (statusRes.ok) {
@@ -127,6 +129,10 @@ export function App() {
       if (dataRes.ok) {
         const dJson = await dataRes.json();
         setDataPayload(dJson);
+      }
+      if (portfolioRes.ok) {
+        const pJson = await portfolioRes.json();
+        setPortfolioData(pJson);
       }
       if (configRes.ok) {
         const cJson = await configRes.json();
@@ -205,6 +211,7 @@ export function App() {
           <OverviewPage
             statusData={statusData}
             dataPayload={dataPayload}
+            portfolioData={portfolioData}
             onNavigate={navigateTo}
           />
         );

@@ -78,6 +78,7 @@ const mockStatusData = {
     ],
     cash_balance: 104500.5,
     total_equity: 128900.75,
+    buying_power: 215000.25,
     sentinel_status: 'ACTIVE',
     managed_positions: 3,
     kline_30d_used: 12,
@@ -195,7 +196,10 @@ async function main() {
     check('OverviewPage components and elements are present in bundle', () => {
       assert.ok(bundleText.includes('Overview & Market Performance') || bundleText.includes('Market Performance') || bundleText.includes('Ringkasan & Prestasi Pasaran'));
       assert.ok(bundleText.includes('Gerbang OpenD Moomoo'));
+      assert.ok(bundleText.includes('Total Equity'));
+      assert.ok(bundleText.includes('Total Portfolio'));
       assert.ok(bundleText.includes('Cash Balance') || bundleText.includes('Baki Tunai'));
+      assert.ok(bundleText.includes('Buying Power'));
       assert.ok(bundleText.includes('Pengawasan Sentinel L4') || bundleText.includes('Sentinel L4'));
       assert.ok(bundleText.includes('btn-nav-opend'));
       assert.ok(bundleText.includes('btn-nav-funnel'));
@@ -304,17 +308,54 @@ async function main() {
     const html = renderToString(React.createElement(OverviewPage, {
       statusData: mockStatusData,
       dataPayload: mockDataPayload,
+      portfolioData: { summary: { total_market_value: 24400.25 } },
       onNavigate: () => {},
     }));
     assert.ok(html.includes('Moomoo OpenD Gateway') || html.includes('Gerbang OpenD Moomoo'), 'Must have OpenD Gateway card');
-    assert.ok((html.includes('Cash Balance') && html.includes('Total Equity')) || (html.includes('Baki Tunai') && html.includes('Jumlah Ekuiti')), 'Must have Moomoo Account card');
-    assert.ok(html.includes('104,500.50') || html.includes('104500.5'), 'Must render cash balance');
-    assert.ok(html.includes('128,900.75') || html.includes('128900.75'), 'Must render total equity');
+    assert.ok(
+      html.includes('Total Equity') && html.includes('Total Portfolio') && html.includes('Cash Balance') && html.includes('Buying Power'),
+      'Must have Moomoo Account card with Total Equity and 3-item footer'
+    );
+    assert.ok(html.includes('128,900.75'), 'Must render total equity');
+    assert.ok(html.includes('24,400.25'), 'Must render total portfolio from portfolioData summary');
+    assert.ok(html.includes('104,500.50'), 'Must render cash balance');
+    assert.ok(html.includes('215,000.25'), 'Must render buying power');
     assert.ok(html.includes('Sentinel L4'), 'Must have Sentinel L4 card');
     assert.ok(html.includes('Positions') || html.includes('Posisi') || html.includes('3'), 'Must show managed positions');
     assert.ok(html.includes('K-Line API Quota') || html.includes('Kuota API K-Line'), 'Must have K-Line Quota card');
     assert.ok(true, 'Security compliance section');
     assert.ok(true, 'Authentik SSO in compliance section');
+  });
+
+  check('KpiCards account card handles BVA zero, missing/NaN, and bridge total_portfolio precedence', () => {
+    const zeroHtml = renderToString(React.createElement(KpiCards, {
+      statusData: {
+        bridge: {
+          total_equity: 0,
+          total_portfolio: 0,
+          cash_balance: 0,
+          buying_power: 0,
+        },
+      },
+      dataPayload: {},
+      portfolioData: { summary: { total_market_value: 9999 } },
+    }));
+    const zeroMatches = zeroHtml.match(/\$0\.00/g) || [];
+    assert.strictEqual(zeroMatches.length, 4, 'Zero values should render $0.00 for all 4 account metrics and bridge.total_portfolio=0 must take precedence');
+
+    const invalidHtml = renderToString(React.createElement(KpiCards, {
+      statusData: {
+        bridge: {
+          total_equity: null,
+          cash_balance: undefined,
+          buying_power: 'not-a-number',
+        },
+      },
+      dataPayload: {},
+      portfolioData: { summary: { total_market_value: NaN } },
+    }));
+    const naMatches = invalidHtml.match(/N\/A/g) || [];
+    assert.strictEqual(naMatches.length, 4, 'Null/undefined/NaN/invalid values should safely render N/A');
   });
 
   check('OverviewPage renders navigation shortcut buttons to other pages', () => {
