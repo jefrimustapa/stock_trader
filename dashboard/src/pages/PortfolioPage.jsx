@@ -253,6 +253,8 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     : Number((totalGrossRealizedPl - totalRealizedFees).toFixed(2));
   const totalNetRealizedPlPct = Number(closedTradesSummary.total_net_realized_pnl_pct || 0);
   const isPositiveRealizedNet = totalNetRealizedPl >= 0;
+  const todayUnrealizedPl = Number(summary.today_unrealized_pl || 0);
+  const todayNetRealizedPl = Number(closedTradesSummary.today_net_realized_pnl || 0);
 
   return (
     <Box sx={{ pb: 6 }}>
@@ -463,6 +465,18 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.5, display: 'block' }}>
                 Gross: {formatCurrency(totalGrossPl, true)} | Est. Fees: -${totalFees.toFixed(2)}
               </Typography>
+              <Typography
+                variant="caption"
+                data-testid="today-unrealized-pnl"
+                sx={{
+                  color: todayUnrealizedPl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                  fontWeight: 600,
+                  mt: 0.25,
+                  display: 'block',
+                }}
+              >
+                Today Unrealized: {formatCurrency(todayUnrealizedPl, true)}
+              </Typography>
             </CardContent>
           </Card>
         </Grid>
@@ -517,8 +531,20 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               )}
               <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.5, display: 'block' }}>
                 Gross: {formatCurrency(totalGrossRealizedPl, true)} | Fees: -${totalRealizedFees.toFixed(2)}
+              </Typography>
+              <Typography
+                variant="caption"
+                data-testid="today-realized-pnl"
+                sx={{
+                  color: todayNetRealizedPl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                  fontWeight: 600,
+                  mt: 0.25,
+                  display: 'block',
+                }}
+              >
+                Today Realized: {formatCurrency(todayNetRealizedPl, true)}
                 {Number(data?.summary?.closed_today_count || 0) > 0 && (
-                  <> | Today Broker: {formatCurrency(Number(data?.summary?.today_broker_pl || 0), true)}</>
+                  <> | Broker: {formatCurrency(Number(data?.summary?.today_broker_pl || 0), true)}</>
                 )}
               </Typography>
             </CardContent>

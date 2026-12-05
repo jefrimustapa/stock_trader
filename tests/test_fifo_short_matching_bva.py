@@ -160,6 +160,32 @@ class TestFifoShortMatchingBVA(unittest.TestCase):
         """US papertrade stamp duty default must be False when env is unset."""
         self.assertFalse(BridgeConfig.MOOMOO_INCLUDE_STAMP_DUTY)
 
+    def test_get_closed_trades_computes_today_realized_summary_in_ny_tz(self):
+        """get_closed_trades() computes today_net_realized_pnl for trades closed on current NY trading day."""
+        from datetime import datetime, timedelta, timezone
+        from zoneinfo import ZoneInfo
+
+        ny_tz = ZoneInfo("America/New_York")
+        now_ny = datetime.now(ny_tz)
+        today_iso = now_ny.astimezone(timezone.utc).isoformat()
+        old_iso = (now_ny - timedelta(days=3)).astimezone(timezone.utc).isoformat()
+
+        self._insert_order("ORD-OLD-BUY", "US.AAPL", "BUY", 10, 100.0, "FILLED", old_iso)
+        self._insert_order("ORD-OLD-SELL", "US.AAPL", "SELL", 10, 105.0, "FILLED", old_iso)
+        self._insert_order("ORD-TODAY-BUY", "US.MSFT", "BUY", 5, 400.0, "FILLED", today_iso)
+        self._insert_order("ORD-TODAY-SELL", "US.MSFT", "SELL", 5, 410.0, "FILLED", today_iso)
+
+        res = self.pipeline.get_closed_trades(page=1, limit=10)
+        summary = res["summary"]
+        self.assertEqual(summary["trade_count"], 2)
+        self.assertEqual(summary["today_trade_count"], 1)
+        self.assertEqual(summary["today_gross_realized_pnl"], 50.0)
+        self.assertAlmostEqual(
+            summary["today_net_realized_pnl"],
+            round(50.0 - summary["today_fees"], 2),
+            places=2,
+        )
+
 
 class _FakeDataFrame:
     def __init__(self, rows):
@@ -286,6 +312,30 @@ class TestMoomooQueryPositionsConcurrency(unittest.TestCase):
         status = client.get_connection_status()
         self.assertEqual(status, "CONNECT_ERROR")
         self.assertEqual(client.connect.call_count, 0)
+
+    def test_query_positions_includes_today_pl_val(self):
+        """query_positions() extracts today_pl_val for today unrealized P&L calculation."""
+        import pandas as pd
+        client = self._make_client()
+        mock_ctx = MagicMock()
+        df = pd.DataFrame([{
+            "position_id": "123",
+            "code": "US.AAPL",
+            "stock_name": "Apple",
+            "qty": 10,
+            "can_sell_qty": 10,
+            "cost_price": 180.0,
+            "nominal_price": 185.0,
+            "pl_val": 50.0,
+            "pl_ratio": 2.78,
+            "today_pl_val": 12.5,
+        }])
+        mock_ctx.position_list_query.return_value = (RET_OK, df)
+        client.get_trade_context = MagicMock(return_value=mock_ctx)
+
+        res = client.query_positions()
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["today_pl_val"], 12.5)
 
 
 if __name__ == "__main__":

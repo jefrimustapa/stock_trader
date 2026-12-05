@@ -1542,6 +1542,7 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
 
         let totalCostBasis = 0;
         let totalPlVal = 0;
+        let totalTodayUnrealizedPl = 0;
         let totalEstimatedFees = 0;
         let longMarketValue = 0;
         let shortLiability = 0;
@@ -1560,6 +1561,7 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
                 nominal_price: Number(p.nominal_price) || 0,
                 pl_val: Number(Number(p.pl_val || 0).toFixed(2)),
                 pl_ratio: Number(Number(p.pl_ratio || 0).toFixed(2)),
+                today_pl_val: Number(Number(p.today_pl_val || 0).toFixed(2)),
             }));
         const todayBrokerPl = Number(
             closedTodayPositions.reduce((sum, p) => sum + (Number(p.pl_val) || 0), 0).toFixed(2)
@@ -1597,8 +1599,10 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
                 longMarketValue += marketValue;
             }
 
+            const todayPlVal = Number(Number(p.today_pl_val || 0).toFixed(2));
             totalCostBasis += totalCost;
             totalPlVal += plVal;
+            totalTodayUnrealizedPl += todayPlVal;
             totalEstimatedFees += estimatedFees;
 
             return {
@@ -1616,6 +1620,7 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
                 market_value: marketValue,
                 unrealized_pl: plVal,
                 unrealized_pl_pct: plPct,
+                today_pl_val: todayPlVal,
                 estimated_fees: estimatedFees,
                 buy_fee: feeDetails.buyFee,
                 sell_fee: feeDetails.estSellFee,
@@ -1650,6 +1655,7 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
                 net_asset_value: netAssetValue,
                 total_unrealized_pl: totalPlVal,
                 total_gross_pl: totalPlVal,
+                today_unrealized_pl: Number(totalTodayUnrealizedPl.toFixed(2)),
                 total_estimated_fees: totalEstimatedFeesVal,
                 total_net_pl: totalNetPl,
                 total_pl_pct: totalPlPct,

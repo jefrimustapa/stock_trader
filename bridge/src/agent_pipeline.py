@@ -3236,6 +3236,26 @@ class AgentPipeline:
         total_gross_pct = round((total_gross / total_cost_basis) * 100, 2) if total_cost_basis > 0 else 0.0
         total_net_pct = round((total_net / total_cost_basis) * 100, 2) if total_cost_basis > 0 else 0.0
 
+        # Today's realized P&L aligned to US/Eastern trading day
+        today_ny_date = datetime.now(NY_TZ).date()
+        today_trades = []
+        for t in closed_trades:
+            raw_exit = t.get("exit_date")
+            if not raw_exit:
+                continue
+            try:
+                exit_dt = datetime.fromisoformat(str(raw_exit).replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                continue
+            if exit_dt.tzinfo is None:
+                exit_dt = exit_dt.replace(tzinfo=timezone.utc)
+            if exit_dt.astimezone(NY_TZ).date() == today_ny_date:
+                today_trades.append(t)
+
+        today_gross = round(sum(float(t.get("realized_pnl_usd") or 0.0) for t in today_trades), 2)
+        today_fees = round(sum(float(t.get("fees_usd") or 0.0) for t in today_trades), 2)
+        today_net = round(today_gross - today_fees, 2)
+
         return {
             "trades": page_trades,
             "total": total,
@@ -3250,6 +3270,10 @@ class AgentPipeline:
                 "total_gross_realized_pnl_pct": total_gross_pct,
                 "total_net_realized_pnl_pct": total_net_pct,
                 "trade_count": len(closed_trades),
+                "today_gross_realized_pnl": today_gross,
+                "today_fees": today_fees,
+                "today_net_realized_pnl": today_net,
+                "today_trade_count": len(today_trades),
             },
         }
 

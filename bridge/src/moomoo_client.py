@@ -1224,8 +1224,9 @@ class MoomooClient:
                                 "can_sell_qty": int(row.get("can_sell_qty", 0)),
                                 "cost_price": float(row.get("cost_price", 0.0)),
                                 "nominal_price": float(row.get("nominal_price", 0.0)),
-                                "pl_val": float(row.get("pl_val", 0.0)),
-                                "pl_ratio": float(row.get("pl_ratio", 0.0))
+                                "pl_val": float(row.get("pl_val", 0.0) or 0.0),
+                                "pl_ratio": float(row.get("pl_ratio", 0.0) or 0.0),
+                                "today_pl_val": float(row.get("today_pl_val", 0.0) or 0.0),
                             })
                     self._last_positions = positions
                     self._last_positions_ts = time.monotonic()
