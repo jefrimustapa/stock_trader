@@ -2786,10 +2786,12 @@ class AgentPipeline:
 
         def consume_fifo_queue(
             queue: List[Dict[str, Any]], needed_qty: int, mutate: bool
-        ) -> Tuple[float, int, List[str], Optional[str], int]:
-            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining)."""
+        ) -> Tuple[float, int, List[str], Optional[str], int, Optional[float]]:
+            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining, avg_market_price)."""
             matched_cost_sum = 0.0
             matched_qty_sum = 0
+            matched_mkt_sum = 0.0
+            matched_mkt_qty = 0
             matched_refs: List[str] = []
             first_entry_time = None
             remaining = needed_qty
@@ -2808,6 +2810,10 @@ class AgentPipeline:
                         continue
                     matched_cost_sum += take_qty * head["price"]
                     matched_qty_sum += take_qty
+                    lot_mkt = _resolve_market_price(head.get("market_price"))
+                    if lot_mkt is not None:
+                        matched_mkt_sum += take_qty * lot_mkt
+                        matched_mkt_qty += take_qty
                     ref = head.get("order_id") or head.get("client_order_id") or f"ORD-{head['id']}"
                     if ref and str(ref) not in matched_refs:
                         matched_refs.append(str(ref))
@@ -2827,12 +2833,17 @@ class AgentPipeline:
                     take_qty = min(remaining, rem)
                     matched_cost_sum += take_qty * lot["price"]
                     matched_qty_sum += take_qty
+                    lot_mkt = _resolve_market_price(lot.get("market_price"))
+                    if lot_mkt is not None:
+                        matched_mkt_sum += take_qty * lot_mkt
+                        matched_mkt_qty += take_qty
                     ref = lot.get("order_id") or lot.get("client_order_id") or f"ORD-{lot['id']}"
                     if ref and str(ref) not in matched_refs:
                         matched_refs.append(str(ref))
                     remaining -= take_qty
 
-            return matched_cost_sum, matched_qty_sum, matched_refs, first_entry_time, remaining
+            avg_mkt_price = round(matched_mkt_sum / matched_mkt_qty, 2) if matched_mkt_qty > 0 else None
+            return matched_cost_sum, matched_qty_sum, matched_refs, first_entry_time, remaining, avg_mkt_price
 
         def format_hold_duration(start_ts: Any, end_ts: Any) -> str:
             if not start_ts or not end_ts:
@@ -2859,6 +2870,7 @@ class AgentPipeline:
                 "client_order_id": ord_data.get("client_order_id"),
                 "created_at": ord_data.get("created_at"),
                 "price": lot_price,
+                "market_price": _resolve_market_price(ord_data.get("market_price")),
                 "qty_remaining": lot_qty,
                 "thesis": summ,
                 "thesis_detail": det,
@@ -2897,7 +2909,7 @@ class AgentPipeline:
 
             if side == "BUY":
                 sell_queue = sell_queues.get(clean_sym, [])
-                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty = (
+                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty, sell_market_price = (
                     consume_fifo_queue(sell_queue, qty, is_filled)
                 )
 
@@ -2909,6 +2921,8 @@ class AgentPipeline:
                     pnl_usd = round((avg_sell_entry - price) * matched_qty_sum, 2)
                     pnl_pct = round(((avg_sell_entry - price) / avg_sell_entry) * 100, 2) if avg_sell_entry > 0 else 0.0
                     hold_duration = format_hold_duration(first_sell_time, ord_row.get("created_at"))
+                    resolved_buy_mkt = _resolve_market_price(market_price)
+                    buy_market_price = round(resolved_buy_mkt, 2) if resolved_buy_mkt is not None else None
 
                     entry["cost_price"] = cost_price
                     entry["realized_pnl_usd"] = pnl_usd
@@ -2966,7 +2980,9 @@ class AgentPipeline:
                             "hold_duration": hold_duration,
                             "quantity": matched_qty_sum,
                             "buy_price": price,
+                            "buy_market_price": buy_market_price,
                             "sell_price": cost_price,
+                            "sell_market_price": sell_market_price,
                             "total_cost": total_cost_val,
                             "total_revenue": round(price * matched_qty_sum, 2),
                             "realized_pnl_usd": pnl_usd,
@@ -2996,7 +3012,7 @@ class AgentPipeline:
 
             elif side == "SELL":
                 queue = buy_queues.get(clean_sym, [])
-                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty = (
+                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty, buy_market_price = (
                     consume_fifo_queue(queue, qty, is_filled)
                 )
 
@@ -3008,9 +3024,13 @@ class AgentPipeline:
                     pnl_pct = round(((price - avg_cost) / avg_cost) * 100, 2) if avg_cost > 0 else 0.0
                 else:
                     cost_price = None
+                    buy_market_price = None
                     buy_ref = "N/A (SHORT Entry)" if (status in ACTIVE_LOT_STATUSES and qty > 0) else "N/A (Initial Position)"
                     pnl_usd = None if (status in ACTIVE_LOT_STATUSES and qty > 0) else 0.0
                     pnl_pct = None if (status in ACTIVE_LOT_STATUSES and qty > 0) else 0.0
+
+                resolved_sell_mkt = _resolve_market_price(market_price)
+                sell_market_price = round(resolved_sell_mkt, 2) if resolved_sell_mkt is not None else None
 
                 if remaining_qty > 0 and status in ACTIVE_LOT_STATUSES:
                     sell_queues.setdefault(clean_sym, []).append(
@@ -3083,7 +3103,9 @@ class AgentPipeline:
                         "hold_duration": hold_duration,
                         "quantity": matched_qty_sum,
                         "buy_price": cost_price,
+                        "buy_market_price": buy_market_price,
                         "sell_price": price,
+                        "sell_market_price": sell_market_price,
                         "total_cost": total_cost_val,
                         "total_revenue": round(price * matched_qty_sum, 2),
                         "realized_pnl_usd": pnl_usd,

@@ -87,6 +87,11 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     trade_count: 0,
   });
   const [thesisModalTrade, setThesisModalTrade] = useState(null);
+  const formatMarketPrice = (val) => (
+    val != null && Number.isFinite(Number(val)) && Number(val) > 0
+      ? `$${Number(val).toFixed(2)}`
+      : '-'
+  );
 
   useEffect(() => {
     if (screenerConfig?.agent_orders_per_page) {
@@ -1129,7 +1134,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     <TableCell sx={{ fontWeight: 700 }}>SYMBOL</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>QTY</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>BUY PRICE</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>BUY MKT PRICE</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>SELL PRICE</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>SELL MKT PRICE</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>GROSS P&amp;L ($)</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>FEES ($)</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 700 }}>NET P&amp;L ($)</TableCell>
@@ -1156,10 +1163,16 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                           {trade.quantity}
                         </TableCell>
                         <TableCell align="right" sx={{ fontFamily: 'monospace' }}>
-                          ${trade.buy_price ? Number(trade.buy_price).toFixed(2) : '-'}
+                          {trade.buy_price ? `$${Number(trade.buy_price).toFixed(2)}` : '-'}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
+                          {formatMarketPrice(trade.buy_market_price)}
                         </TableCell>
                         <TableCell align="right" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
                           ${Number(trade.sell_price || 0).toFixed(2)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
+                          {formatMarketPrice(trade.sell_market_price)}
                         </TableCell>
                         <TableCell align="right" sx={{ fontFamily: 'monospace', color: isGrossGain ? sneatTokens.success.main : sneatTokens.error.main }}>
                           {formatCurrency(grossPnl, true)}
@@ -1317,7 +1330,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 {(() => {
                   const isShortTrade = (thesisModalTrade.side || 'LONG').toUpperCase() === 'SHORT';
                   const entryPrice = isShortTrade ? thesisModalTrade.sell_price : thesisModalTrade.buy_price;
+                  const entryMarketPrice = isShortTrade ? thesisModalTrade.sell_market_price : thesisModalTrade.buy_market_price;
                   const exitPrice = isShortTrade ? thesisModalTrade.buy_price : thesisModalTrade.sell_price;
+                  const exitMarketPrice = isShortTrade ? thesisModalTrade.buy_market_price : thesisModalTrade.sell_market_price;
                   return (
                     <>
                       <div>
@@ -1329,11 +1344,23 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                         </Typography>
                       </div>
                       <div>
+                        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Entry Market Price</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                          {formatMarketPrice(entryMarketPrice)}
+                        </Typography>
+                      </div>
+                      <div>
                         <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>
                           {isShortTrade ? 'Exit Price (Cover)' : 'Exit Price (Sell)'}
                         </Typography>
                         <Typography variant="body2" sx={{ fontWeight: 700 }}>
                           {exitPrice !== null && exitPrice !== undefined ? `$${Number(exitPrice).toFixed(2)}` : 'N/A'}
+                        </Typography>
+                      </div>
+                      <div>
+                        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, display: 'block' }}>Exit Market Price</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                          {formatMarketPrice(exitMarketPrice)}
                         </Typography>
                       </div>
                     </>
