@@ -256,6 +256,37 @@ class TestMoomooQueryPositionsConcurrency(unittest.TestCase):
         self.assertEqual(len(res), 1)
         self.assertEqual(res[0]["code"], "US.MSFT")
 
+    def test_connect_uses_ttl_cache_and_force_bypass(self):
+        """Repeated connect() calls within 15s TTL return cached True without re-probing OpenD."""
+        client = self._make_client()
+        client._connected = False
+        client._last_connect_ts = 0.0
+        client._connect_ttl = 15.0
+        client._connect_unlocked = MagicMock(side_effect=lambda: setattr(client, "_connected", True) or setattr(client, "_last_connect_ts", time.time()) or True)
+
+        self.assertTrue(client.connect())
+        self.assertTrue(client.connect())
+        self.assertTrue(client.connect())
+        self.assertEqual(client._connect_unlocked.call_count, 1)
+
+        # force=True bypasses the TTL cache
+        self.assertTrue(client.connect(force=True))
+        self.assertEqual(client._connect_unlocked.call_count, 2)
+
+    def test_get_connection_status_backs_off_after_connect_error(self):
+        """After a CONNECT_ERROR attempt, get_connection_status() does not immediately re-call connect()."""
+        client = self._make_client()
+        client._connected = False
+        client._opend_manager = None
+        client._get_opend_manager = MagicMock(return_value=None)
+        client._last_status = "CONNECT_ERROR"
+        client._last_connect_attempt_ts = time.time()
+        client.connect = MagicMock(return_value=False)
+
+        status = client.get_connection_status()
+        self.assertEqual(status, "CONNECT_ERROR")
+        self.assertEqual(client.connect.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

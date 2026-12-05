@@ -440,6 +440,9 @@ class MoomooClient:
         self.lock = threading.RLock()
         self._last_positions: List[Dict[str, Any]] = []
         self._last_positions_ts: float = 0.0
+        self._last_connect_ts: float = 0.0
+        self._last_connect_attempt_ts: float = 0.0
+        self._connect_ttl: float = 15.0
         self._opend_manager: Any = None
         self._quote_ctx: Any = None
         self._trade_ctx: Any = None
@@ -448,6 +451,7 @@ class MoomooClient:
     def _clear_account_state(self, status: str, error: Optional[str] = None) -> None:
         """Reset connection and cached account balance state."""
         self._connected = False
+        self._last_connect_ts = 0.0
         self._last_status = status
         self._last_error = error
         self._account_id = None
@@ -889,12 +893,24 @@ class MoomooClient:
                 pass
         return self._opend_manager
 
-    def connect(self) -> bool:
+    def connect(self, force: bool = False) -> bool:
         """
         Attempts honest socket probe and OpenAPI session verification to OpenD daemon.
-        Sets _connected to True and loads account info ONLY when OpenD is authenticated and active.
+        Uses self.lock and a 15s TTL cache when already connected to avoid tripping
+        OpenD's accinfo_query rate limit (max 10 calls per 30s).
         Fail-closed: Returns False on any auth or communication issue.
         """
+        with self.lock:
+            now = time.time()
+            last_ts = getattr(self, "_last_connect_ts", 0.0)
+            ttl = getattr(self, "_connect_ttl", 15.0)
+            if not force and self._connected and (now - last_ts) < ttl:
+                return True
+            self._last_connect_attempt_ts = now
+            return self._connect_unlocked()
+
+    def _connect_unlocked(self) -> bool:
+        """Internal connect implementation; caller must hold self.lock."""
         try:
             with socket.create_connection((self.host, self.port), timeout=1.0):
                 pass
@@ -979,6 +995,7 @@ class MoomooClient:
                                 self._account_id = real_acc_id
                                 self.trd_env = account_env
                                 self._connected = True
+                                self._last_connect_ts = time.time()
                                 self._last_status = "CONNECTED"
                                 self._last_error = None
                                 logger.info(
@@ -988,6 +1005,11 @@ class MoomooClient:
                                 return True
                             else:
                                 err_msg = str(df_info) if ret_info != RET_OK else "Failed to retrieve account financial details"
+                                is_rate_limit = ("high frequency" in err_msg.lower() or "10 times" in err_msg.lower())
+                                if is_rate_limit and self._connected and self._account_id:
+                                    self._last_connect_ts = time.time()
+                                    logger.warning("OpenD accinfo_query rate-limited; keeping cached connected state: %s", err_msg)
+                                    return True
                                 self._clear_account_state("CONNECT_ERROR", err_msg)
                                 logger.error("OpenD accinfo_query failed (ret=%s): %s", ret_info, self._last_error)
                                 return False
@@ -1040,6 +1062,9 @@ class MoomooClient:
 
         if not socket_reachable:
             return "DISCONNECTED"
+
+        if self._last_status == "CONNECT_ERROR" and (time.time() - getattr(self, "_last_connect_attempt_ts", 0.0)) < 5.0:
+            return "CONNECT_ERROR"
 
         # Socket is reachable; try to connect session
         if self.connect():
