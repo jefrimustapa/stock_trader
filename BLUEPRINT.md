@@ -938,3 +938,26 @@ TRADING_MODE=DAY      # Options: DAY (Default Intraday) | SWING (Multi-Day Swing
   - Automated BVA tests in `tests/test_orders_audit_trail_bva.py` validate English reason output.
   - Playwright E2E browser tests must assert English text patterns across all rendered views and modals.
 
+---
+
+## 9. Beta Order Testing Isolation Mandate (Production vs. Beta)
+
+**Mandate Authority:** Requester Directive (Jefri, 2026-12-05 — HOM-519)  
+**Governance Scope:** All ephemeral Beta environments (`https://<task-id>-stock-trader-beta.julietmike.net`) and automated/manual `BUY`/`SELL` order verification.
+
+### 9.1 Definition of Production vs. Beta
+- **Production System (Papertrade & Real):**
+  - Production encompasses **both** the live Moomoo **Papertrade (`SIMULATE`)** account and the live Moomoo **Real (`REAL`)** account, together with the live `stock_moomoo_opend` gateway container and live production SQLite data volumes (`paper_orders`, `screener_config`, `stock_trader_data`).
+  - Although Moomoo Papertrade (`SIMULATE`) uses virtual funds, it is a live Production environment holding active positions, P&L history, and audit trails. Any test order routed to production OpenD corrupts Production state.
+- **Beta Environment (`<task-id>-stock-trader-beta`):**
+  - Ephemeral per-task Docker environment used exclusively for pre-merge developer and QA verification.
+
+### 9.2 Mandatory Isolation Rules for Beta `BUY` / `SELL` Testing
+1. **Zero Connection to Production OpenD (`PAPERTRADE` & `REAL`):**
+   - Beta containers MUST NEVER connect to production `stock_moomoo_opend` (`MOOMOO_OPEND_HOST=moomoo-opend`, port `11111`/`22222`).
+2. **Zero Shared Production Data Volumes:**
+   - Beta containers MUST NEVER mount production SQLite volumes (`/app/data` / `stock_trader_data`). Each Beta container must use an ephemeral per-task data directory or volume destroyed on teardown.
+3. **Isolated Mock / Sandbox Broker Execution:**
+   - Any `BUY` or `SELL` order testing in Beta MUST execute against an isolated in-process mock/sandbox broker (`MockMoomooClient` / `BETA_ISOLATED_BROKER=1`) or a dedicated isolated test container, completely separated from Production `SIMULATE` and `REAL` accounts.
+
+

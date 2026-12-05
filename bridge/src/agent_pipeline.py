@@ -1831,8 +1831,18 @@ class AgentPipeline:
         now_ny = datetime.now(NY_TZ)
         trade_date = now_ny.strftime("%Y-%m-%d")
 
+        # Fail-closed: OpenD must be connected to execute a position exit (never fabricate FILLED offline)
+        if not (client and hasattr(client, "is_connected") and client.is_connected()):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "reason": reason,
+                "status": "REJECTED",
+                "message": f"OpenD is not connected; cannot execute {reason} exit for {symbol}."
+            }
+
         # Query active positions to verify position exists and get qty & cost
-        positions = client.query_positions() if (client and hasattr(client, "is_connected") and client.is_connected()) else []
+        positions = client.query_positions()
         matching_pos = None
         for p in positions:
             code = str(p.get("code", "")).strip()
@@ -1846,22 +1856,11 @@ class AgentPipeline:
         fallback_price, cost_price, nominal_price = _extract_position_prices(matching_pos)
 
         if pos_qty == 0:
-            # Check local filled positions from paper_orders (both Long BUY and Short SELL)
-            with self._get_connection() as conn:
-                po_row = conn.execute("""
-                    SELECT order_side, quantity, entry_price FROM paper_orders
-                    WHERE symbol = ? AND order_side IN ('BUY', 'SELL') AND status = 'FILLED'
-                    ORDER BY id DESC LIMIT 1
-                """, (symbol,)).fetchone()
-                if po_row:
-                    raw_qty = int(po_row["quantity"])
-                    pos_qty = -raw_qty if po_row["order_side"] == "SELL" else raw_qty
-                    cost_price = float(po_row["entry_price"])
-                    fallback_price = cost_price
-
-        if pos_qty == 0:
             return {
                 "success": False,
+                "symbol": symbol,
+                "reason": reason,
+                "status": "REJECTED",
                 "message": f"No active open position found for {symbol}."
             }
 
@@ -1910,14 +1909,26 @@ class AgentPipeline:
         except Exception as c_err:
             logger.warning("Error cancelling pending orders for %s: %s", symbol, c_err)
 
-        order_id = f"ORD-{client_order_id[:8]}"
         opend_status = client.get_connection_status() if hasattr(client, "get_connection_status") else "CONNECTED"
-        if client and hasattr(client, "is_connected") and client.is_connected():
-            gateway_resp = client.submit_order(order_data)
-            order_id = gateway_resp.get("order_id") or order_id
-            status_str = gateway_resp.get("status", "FILLED")
-        else:
-            status_str = "FILLED"
+        gateway_resp = client.submit_order(order_data)
+        order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
+        status_str = str(gateway_resp.get("status") or "REJECTED").upper()
+
+        if status_str in ("REJECTED", "FAILED", "CANCELLED") or not gateway_resp.get("order_id"):
+            err_msg = gateway_resp.get("error") or f"Exit order {status_str} by OpenD gateway."
+            logger.warning("Exit order for %s (%s) failed: %s", symbol, reason, err_msg)
+            return {
+                "success": False,
+                "order_id": gateway_resp.get("order_id"),
+                "client_order_id": client_order_id,
+                "symbol": symbol,
+                "quantity": exit_qty,
+                "order_side": exit_side,
+                "exit_price": current_price,
+                "reason": reason,
+                "status": status_str,
+                "message": err_msg,
+            }
 
         # Register order processed for idempotency
         self.hard_rules_engine.register_order_processed(order_obj, market_price=market_price)
@@ -2197,16 +2208,16 @@ class AgentPipeline:
                     if not b_id:
                         continue
 
-                    # Map broker status to local status
+                    # Map broker status to local status (FILLED_PART remains SUBMITTED so partial fills don't close lots prematurely)
                     mapped_status = "PENDING"
-                    if "FILLED" in b_status_raw:
+                    if b_status_raw in ("FILLED", "FILLED_ALL"):
                         mapped_status = "FILLED"
+                    elif "FILLED_PART" in b_status_raw or "PARTIAL" in b_status_raw or "SUBMIT" in b_status_raw:
+                        mapped_status = "SUBMITTED"
                     elif "CANCEL" in b_status_raw:
                         mapped_status = "CANCELLED"
                     elif "FAIL" in b_status_raw or "REJECT" in b_status_raw or "DISABLE" in b_status_raw:
                         mapped_status = "REJECTED"
-                    elif "SUBMIT" in b_status_raw:
-                        mapped_status = "SUBMITTED"
 
                     existing = conn.execute(
                         "SELECT id, status FROM paper_orders WHERE order_id = ?",
@@ -2333,7 +2344,7 @@ class AgentPipeline:
 
                     if not existing:
                         now_str = datetime.now(timezone.utc).isoformat()
-                        client_order_id = f"RECON-{clean_sym}-{int(datetime.now(timezone.utc).timestamp())}"
+                        client_order_id = f"RECON-{clean_sym}-{uuid.uuid4().hex[:8]}"
                         order_id = f"POS-{pos_id or clean_sym}"
                         
                         # Anti-Stop-Hunt: Use 1.5x ATR buffer instead of fixed 5% fallback
