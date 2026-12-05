@@ -2753,8 +2753,91 @@ class AgentPipeline:
             }
             return summary, detail
 
+        ACTIVE_LOT_STATUSES = ("FILLED", "SUBMITTED", "PENDING", "SUBMITTED_PAPER_SIM")
+
+        def consume_fifo_queue(
+            queue: List[Dict[str, Any]], needed_qty: int, mutate: bool
+        ) -> Tuple[float, int, List[str], Optional[str], int]:
+            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining)."""
+            matched_cost_sum = 0.0
+            matched_qty_sum = 0
+            matched_refs: List[str] = []
+            first_entry_time = None
+            remaining = needed_qty
+
+            if mutate:
+                while remaining > 0 and len(queue) > 0:
+                    head = queue[0]
+                    if head["qty_remaining"] <= 0:
+                        queue.pop(0)
+                        continue
+                    if first_entry_time is None:
+                        first_entry_time = head.get("created_at")
+                    take_qty = min(remaining, head["qty_remaining"])
+                    if take_qty <= 0:
+                        queue.pop(0)
+                        continue
+                    matched_cost_sum += take_qty * head["price"]
+                    matched_qty_sum += take_qty
+                    ref = head.get("order_id") or head.get("client_order_id") or f"ORD-{head['id']}"
+                    if ref and str(ref) not in matched_refs:
+                        matched_refs.append(str(ref))
+                    head["qty_remaining"] -= take_qty
+                    remaining -= take_qty
+                    if head["qty_remaining"] <= 0:
+                        queue.pop(0)
+            else:
+                for lot in queue:
+                    if remaining <= 0:
+                        break
+                    rem = lot.get("qty_remaining", 0)
+                    if rem <= 0:
+                        continue
+                    if first_entry_time is None:
+                        first_entry_time = lot.get("created_at")
+                    take_qty = min(remaining, rem)
+                    matched_cost_sum += take_qty * lot["price"]
+                    matched_qty_sum += take_qty
+                    ref = lot.get("order_id") or lot.get("client_order_id") or f"ORD-{lot['id']}"
+                    if ref and str(ref) not in matched_refs:
+                        matched_refs.append(str(ref))
+                    remaining -= take_qty
+
+            return matched_cost_sum, matched_qty_sum, matched_refs, first_entry_time, remaining
+
+        def format_hold_duration(start_ts: Any, end_ts: Any) -> str:
+            if not start_ts or not end_ts:
+                return "N/A"
+            try:
+                t_in = datetime.fromisoformat(str(start_ts).replace("Z", "+00:00"))
+                t_out = datetime.fromisoformat(str(end_ts).replace("Z", "+00:00"))
+                secs = max(0, int((t_out - t_in).total_seconds()))
+                days = secs // 86400
+                hours = (secs % 86400) // 3600
+                mins = (secs % 3600) // 60
+                if days > 0:
+                    return f"{days}d {hours}h"
+                if hours > 0:
+                    return f"{hours}h {mins}m"
+                return f"{max(1, mins)}m"
+            except Exception:
+                return "< 1h"
+
+        def make_lot(ord_id_val: int, ord_data: Dict[str, Any], lot_qty: int, lot_price: float, sym_val: str, summ: str, det: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                "id": ord_id_val,
+                "order_id": ord_data.get("order_id"),
+                "client_order_id": ord_data.get("client_order_id"),
+                "created_at": ord_data.get("created_at"),
+                "price": lot_price,
+                "qty_remaining": lot_qty,
+                "thesis": summ,
+                "thesis_detail": det,
+                "symbol": sym_val,
+            }
+
         buy_queues: Dict[str, List[Dict[str, Any]]] = {}
-        last_known_buy_by_sym: Dict[str, Dict[str, Any]] = {}
+        sell_queues: Dict[str, List[Dict[str, Any]]] = {}
         enriched_orders: Dict[int, Dict[str, Any]] = {}
         closed_trades: List[Dict[str, Any]] = []
 
@@ -2781,116 +2864,107 @@ class AgentPipeline:
             entry["executive_summary"] = detail.get("trade_rationale")
             entry["thesis_detail"] = detail
 
+            is_filled = (status == "FILLED")
+
             if side == "BUY":
-                if status in ("FILLED", "SUBMITTED", "PENDING", "SUBMITTED_PAPER_SIM") and qty > 0:
-                    buy_lot = {
-                        "id": ord_id,
-                        "order_id": ord_row.get("order_id"),
-                        "client_order_id": ord_row.get("client_order_id"),
-                        "created_at": ord_row.get("created_at"),
-                        "price": price,
-                        "qty_remaining": qty,
-                        "thesis": summary,
-                        "thesis_detail": detail,
-                        "symbol": sym
-                    }
-                    buy_queues.setdefault(clean_sym, []).append(buy_lot)
-                    last_known_buy_by_sym[clean_sym] = buy_lot
-                entry["cost_price"] = None
-                entry["realized_pnl_usd"] = None
-                entry["realized_pnl_pct"] = None
-                entry["buy_order_ref"] = None
+                sell_queue = sell_queues.get(clean_sym, [])
+                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty = (
+                    consume_fifo_queue(sell_queue, qty, is_filled)
+                )
+
+                if matched_qty_sum > 0:
+                    # BUY covers an existing SHORT position
+                    avg_sell_entry = matched_cost_sum / matched_qty_sum
+                    cost_price = round(avg_sell_entry, 2)
+                    sell_ref = ", ".join(matched_sell_refs)
+                    pnl_usd = round((avg_sell_entry - price) * matched_qty_sum, 2)
+                    pnl_pct = round(((avg_sell_entry - price) / avg_sell_entry) * 100, 2) if avg_sell_entry > 0 else 0.0
+                    hold_duration = format_hold_duration(first_sell_time, ord_row.get("created_at"))
+
+                    entry["cost_price"] = cost_price
+                    entry["realized_pnl_usd"] = pnl_usd
+                    entry["realized_pnl_pct"] = pnl_pct
+                    entry["buy_order_ref"] = sell_ref
+                    entry["hold_duration"] = hold_duration
+
+                    if is_filled:
+                        if cost_price > 0 and price > 0:
+                            fee_info = MoomooFeeModel.calculate_roundtrip_fee(
+                                entry_price=cost_price,
+                                quantity=matched_qty_sum,
+                                exit_price=price,
+                            )
+                            fees_usd = float(fee_info["total_fee"])
+                        else:
+                            fees_usd = 0.0
+
+                        net_pnl_usd = round(pnl_usd - fees_usd, 2)
+                        total_cost_val = round(cost_price * matched_qty_sum, 2) if cost_price else None
+                        net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
+
+                        closed_trades.append({
+                            "id": f"TRD-{ord_id}",
+                            "side": "SHORT",
+                            "symbol": sym,
+                            "entry_order_id": sell_ref,
+                            "exit_order_id": ord_row.get("order_id") or ord_row.get("client_order_id") or f"ORD-{ord_id}",
+                            "entry_date": first_sell_time or ord_row.get("created_at"),
+                            "exit_date": ord_row.get("created_at"),
+                            "hold_duration": hold_duration,
+                            "quantity": matched_qty_sum,
+                            "buy_price": price,
+                            "sell_price": cost_price,
+                            "total_cost": total_cost_val,
+                            "total_revenue": round(price * matched_qty_sum, 2),
+                            "realized_pnl_usd": pnl_usd,
+                            "realized_pnl_pct": pnl_pct,
+                            "fees_usd": fees_usd,
+                            "net_realized_pnl_usd": net_pnl_usd,
+                            "net_realized_pnl_pct": net_pnl_pct,
+                            "result": "win" if pnl_usd > 0 else ("loss" if pnl_usd < 0 else "even"),
+                            "net_result": "win" if net_pnl_usd > 0 else ("loss" if net_pnl_usd < 0 else "even"),
+                            "thesis": summary,
+                            "trade_rationale": entry["trade_rationale"],
+                            "executive_summary": entry["executive_summary"],
+                            "thesis_detail": dict(entry["thesis_detail"]),
+                            "status": "CLOSED"
+                        })
+                else:
+                    entry["cost_price"] = None
+                    entry["realized_pnl_usd"] = None
+                    entry["realized_pnl_pct"] = None
+                    entry["buy_order_ref"] = None
+
+                if remaining_qty > 0 and status in ACTIVE_LOT_STATUSES:
+                    buy_queues.setdefault(clean_sym, []).append(
+                        make_lot(ord_id, ord_row, remaining_qty, price, sym, summary, detail)
+                    )
                 enriched_orders[ord_id] = entry
 
             elif side == "SELL":
                 queue = buy_queues.get(clean_sym, [])
-                needed_qty = qty
-                matched_cost_sum = 0.0
-                matched_qty_sum = 0
-                matched_buy_refs: List[str] = []
-                first_buy_time = None
-                is_filled = (status == "FILLED")
-
-                if is_filled:
-                    # FILLED sell order executes and consumes shares from buy lots in FIFO queue
-                    while needed_qty > 0 and len(queue) > 0:
-                        head = queue[0]
-                        if head["qty_remaining"] <= 0:
-                            queue.pop(0)
-                            continue
-                        if first_buy_time is None:
-                            first_buy_time = head.get("created_at")
-                        take_qty = min(needed_qty, head["qty_remaining"])
-                        if take_qty <= 0:
-                            queue.pop(0)
-                            continue
-                        matched_cost_sum += take_qty * head["price"]
-                        matched_qty_sum += take_qty
-                        ref = head.get("order_id") or head.get("client_order_id") or f"ORD-{head['id']}"
-                        if ref and str(ref) not in matched_buy_refs:
-                            matched_buy_refs.append(str(ref))
-                        head["qty_remaining"] -= take_qty
-                        needed_qty -= take_qty
-                        if head["qty_remaining"] <= 0:
-                            queue.pop(0)
-                else:
-                    # Non-filled sell attempts (CANCELLED, REJECTED, PENDING) only peek without mutating/depleting queue
-                    for lot in queue:
-                        if needed_qty <= 0:
-                            break
-                        rem = lot.get("qty_remaining", 0)
-                        if rem <= 0:
-                            continue
-                        if first_buy_time is None:
-                            first_buy_time = lot.get("created_at")
-                        take_qty = min(needed_qty, rem)
-                        matched_cost_sum += take_qty * lot["price"]
-                        matched_qty_sum += take_qty
-                        ref = lot.get("order_id") or lot.get("client_order_id") or f"ORD-{lot['id']}"
-                        if ref and str(ref) not in matched_buy_refs:
-                            matched_buy_refs.append(str(ref))
-                        needed_qty -= take_qty
+                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty = (
+                    consume_fifo_queue(queue, qty, is_filled)
+                )
 
                 if matched_qty_sum > 0:
                     avg_cost = matched_cost_sum / matched_qty_sum
                     cost_price = round(avg_cost, 2)
                     buy_ref = ", ".join(matched_buy_refs)
-                    pnl_usd = round((price - avg_cost) * qty, 2)
-                    pnl_pct = round(((price - avg_cost) / avg_cost) * 100, 2) if avg_cost > 0 else 0.0
-                elif clean_sym in last_known_buy_by_sym:
-                    # Fallback to last known buy lot if active queue was depleted
-                    last_buy = last_known_buy_by_sym[clean_sym]
-                    avg_cost = last_buy["price"]
-                    cost_price = round(avg_cost, 2)
-                    ref = last_buy.get("order_id") or last_buy.get("client_order_id") or f"ORD-{last_buy['id']}"
-                    buy_ref = str(ref)
-                    first_buy_time = last_buy.get("created_at")
-                    pnl_usd = round((price - avg_cost) * qty, 2)
+                    pnl_usd = round((price - avg_cost) * matched_qty_sum, 2)
                     pnl_pct = round(((price - avg_cost) / avg_cost) * 100, 2) if avg_cost > 0 else 0.0
                 else:
                     cost_price = None
-                    buy_ref = "N/A (Initial Position)"
-                    pnl_usd = 0.0
-                    pnl_pct = 0.0
+                    buy_ref = "N/A (SHORT Entry)" if (status in ACTIVE_LOT_STATUSES and qty > 0) else "N/A (Initial Position)"
+                    pnl_usd = None if (status in ACTIVE_LOT_STATUSES and qty > 0) else 0.0
+                    pnl_pct = None if (status in ACTIVE_LOT_STATUSES and qty > 0) else 0.0
 
-                hold_duration = "N/A"
-                if first_buy_time and ord_row.get("created_at"):
-                    try:
-                        t_in = datetime.fromisoformat(str(first_buy_time).replace("Z", "+00:00"))
-                        t_out = datetime.fromisoformat(str(ord_row["created_at"]).replace("Z", "+00:00"))
-                        diff = t_out - t_in
-                        secs = max(0, int(diff.total_seconds()))
-                        days = secs // 86400
-                        hours = (secs % 86400) // 3600
-                        mins = (secs % 3600) // 60
-                        if days > 0:
-                            hold_duration = f"{days}d {hours}h"
-                        elif hours > 0:
-                            hold_duration = f"{hours}h {mins}m"
-                        else:
-                            hold_duration = f"{max(1, mins)}m"
-                    except Exception:
-                        hold_duration = "< 1h"
+                if remaining_qty > 0 and status in ACTIVE_LOT_STATUSES:
+                    sell_queues.setdefault(clean_sym, []).append(
+                        make_lot(ord_id, ord_row, remaining_qty, price, sym, summary, detail)
+                    )
+
+                hold_duration = format_hold_duration(first_buy_time, ord_row.get("created_at"))
 
                 entry["cost_price"] = cost_price
                 entry["realized_pnl_usd"] = pnl_usd
@@ -2923,47 +2997,48 @@ class AgentPipeline:
 
                 enriched_orders[ord_id] = entry
 
-                if status == "FILLED":
-                    if cost_price is not None and cost_price > 0 and price > 0 and qty > 0:
+                if status == "FILLED" and matched_qty_sum > 0:
+                    if cost_price is not None and cost_price > 0 and price > 0:
                         fee_info = MoomooFeeModel.calculate_roundtrip_fee(
                             entry_price=cost_price,
-                            quantity=qty,
+                            quantity=matched_qty_sum,
                             exit_price=price,
                         )
                         fees_usd = float(fee_info["total_fee"])
-                    elif price > 0 and qty > 0:
+                    elif price > 0:
                         fee_info = MoomooFeeModel.calculate_order_fee(
                             price=price,
-                            quantity=qty,
+                            quantity=matched_qty_sum,
                             side="SELL",
                         )
                         fees_usd = float(fee_info["total_fee"])
                     else:
                         fees_usd = 0.0
 
-                    net_pnl_usd = round(pnl_usd - fees_usd, 2)
-                    total_cost_val = round(cost_price * qty, 2) if cost_price else None
+                    net_pnl_usd = round((pnl_usd or 0.0) - fees_usd, 2)
+                    total_cost_val = round(cost_price * matched_qty_sum, 2) if cost_price else None
                     net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
 
                     closed_trades.append({
                         "id": f"TRD-{ord_id}",
+                        "side": "LONG",
                         "symbol": sym,
                         "entry_order_id": buy_ref,
                         "exit_order_id": ord_row.get("order_id") or ord_row.get("client_order_id") or f"ORD-{ord_id}",
                         "entry_date": first_buy_time or ord_row.get("created_at"),
                         "exit_date": ord_row.get("created_at"),
                         "hold_duration": hold_duration,
-                        "quantity": qty,
+                        "quantity": matched_qty_sum,
                         "buy_price": cost_price,
                         "sell_price": price,
                         "total_cost": total_cost_val,
-                        "total_revenue": round(price * qty, 2),
+                        "total_revenue": round(price * matched_qty_sum, 2),
                         "realized_pnl_usd": pnl_usd,
                         "realized_pnl_pct": pnl_pct,
                         "fees_usd": fees_usd,
                         "net_realized_pnl_usd": net_pnl_usd,
                         "net_realized_pnl_pct": net_pnl_pct,
-                        "result": "win" if pnl_usd > 0 else ("loss" if pnl_usd < 0 else "even"),
+                        "result": "win" if (pnl_usd or 0.0) > 0 else ("loss" if (pnl_usd or 0.0) < 0 else "even"),
                         "net_result": "win" if net_pnl_usd > 0 else ("loss" if net_pnl_usd < 0 else "even"),
                         "thesis": summary,
                         "trade_rationale": updated_rationale,
@@ -3161,6 +3236,26 @@ class AgentPipeline:
         total_gross_pct = round((total_gross / total_cost_basis) * 100, 2) if total_cost_basis > 0 else 0.0
         total_net_pct = round((total_net / total_cost_basis) * 100, 2) if total_cost_basis > 0 else 0.0
 
+        # Today's realized P&L aligned to US/Eastern trading day
+        today_ny_date = datetime.now(NY_TZ).date()
+        today_trades = []
+        for t in closed_trades:
+            raw_exit = t.get("exit_date")
+            if not raw_exit:
+                continue
+            try:
+                exit_dt = datetime.fromisoformat(str(raw_exit).replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                continue
+            if exit_dt.tzinfo is None:
+                exit_dt = exit_dt.replace(tzinfo=timezone.utc)
+            if exit_dt.astimezone(NY_TZ).date() == today_ny_date:
+                today_trades.append(t)
+
+        today_gross = round(sum(float(t.get("realized_pnl_usd") or 0.0) for t in today_trades), 2)
+        today_fees = round(sum(float(t.get("fees_usd") or 0.0) for t in today_trades), 2)
+        today_net = round(today_gross - today_fees, 2)
+
         return {
             "trades": page_trades,
             "total": total,
@@ -3175,6 +3270,10 @@ class AgentPipeline:
                 "total_gross_realized_pnl_pct": total_gross_pct,
                 "total_net_realized_pnl_pct": total_net_pct,
                 "trade_count": len(closed_trades),
+                "today_gross_realized_pnl": today_gross,
+                "today_fees": today_fees,
+                "today_net_realized_pnl": today_net,
+                "today_trade_count": len(today_trades),
             },
         }
 
