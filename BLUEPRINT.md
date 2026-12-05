@@ -934,7 +934,26 @@ TRADING_MODE=DAY      # Options: DAY (Default Intraday) | SWING (Multi-Day Swing
 - **Frontend Dashboard (`dashboard/src/`):**
   - All MUI Typography, Tooltips, Buttons, Labels, Table Headers, and Aria-Labels must use English strings.
   - No fallback strings or placeholder copy containing Malay terms.
-- **Automated Verification:**
-  - Automated BVA tests in `tests/test_orders_audit_trail_bva.py` validate English reason output.
-  - Playwright E2E browser tests must assert English text patterns across all rendered views and modals.
+- **Playwright E2E**: Browser tests must assert English text patterns across all rendered views and modals.
+
+---
+
+## 9. Deployment & Operational Governance (HOM-523)
+
+**Mandate Authority:** Requester Directive (Jefri, 2026-12-05)  
+**Governance Scope:** All agents and operators performing production or staging deployments of Stock Trader services (`dashboard`, `mcp-bridge`, `screener`).
+
+### 9.1 Mandatory Pre-Deploy & Post-Deploy Trading Switch Rule
+To prevent the L0–L4 trading pipeline from making erratic buy/sell decisions or partial executions mid-rollout, every deployment must follow this exact sequence:
+
+1. **Check & Record Pre-Deploy State**:
+   - Query `GET /api/trading-enabled` (or inspect the Master Trading Switch in Settings) and record whether `trading_enabled` is currently `true` (ON) or `false` (OFF).
+2. **Disable Trading During Deployment**:
+   - Before stopping, rebuilding, or restarting containers, set trading to OFF (`POST /api/trading-enabled` with `{"enabled": false}`).
+   - Verify `trading_enabled` is `false` so all L0 scans, L1–L4 deliberations, and buy/sell orders are halted throughout the rollout.
+3. **Conditional Post-Deploy Restore**:
+   - After deployment completes and all container health checks pass:
+     - **If trading was ON (`true`) before deployment**: Restore trading to ON (`POST /api/trading-enabled` with `{"enabled": true}`).
+     - **If trading was already OFF (`false`) before deployment**: Leave trading OFF (`false`). Do **not** force-enable trading if the operator had it turned off prior to the deploy.
+
 

@@ -110,6 +110,28 @@ class BridgeConfig:
         return cls.TRADING_MODE
 
     @classmethod
+    def get_trading_enabled(cls) -> bool:
+        """
+        Dynamically reads active trading_enabled boolean from screener_config.sqlite.
+        Defaults to True if database or column does not exist yet.
+        """
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("SELECT trading_enabled FROM screener_config WHERE id = 1")
+                row = cursor.fetchone()
+                conn.close()
+                if row and "trading_enabled" in row.keys() and row["trading_enabled"] is not None:
+                    return int(row["trading_enabled"]) != 0
+            except Exception:
+                pass
+        return True
+
+    @classmethod
     def ensure_rsa_key(cls) -> Path:
         """
         Ensures a 1024-bit PKCS#1 RSA private key exists for OpenD protocol encryption.

@@ -25,6 +25,7 @@ class ScreenerConfig:
     TRADING_MODE: str = os.getenv("TRADING_MODE", "DAY").upper().strip()
     if TRADING_MODE not in ("DAY", "SWING"):
         TRADING_MODE = "DAY"
+    TRADING_ENABLED: bool = True
     SWING_BASELINE_SCHEDULE: str = os.getenv("SWING_BASELINE_SCHEDULE", "09:00,13:00,16:30")
     SWING_EMA_PERIOD: int = int(os.getenv("SWING_EMA_PERIOD", "20"))
     SWING_VOL_SMA_PERIOD: int = int(os.getenv("SWING_VOL_SMA_PERIOD", "50"))
@@ -93,6 +94,7 @@ class ScreenerConfig:
         cls.MAX_BUYING_POWER = cls.DEFAULT_MAX_BUYING_POWER
         default_mode = os.getenv("TRADING_MODE", "DAY").upper().strip()
         cls.TRADING_MODE = default_mode if default_mode in ("DAY", "SWING") else "DAY"
+        cls.TRADING_ENABLED = True
 
     @classmethod
     def load_active_config(cls) -> dict:
@@ -114,6 +116,8 @@ class ScreenerConfig:
                 "max_rvol": cls.MOM_MAX_RVOL,
                 "max_candidates_per_lane": cls.MAX_CANDIDATES_PER_LANE,
                 "max_buying_power": cls.MAX_BUYING_POWER,
+                "trading_mode": cls.TRADING_MODE,
+                "trading_enabled": cls.TRADING_ENABLED,
             }
 
         try:
@@ -171,6 +175,12 @@ class ScreenerConfig:
                         cls.TRADING_MODE = mode
                     else:
                         logger.warning("Invalid trading_mode in db: %s, keeping %s", mode, cls.TRADING_MODE)
+
+                if "trading_enabled" in row.keys() and row["trading_enabled"] is not None:
+                    try:
+                        cls.TRADING_ENABLED = int(row["trading_enabled"]) != 0
+                    except (ValueError, TypeError) as e:
+                        logger.warning("Invalid trading_enabled in db: %s", e)
             else:
                 cls.reset_to_defaults()
 
@@ -187,5 +197,6 @@ class ScreenerConfig:
             "max_candidates_per_lane": cls.MAX_CANDIDATES_PER_LANE,
             "max_buying_power": cls.MAX_BUYING_POWER,
             "trading_mode": cls.TRADING_MODE,
+            "trading_enabled": cls.TRADING_ENABLED,
         }
 

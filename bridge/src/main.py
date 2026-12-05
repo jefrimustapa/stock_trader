@@ -47,6 +47,10 @@ async def lifespan(app: FastAPI):
         pipeline = get_agent_pipeline()
         while True:
             try:
+                if not BridgeConfig.get_trading_enabled():
+                    logger.info("Trading is disabled (trading_enabled=False). Skipping periodic agent pipeline loop.")
+                    await asyncio.sleep(60)
+                    continue
                 loop = asyncio.get_running_loop()
                 def _run_active_monitoring_cycle():
                     # 1. Evaluate open portfolio positions with Exit Sentinel (SL, TP1 50%, Chandelier Trailing)
