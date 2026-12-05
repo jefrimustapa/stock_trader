@@ -517,6 +517,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               )}
               <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.5, display: 'block' }}>
                 Gross: {formatCurrency(totalGrossRealizedPl, true)} | Fees: -${totalRealizedFees.toFixed(2)}
+                {Number(data?.summary?.closed_today_count || 0) > 0 && (
+                  <> | Today Broker: {formatCurrency(Number(data?.summary?.today_broker_pl || 0), true)}</>
+                )}
               </Typography>
             </CardContent>
           </Card>

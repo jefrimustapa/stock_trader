@@ -44,7 +44,7 @@ class TestMoomooFeeModelBVA(unittest.TestCase):
         - Settlement Fee: min(1 * 0.003, 1.50 * 0.01) = 0.003 -> rounded
         - Stamp Duty: 1.50 * 4.45 = 6.675 MYR -> ceil(6.675 / 1000) = 1 -> RM 1.00 / 4.45 = $0.22 USD
         """
-        buy_res = self.model.calculate_order_fee(price=1.50, quantity=1, side="BUY", usd_myr_rate=4.45)
+        buy_res = self.model.calculate_order_fee(price=1.50, quantity=1, side="BUY", include_stamp_duty=True, usd_myr_rate=4.45)
         self.assertEqual(buy_res["commission"], 0.01, "Commission must hit $0.01 minimum")
         self.assertEqual(buy_res["platform_fee"], 0.99, "Platform fee must be flat $0.99")
         self.assertEqual(buy_res["sec_fee"], 0.0, "SEC fee must be 0 for BUY leg")
@@ -52,7 +52,7 @@ class TestMoomooFeeModelBVA(unittest.TestCase):
         self.assertEqual(buy_res["stamp_duty_usd"], 0.22, "Stamp duty must be converted to $0.22 USD")
         self.assertGreater(buy_res["total_fee"], 1.20)
 
-        sell_res = self.model.calculate_order_fee(price=1.50, quantity=1, side="SELL", usd_myr_rate=4.45)
+        sell_res = self.model.calculate_order_fee(price=1.50, quantity=1, side="SELL", include_stamp_duty=True, usd_myr_rate=4.45)
         self.assertEqual(sell_res["sec_fee"], 0.01, "SEC fee on sell must hit $0.01 minimum")
         self.assertEqual(sell_res["finra_taf"], 0.01, "FINRA TAF on sell must hit $0.01 minimum")
         self.assertGreater(sell_res["total_fee"], buy_res["total_fee"], "Sell leg must include regulatory levies")
@@ -85,11 +85,11 @@ class TestMoomooFeeModelBVA(unittest.TestCase):
         - $2,247.19 USD = RM 10,000 (bracket 10) -> RM 10.00 -> $2.25 USD
         """
         # Bracket 1 (RM 890 <= RM 1000)
-        res1 = self.model.calculate_order_fee(price=200.0, quantity=1, side="BUY", usd_myr_rate=4.45)
+        res1 = self.model.calculate_order_fee(price=200.0, quantity=1, side="BUY", include_stamp_duty=True, usd_myr_rate=4.45)
         self.assertEqual(res1["stamp_duty_usd"], 0.22)
 
         # Bracket 2 (RM 1112.50 > RM 1000, <= RM 2000)
-        res2 = self.model.calculate_order_fee(price=250.0, quantity=1, side="BUY", usd_myr_rate=4.45)
+        res2 = self.model.calculate_order_fee(price=250.0, quantity=1, side="BUY", include_stamp_duty=True, usd_myr_rate=4.45)
         self.assertEqual(res2["stamp_duty_usd"], 0.45)
 
         # Toggle test: stamp duty disabled

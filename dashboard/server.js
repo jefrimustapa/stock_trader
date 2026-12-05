@@ -1507,8 +1507,12 @@ app.get('/api/portfolio', authenticateDashboard, async (req, res) => {
 
         const validPositionsList = Array.isArray(rawPositions) ? rawPositions : [];
 
-// Moomoo US Equities Fee Model Calculation (HOM-374 / Issue #12)
-function calculateMoomooOrderFee(price, quantity, side = 'BUY', usdMyrRate = 4.45, includeStampDuty = true) {
+// Moomoo US Equities Fee Model Calculation (HOM-374 / Issue #12, HOM-500)
+const MOOMOO_INCLUDE_STAMP_DUTY = ['true', '1', 'yes'].includes(
+    String(process.env.MOOMOO_INCLUDE_STAMP_DUTY || 'false').toLowerCase()
+);
+
+function calculateMoomooOrderFee(price, quantity, side = 'BUY', usdMyrRate = 4.45, includeStampDuty = MOOMOO_INCLUDE_STAMP_DUTY) {
     if (!quantity || quantity <= 0 || !price || price <= 0) return 0;
     const tradeAmount = Number((price * quantity).toFixed(2));
     const commission = Math.max(0.01, Number((tradeAmount * 0.0003).toFixed(2)));
@@ -1529,9 +1533,9 @@ function calculateMoomooOrderFee(price, quantity, side = 'BUY', usdMyrRate = 4.4
     return Number((commission + platformFee + settlementFee + secFee + finraTaf + stampDuty).toFixed(2));
 }
 
-function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate = 4.45) {
-    const buyFee = calculateMoomooOrderFee(boughtPrice, qty, 'BUY', usdMyrRate, true);
-    const estSellFee = calculateMoomooOrderFee(currentPrice, qty, 'SELL', usdMyrRate, true);
+function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate = 4.45, includeStampDuty = MOOMOO_INCLUDE_STAMP_DUTY) {
+    const buyFee = calculateMoomooOrderFee(boughtPrice, qty, 'BUY', usdMyrRate, includeStampDuty);
+    const estSellFee = calculateMoomooOrderFee(currentPrice, qty, 'SELL', usdMyrRate, includeStampDuty);
     const roundTripFee = Number((buyFee + estSellFee).toFixed(2));
     return { buyFee, estSellFee, roundTripFee };
 }
@@ -1542,8 +1546,24 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
         let longMarketValue = 0;
         let shortLiability = 0;
 
-        // Filter out closed positions (qty = 0)
+        // Separate active positions (qty !== 0) from closed-today broker positions (qty === 0)
         const activePositionsList = validPositionsList.filter(p => (Number(p.qty) || 0) !== 0);
+        const closedTodayPositions = validPositionsList
+            .filter(p => (Number(p.qty) || 0) === 0)
+            .map(p => ({
+                position_id: p.position_id,
+                symbol: p.code,
+                clean_symbol: p.code ? (p.code.includes('.') ? p.code.split('.')[1] : p.code) : '',
+                stock_name: p.stock_name || p.code,
+                qty: 0,
+                cost_price: Number(p.cost_price) || 0,
+                nominal_price: Number(p.nominal_price) || 0,
+                pl_val: Number(Number(p.pl_val || 0).toFixed(2)),
+                pl_ratio: Number(Number(p.pl_ratio || 0).toFixed(2)),
+            }));
+        const todayBrokerPl = Number(
+            closedTodayPositions.reduce((sum, p) => sum + (Number(p.pl_val) || 0), 0).toFixed(2)
+        );
 
         const positions = activePositionsList.map(p => {
             const rawQty = Number(p.qty) || 0;
@@ -1635,8 +1655,11 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
                 total_pl_pct: totalPlPct,
                 total_net_pl_pct: totalNetPlPct,
                 position_count: positions.length,
+                today_broker_pl: todayBrokerPl,
+                closed_today_count: closedTodayPositions.length,
             },
             positions,
+            closed_today_positions: closedTodayPositions,
             is_stale: false,
             updated_at: new Date().toISOString()
         };
