@@ -2586,7 +2586,8 @@ class AgentPipeline:
             cost_price: Optional[float] = None,
             pnl_usd: Optional[float] = None,
             pnl_pct: Optional[float] = None,
-            symbol: Optional[str] = None
+            symbol: Optional[str] = None,
+            is_short: bool = False,
         ) -> str:
             sym = (symbol or "").upper()
             side = (side or "").upper()
@@ -2610,8 +2611,16 @@ class AgentPipeline:
                 or held_action == "EXIT_REQUEST"
                 or structural_breakdown
             ):
-                cost_str = f" from original entry of ${cost_price:.2f}" if cost_price else ""
                 pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                if is_short:
+                    cost_str = f" from original short entry of ${cost_price:.2f}" if cost_price else ""
+                    support_str = f" near ${resistance:.2f} support" if resistance else f" near ${price:.2f}"
+                    return (
+                        f"Covered short at ${price:.2f}{cost_str}{pnl_str} to protect capital. "
+                        f"Technical threat or structural reversal{support_str} indicated downside exhaustion. "
+                        f"Buying to cover now locks in position discipline and prevents adverse squeeze exposure."
+                    )
+                cost_str = f" from original entry of ${cost_price:.2f}" if cost_price else ""
                 ceiling_str = f" near ${resistance:.2f} ceiling" if resistance else f" near ${price:.2f} resistance"
                 return (
                     f"Exited at ${price:.2f}{cost_str}{pnl_str} to protect capital. "
@@ -2623,6 +2632,11 @@ class AgentPipeline:
             if "STOP_LOSS" in source or "Stop Loss" in msg or "SL" in source:
                 cost_str = f" against entry ${cost_price:.2f}" if cost_price else ""
                 pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                if is_short:
+                    return (
+                        f"Stop Loss triggered on short cover at ${price:.2f}{cost_str}{pnl_str}. "
+                        f"Bought to cover position strictly to protect equity and enforce disciplined risk limits."
+                    )
                 return (
                     f"Stop Loss triggered at ${price:.2f}{cost_str}{pnl_str}. "
                     f"Exited position strictly to protect equity and enforce disciplined risk limits."
@@ -2631,7 +2645,12 @@ class AgentPipeline:
             # 3. Take Profit
             if "TAKE_PROFIT" in source or "Take Profit" in msg or "TP" in source:
                 cost_str = f" from entry ${cost_price:.2f}" if cost_price else ""
-                pnl_str = f" (+{pnl_pct:.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                if is_short:
+                    return (
+                        f"Take Profit target reached on short cover at ${price:.2f}{cost_str}{pnl_str}. "
+                        f"Bought to cover and secured realized profit according to strategy risk-reward targets."
+                    )
                 return (
                     f"Take Profit target reached at ${price:.2f}{cost_str}{pnl_str}. "
                     f"Secured realized profit according to strategy risk-reward targets."
@@ -2639,12 +2658,22 @@ class AgentPipeline:
 
             # 4. Manual Liquidation
             if "MANUAL_LIQUIDATION" in source or "MANUAL_LIQUIDATION" in msg:
+                if is_short:
+                    cost_str = f" from short entry ${cost_price:.2f}" if cost_price else ""
+                    pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                    return (
+                        f"Manual short cover executed at ${price:.2f}{cost_str}{pnl_str} to rebalance portfolio capital."
+                    )
                 return (
                     f"Manual liquidation executed at ${price:.2f} to rebalance portfolio capital."
                 )
 
-            # 5. BUY Setup Entry
+            # 5. BUY-to-cover SHORT or BUY Setup Entry
             if side == "BUY":
+                if is_short:
+                    cost_str = f" from short entry ${cost_price:.2f}" if cost_price else ""
+                    pnl_str = f" ({pnl_pct:+.2f}%)" if (pnl_pct is not None and cost_price) else ""
+                    return f"Short position covered at ${price:.2f}{cost_str}{pnl_str} to manage portfolio exposure and risk."
                 tp1 = haziq.get("take_profit_price")
                 sl = haziq.get("stop_loss_price")
                 if score and tp1 and sl:
@@ -2900,6 +2929,30 @@ class AgentPipeline:
                     entry["realized_pnl_pct"] = pnl_pct
                     entry["buy_order_ref"] = sell_ref
                     entry["hold_duration"] = hold_duration
+
+                    # Re-synthesize trade rationale with matched short entry cost price, realized P&L, and SHORT-cover context
+                    delib_context = {
+                        "haziq": detail.get("haziq", {}),
+                        "tariq": detail.get("tariq", {}),
+                        "nawwar": detail.get("nawwar", {}),
+                    }
+                    updated_rationale = synthesize_trade_rationale(
+                        side=side,
+                        price=price,
+                        status=status,
+                        source=str(ord_row.get("source") or ""),
+                        msg=str(ord_row.get("message") or ""),
+                        delib=delib_context,
+                        cost_price=cost_price,
+                        pnl_usd=pnl_usd,
+                        pnl_pct=pnl_pct,
+                        symbol=sym,
+                        is_short=True,
+                    )
+                    entry["trade_rationale"] = updated_rationale
+                    entry["executive_summary"] = updated_rationale
+                    entry["thesis_detail"]["trade_rationale"] = updated_rationale
+                    entry["thesis_detail"]["executive_summary"] = updated_rationale
 
                     if is_filled:
                         if cost_price > 0 and price > 0:
