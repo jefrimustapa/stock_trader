@@ -96,6 +96,7 @@ class TestFeeAwareTP1BVA(unittest.TestCase):
             {"code": "US.LONG_OK", "qty": 10, "cost_price": 100.00}
         ]
 
+        self.mock_client.is_connected.return_value = True
         exits = self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.LONG_OK": 108.00})
         self.assertEqual(len(exits), 1)
         self.assertEqual(exits[0]["reason"], "EXIT_SENTINEL_TP1")
@@ -116,6 +117,7 @@ class TestFeeAwareTP1BVA(unittest.TestCase):
             {"code": "US.SHORT_OK", "qty": -10, "cost_price": 200.00}
         ]
 
+        self.mock_client.is_connected.return_value = True
         exits = self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.SHORT_OK": 185.00})
         self.assertEqual(len(exits), 1)
         self.assertEqual(exits[0]["reason"], "EXIT_SENTINEL_TP1")
