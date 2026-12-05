@@ -2789,6 +2789,7 @@ class AgentPipeline:
                         "client_order_id": ord_row.get("client_order_id"),
                         "created_at": ord_row.get("created_at"),
                         "price": price,
+                        "market_price": _resolve_market_price(market_price),
                         "qty_remaining": qty,
                         "thesis": summary,
                         "thesis_detail": detail,
@@ -2807,6 +2808,8 @@ class AgentPipeline:
                 needed_qty = qty
                 matched_cost_sum = 0.0
                 matched_qty_sum = 0
+                matched_buy_mkt_sum = 0.0
+                matched_buy_mkt_qty = 0
                 matched_buy_refs: List[str] = []
                 first_buy_time = None
                 is_filled = (status == "FILLED")
@@ -2826,6 +2829,10 @@ class AgentPipeline:
                             continue
                         matched_cost_sum += take_qty * head["price"]
                         matched_qty_sum += take_qty
+                        head_mkt = _resolve_market_price(head.get("market_price"))
+                        if head_mkt is not None:
+                            matched_buy_mkt_sum += take_qty * head_mkt
+                            matched_buy_mkt_qty += take_qty
                         ref = head.get("order_id") or head.get("client_order_id") or f"ORD-{head['id']}"
                         if ref and str(ref) not in matched_buy_refs:
                             matched_buy_refs.append(str(ref))
@@ -2846,6 +2853,10 @@ class AgentPipeline:
                         take_qty = min(needed_qty, rem)
                         matched_cost_sum += take_qty * lot["price"]
                         matched_qty_sum += take_qty
+                        lot_mkt = _resolve_market_price(lot.get("market_price"))
+                        if lot_mkt is not None:
+                            matched_buy_mkt_sum += take_qty * lot_mkt
+                            matched_buy_mkt_qty += take_qty
                         ref = lot.get("order_id") or lot.get("client_order_id") or f"ORD-{lot['id']}"
                         if ref and str(ref) not in matched_buy_refs:
                             matched_buy_refs.append(str(ref))
@@ -2854,6 +2865,7 @@ class AgentPipeline:
                 if matched_qty_sum > 0:
                     avg_cost = matched_cost_sum / matched_qty_sum
                     cost_price = round(avg_cost, 2)
+                    buy_market_price = round(matched_buy_mkt_sum / matched_buy_mkt_qty, 2) if matched_buy_mkt_qty > 0 else None
                     buy_ref = ", ".join(matched_buy_refs)
                     pnl_usd = round((price - avg_cost) * qty, 2)
                     pnl_pct = round(((price - avg_cost) / avg_cost) * 100, 2) if avg_cost > 0 else 0.0
@@ -2862,6 +2874,8 @@ class AgentPipeline:
                     last_buy = last_known_buy_by_sym[clean_sym]
                     avg_cost = last_buy["price"]
                     cost_price = round(avg_cost, 2)
+                    last_buy_mkt = _resolve_market_price(last_buy.get("market_price"))
+                    buy_market_price = round(last_buy_mkt, 2) if last_buy_mkt is not None else None
                     ref = last_buy.get("order_id") or last_buy.get("client_order_id") or f"ORD-{last_buy['id']}"
                     buy_ref = str(ref)
                     first_buy_time = last_buy.get("created_at")
@@ -2869,9 +2883,13 @@ class AgentPipeline:
                     pnl_pct = round(((price - avg_cost) / avg_cost) * 100, 2) if avg_cost > 0 else 0.0
                 else:
                     cost_price = None
+                    buy_market_price = None
                     buy_ref = "N/A (Initial Position)"
                     pnl_usd = 0.0
                     pnl_pct = 0.0
+
+                resolved_sell_mkt = _resolve_market_price(market_price)
+                sell_market_price = round(resolved_sell_mkt, 2) if resolved_sell_mkt is not None else None
 
                 hold_duration = "N/A"
                 if first_buy_time and ord_row.get("created_at"):
@@ -2955,7 +2973,9 @@ class AgentPipeline:
                         "hold_duration": hold_duration,
                         "quantity": qty,
                         "buy_price": cost_price,
+                        "buy_market_price": buy_market_price,
                         "sell_price": price,
+                        "sell_market_price": sell_market_price,
                         "total_cost": total_cost_val,
                         "total_revenue": round(price * qty, 2),
                         "realized_pnl_usd": pnl_usd,
