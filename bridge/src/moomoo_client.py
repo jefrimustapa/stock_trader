@@ -1,6 +1,7 @@
 import concurrent.futures
 import logging
 import math
+import random
 import socket
 import threading
 import time
@@ -438,6 +439,22 @@ class MoomooClient:
         self._last_error: Optional[str] = None
         self._available_accounts: List[Dict[str, Any]] = []
         self._last_positions: List[Dict[str, Any]] = []
+        self._positions_stale: bool = False
+        self._positions_stale_reason: Optional[str] = None
+        self._positions_cached_at: Optional[str] = None
+        self._positions_last_good_at: Optional[str] = None
+        self._positions_cache_ts: float = 0.0
+        self._positions_cache_ttl: float = 2.0
+        self._query_lock = threading.Lock()
+        self._positions_inflight: bool = False
+        self._positions_cond = threading.Condition(self._query_lock)
+        self._positions_flight_seq: int = 0
+        self._consecutive_position_failures: int = 0
+        self._last_reconnect_ts: float = 0.0
+        self._reconnect_cooldown_sec: float = 5.0
+        self._retry_max_attempts: int = 3
+        self._retry_base_delay_sec: float = 0.25
+        self._retry_jitter_sec: float = 0.1
         self._opend_manager: Any = None
         self._quote_ctx: Any = None
         self._trade_ctx: Any = None
@@ -483,6 +500,90 @@ class MoomooClient:
             return None
         buying_power = cls._parse_finite_float(df_info.get("power", None))
         return cash, total_equity, buying_power
+
+    def _reset_trade_context(self) -> None:
+        """Safely closes and clears the cached OpenSecTradeContext so next call recreates it."""
+        ctx = self._trade_ctx
+        self._trade_ctx = None
+        if ctx is not None:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+
+    def _compute_backoff_delay(self, attempt: int) -> float:
+        """Compute exponential backoff delay with jitter for 1-based attempt index."""
+        base = max(0.0, float(getattr(self, "_retry_base_delay_sec", 0.25)))
+        jitter_max = max(0.0, float(getattr(self, "_retry_jitter_sec", 0.1)))
+        delay = base * (2 ** max(0, attempt - 1))
+        if jitter_max > 0:
+            delay += random.uniform(0.0, jitter_max)
+        return delay
+
+    def _retry_opend_call(
+        self,
+        fn: Any,
+        operation_name: str,
+        max_attempts: Optional[int] = None,
+    ) -> Tuple[Any, Any, Optional[str]]:
+        """Execute an OpenD SDK call with bounded exponential backoff + jitter on transient errors."""
+        attempts = max(1, int(max_attempts or getattr(self, "_retry_max_attempts", 3)))
+        last_ret = -1
+        last_data: Any = None
+        last_err: Optional[str] = None
+        for attempt in range(1, attempts + 1):
+            try:
+                ret_code, data = fn()
+                if ret_code == RET_OK:
+                    return ret_code, data, None
+                last_ret = ret_code
+                last_data = data
+                last_err = f"{operation_name} returned ret_code={ret_code}: {data}"
+                logger.warning(
+                    "OpenD %s failed (attempt %d/%d, ret=%s): %s",
+                    operation_name, attempt, attempts, ret_code, data
+                )
+            except Exception as exc:
+                last_ret = -1
+                last_data = None
+                last_err = f"{operation_name} exception: {exc}"
+                logger.warning(
+                    "OpenD %s raised exception (attempt %d/%d): %s",
+                    operation_name, attempt, attempts, exc
+                )
+            if attempt < attempts:
+                delay = self._compute_backoff_delay(attempt)
+                if delay > 0:
+                    time.sleep(delay)
+        return last_ret, last_data, last_err
+
+    def _attempt_auto_recovery(self, reason: str) -> bool:
+        """Reset broken trade context and attempt reconnect, rate-limited by cooldown."""
+        now = time.monotonic()
+        cooldown = max(0.0, float(getattr(self, "_reconnect_cooldown_sec", 5.0)))
+        last_ts = float(getattr(self, "_last_reconnect_ts", 0.0))
+        if last_ts > 0 and (now - last_ts) < cooldown:
+            logger.debug("Skipping OpenD auto-reconnect (cooldown active, reason=%s)", reason)
+            return False
+        self._last_reconnect_ts = now
+        logger.warning("Triggering OpenD auto-recovery reconnect (reason: %s)", reason)
+        self._reset_trade_context()
+        try:
+            return bool(self.connect())
+        except Exception as exc:
+            logger.error("OpenD auto-recovery reconnect failed: %s", exc)
+            return False
+
+    def get_positions_meta(self) -> Dict[str, Any]:
+        """Returns explicit stale/fresh metadata for the latest position query result."""
+        return {
+            "stale": bool(getattr(self, "_positions_stale", False)),
+            "is_stale": bool(getattr(self, "_positions_stale", False)),
+            "stale_reason": getattr(self, "_positions_stale_reason", None),
+            "cached_at": getattr(self, "_positions_cached_at", None),
+            "last_good_at": getattr(self, "_positions_last_good_at", None),
+            "consecutive_failures": int(getattr(self, "_consecutive_position_failures", 0)),
+        }
 
     def get_trade_context(self) -> Any:
         """Returns or creates a shared OpenSecTradeContext for paper trading execution."""
@@ -963,13 +1064,16 @@ class MoomooClient:
                             account_env = str(target_row.get("trd_env", self.trd_env)).strip()
                             env_val = TrdEnv.REAL if account_env == "REAL" else TrdEnv.SIMULATE
 
-                            # Query account financial details with cache refresh for fresh broker values
+                            # Query account financial details with bounded retry/backoff for transient errors
                             acc_num = int(real_acc_id) if real_acc_id.isdigit() else 0
-                            ret_info, df_info = ctx.accinfo_query(
-                                trd_env=env_val,
-                                acc_id=acc_num,
-                                currency="USD",
-                                refresh_cache=True
+                            ret_info, df_info, _ = self._retry_opend_call(
+                                lambda: ctx.accinfo_query(
+                                    trd_env=env_val,
+                                    acc_id=acc_num,
+                                    currency="USD",
+                                    refresh_cache=True
+                                ),
+                                "accinfo_query"
                             )
                             balances = self._extract_account_balances(df_info) if ret_info == RET_OK else None
                             if balances is not None:
@@ -1100,11 +1204,14 @@ class MoomooClient:
                 is_encrypt=self.is_encrypt
             )
             acc_num = int(clean_id) if clean_id.isdigit() else 0
-            ret_info, df_info = ctx.accinfo_query(
-                trd_env=env_val,
-                acc_id=acc_num,
-                currency="USD",
-                refresh_cache=True
+            ret_info, df_info, _ = self._retry_opend_call(
+                lambda: ctx.accinfo_query(
+                    trd_env=env_val,
+                    acc_id=acc_num,
+                    currency="USD",
+                    refresh_cache=True
+                ),
+                "accinfo_query"
             )
             balances = self._extract_account_balances(df_info) if ret_info == RET_OK else None
             if balances is not None:
@@ -1149,50 +1256,130 @@ class MoomooClient:
             return None
         return self._total_equity
 
-    def query_positions(self) -> List[Dict[str, Any]]:
-        """Queries active stock positions from Moomoo OpenD Paper Trading with cached fallback."""
-        if not self._connected:
-            return list(getattr(self, '_last_positions', []))
+    def _parse_positions_df(self, df_pos: Any) -> List[Dict[str, Any]]:
+        """Convert OpenD position_list_query DataFrame into normalized position dicts."""
+        positions: List[Dict[str, Any]] = []
+        if df_pos is not None and not df_pos.empty:
+            for _, row in df_pos.iterrows():
+                positions.append({
+                    "position_id": str(row.get("position_id", "")),
+                    "code": str(row.get("code", "")),
+                    "stock_name": str(row.get("stock_name", "")),
+                    "qty": int(row.get("qty", 0)),
+                    "can_sell_qty": int(row.get("can_sell_qty", 0)),
+                    "cost_price": float(row.get("cost_price", 0.0)),
+                    "nominal_price": float(row.get("nominal_price", 0.0)),
+                    "pl_val": float(row.get("pl_val", 0.0)),
+                    "pl_ratio": float(row.get("pl_ratio", 0.0))
+                })
+        return positions
+
+    def _mark_positions_stale(self, reason: str) -> List[Dict[str, Any]]:
+        """Record stale fallback metadata and return cached positions."""
+        logger.warning("OpenD position_list_query falling back to last known positions: %s", reason)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._positions_stale = True
+        self._positions_stale_reason = reason
+        self._positions_cached_at = now_iso
+        return list(getattr(self, "_last_positions", []))
+
+    def _record_positions_success(self, df_pos: Any) -> List[Dict[str, Any]]:
+        """Update live position cache and clear stale flags after a successful query."""
+        positions = self._parse_positions_df(df_pos)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._last_positions = positions
+        self._consecutive_position_failures = 0
+        self._positions_stale = False
+        self._positions_stale_reason = None
+        self._positions_last_good_at = now_iso
+        self._positions_cached_at = now_iso
+        self._positions_cache_ts = time.monotonic()
+        return list(positions)
+
+    def _execute_positions_query(self) -> List[Dict[str, Any]]:
+        """Execute position_list_query with auto-recovery, context reset, and retry/backoff."""
         if self.trd_env != "SIMULATE":
             raise SimulateOnlySecurityError("FATAL: Live trading position queries prohibited.")
+
+        if not self._connected:
+            recovered = self._attempt_auto_recovery("OpenD disconnected")
+            if not recovered or not self._connected:
+                reason = self._last_error or f"OpenD disconnected ({self._last_status})"
+                return self._mark_positions_stale(reason)
+
         ctx = self.get_trade_context()
         if ctx is None:
-            return list(getattr(self, '_last_positions', []))
-        try:
-            acc_num = int(self._account_id) if self._account_id and str(self._account_id).isdigit() else 0
-            ret_code, df_pos = ctx.position_list_query(
-                trd_env=TrdEnv.SIMULATE if TrdEnv else "SIMULATE",
+            recovered = self._attempt_auto_recovery("OpenSecTradeContext unavailable")
+            ctx = self.get_trade_context() if recovered else None
+            if ctx is None:
+                return self._mark_positions_stale(self._last_error or "OpenSecTradeContext unavailable")
+
+        acc_num = int(self._account_id) if self._account_id and str(self._account_id).isdigit() else 0
+        env_val = TrdEnv.SIMULATE if TrdEnv else "SIMULATE"
+
+        def _do_query():
+            active_ctx = self.get_trade_context()
+            if active_ctx is None:
+                raise RuntimeError("OpenSecTradeContext unavailable")
+            return active_ctx.position_list_query(
+                trd_env=env_val,
                 acc_id=acc_num,
                 refresh_cache=True
             )
-            if ret_code == RET_OK:
-                positions = []
-                if df_pos is not None and not df_pos.empty:
-                    for _, row in df_pos.iterrows():
-                        positions.append({
-                            "position_id": str(row.get("position_id", "")),
-                            "code": str(row.get("code", "")),
-                            "stock_name": str(row.get("stock_name", "")),
-                            "qty": int(row.get("qty", 0)),
-                            "can_sell_qty": int(row.get("can_sell_qty", 0)),
-                            "cost_price": float(row.get("cost_price", 0.0)),
-                            "nominal_price": float(row.get("nominal_price", 0.0)),
-                            "pl_val": float(row.get("pl_val", 0.0)),
-                            "pl_ratio": float(row.get("pl_ratio", 0.0))
-                        })
-                self._last_positions = positions
-                return positions
 
-            # Transient OpenD non-OK error: fallback to last known positions
-            logger.warning("OpenD position_list_query non-OK ret_code=%s; falling back to last known positions", ret_code)
-            if hasattr(self, '_last_positions') and self._last_positions:
+        ret_code, df_pos, err_msg = self._retry_opend_call(_do_query, "position_list_query")
+        if ret_code == RET_OK:
+            return self._record_positions_success(df_pos)
+
+        # Transient retries exhausted: reset broken context and attempt auto-recovery
+        self._consecutive_position_failures += 1
+        reason = err_msg or f"OpenD position_list_query failed (ret_code={ret_code})"
+        logger.warning(
+            "OpenD position_list_query failed after retries (consecutive=%d): %s",
+            self._consecutive_position_failures, reason
+        )
+        self._reset_trade_context()
+
+        if self._attempt_auto_recovery(reason):
+            ret_rec, df_rec, err_rec = self._retry_opend_call(_do_query, "position_list_query_post_recovery", max_attempts=2)
+            if ret_rec == RET_OK:
+                return self._record_positions_success(df_rec)
+            reason = err_rec or reason
+
+        return self._mark_positions_stale(reason)
+
+    def query_positions(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        """Queries active stock positions with single-flight coalescing, short TTL, auto-recovery, and stale marking."""
+        if self.trd_env != "SIMULATE":
+            raise SimulateOnlySecurityError("FATAL: Live trading position queries prohibited.")
+
+        with self._positions_cond:
+            ttl = max(0.0, float(getattr(self, "_positions_cache_ttl", 2.0)))
+            if (
+                not force_refresh
+                and not self._positions_stale
+                and self._positions_cache_ts > 0
+                and (time.monotonic() - self._positions_cache_ts) < ttl
+            ):
                 return list(self._last_positions)
-            return []
-        except Exception as e:
-            logger.error("Error querying positions from OpenD: %s", e)
-            if hasattr(self, '_last_positions') and self._last_positions:
+
+            if self._positions_inflight:
+                entry_seq = self._positions_flight_seq
+                self._positions_cond.wait_for(
+                    lambda: (not self._positions_inflight) or (self._positions_flight_seq != entry_seq),
+                    timeout=15.0
+                )
                 return list(self._last_positions)
-            return []
+
+            self._positions_inflight = True
+
+        try:
+            return self._execute_positions_query()
+        finally:
+            with self._positions_cond:
+                self._positions_flight_seq += 1
+                self._positions_inflight = False
+                self._positions_cond.notify_all()
 
     def query_orders(self) -> List[Dict[str, Any]]:
         """Queries pending and active orders from Moomoo OpenD Paper Trading."""
