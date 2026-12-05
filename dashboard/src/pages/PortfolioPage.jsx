@@ -253,7 +253,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     : Number((totalGrossRealizedPl - totalRealizedFees).toFixed(2));
   const totalNetRealizedPlPct = Number(closedTradesSummary.total_net_realized_pnl_pct || 0);
   const isPositiveRealizedNet = totalNetRealizedPl >= 0;
-  const todayUnrealizedPl = Number(summary.today_unrealized_pl || 0);
+  const todayNetUnrealizedPl = summary.today_net_unrealized_pl !== undefined
+    ? Number(summary.today_net_unrealized_pl)
+    : Number(summary.today_unrealized_pl || 0);
   const todayNetRealizedPl = Number(closedTradesSummary.today_net_realized_pnl || 0);
 
   return (
@@ -469,13 +471,13 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 variant="caption"
                 data-testid="today-unrealized-pnl"
                 sx={{
-                  color: todayUnrealizedPl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                  color: todayNetUnrealizedPl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
                   fontWeight: 600,
                   mt: 0.25,
                   display: 'block',
                 }}
               >
-                Today Unrealized: {formatCurrency(todayUnrealizedPl, true)}
+                Today Net Unrealized: {formatCurrency(todayNetUnrealizedPl, true)}
               </Typography>
             </CardContent>
           </Card>
@@ -542,7 +544,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                   display: 'block',
                 }}
               >
-                Today Realized: {formatCurrency(todayNetRealizedPl, true)}
+                Today Net Realized: {formatCurrency(todayNetRealizedPl, true)}
                 {Number(data?.summary?.closed_today_count || 0) > 0 && (
                   <> | Broker: {formatCurrency(Number(data?.summary?.today_broker_pl || 0), true)}</>
                 )}

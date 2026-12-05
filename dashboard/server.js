@@ -1621,6 +1621,7 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
                 unrealized_pl: plVal,
                 unrealized_pl_pct: plPct,
                 today_pl_val: todayPlVal,
+                today_net_pl_val: Number((todayPlVal - estimatedFees).toFixed(2)),
                 estimated_fees: estimatedFees,
                 buy_fee: feeDetails.buyFee,
                 sell_fee: feeDetails.estSellFee,
@@ -1640,6 +1641,8 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
         totalPlVal = Number(totalPlVal.toFixed(2));
         const totalEstimatedFeesVal = Number(totalEstimatedFees.toFixed(2));
         const totalNetPl = Number((totalPlVal - totalEstimatedFeesVal).toFixed(2));
+        const todayGrossUnrealizedPl = Number(totalTodayUnrealizedPl.toFixed(2));
+        const todayNetUnrealizedPl = Number((todayGrossUnrealizedPl - totalEstimatedFeesVal).toFixed(2));
         const totalPlPct = totalCostBasis > 0 ? Number(((totalPlVal / totalCostBasis) * 100).toFixed(2)) : 0;
         const totalNetPlPct = totalCostBasis > 0 ? Number(((totalNetPl / totalCostBasis) * 100).toFixed(2)) : 0;
 
@@ -1655,7 +1658,9 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
                 net_asset_value: netAssetValue,
                 total_unrealized_pl: totalPlVal,
                 total_gross_pl: totalPlVal,
-                today_unrealized_pl: Number(totalTodayUnrealizedPl.toFixed(2)),
+                today_gross_unrealized_pl: todayGrossUnrealizedPl,
+                today_net_unrealized_pl: todayNetUnrealizedPl,
+                today_unrealized_pl: todayNetUnrealizedPl,
                 total_estimated_fees: totalEstimatedFeesVal,
                 total_net_pl: totalNetPl,
                 total_pl_pct: totalPlPct,
