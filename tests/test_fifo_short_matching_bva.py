@@ -206,6 +206,23 @@ class TestMoomooQueryPositionsConcurrency(unittest.TestCase):
         client._account_id = "3123530"
         client._last_positions = []
         client._last_positions_ts = 0.0
+        client._positions_stale = False
+        client._positions_stale_reason = None
+        client._positions_cached_at = None
+        client._positions_last_good_at = None
+        client._positions_cache_ts = 0.0
+        client._positions_cache_ttl = 2.0
+        client._query_lock = threading.Lock()
+        client._positions_inflight = False
+        client._positions_cond = threading.Condition(client._query_lock)
+        client._positions_flight_seq = 0
+        client._consecutive_position_failures = 0
+        client._last_reconnect_ts = 0.0
+        client._reconnect_cooldown_sec = 5.0
+        client._retry_max_attempts = 3
+        client._retry_base_delay_sec = 0.01
+        client._retry_jitter_sec = 0.0
+        client._last_error = None
         return client
 
     def test_regression_query_positions_serialized_and_cached(self):

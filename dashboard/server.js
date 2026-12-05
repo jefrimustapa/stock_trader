@@ -1467,43 +1467,70 @@ app.post('/api/trade/exit-request', authenticateDashboard, async (req, res) => {
 });
 
 let lastKnownPortfolio = null;
+let portfolioCache = null;
+let inFlightPortfolioPromise = null;
+const PORTFOLIO_CACHE_TTL_MS = 2000;
+
+async function fetchPortfolioFromBridge(targetUrl) {
+    let bridgePositionsError = null;
+
+    const [posRes, accRes] = await Promise.all([
+        axios.get(`${targetUrl}/api/v1/trade/positions`, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 5000
+        }).catch(e => {
+            bridgePositionsError = e.message;
+            return { data: { positions: null, opend_status: 'DISCONNECTED', error: e.message } };
+        }),
+        axios.get(`${targetUrl}/api/v1/trade/accounts`, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 5000
+        }).catch(e => ({ data: { accounts: [], current_account_id: 'N/A' } }))
+    ]);
+
+    const rawPositions = posRes.data?.positions;
+    const opendStatus = posRes.data?.opend_status || 'UNKNOWN';
+    const bridgeStale = Boolean(posRes.data?.stale || posRes.data?.is_stale);
+    const staleReason = posRes.data?.stale_reason || bridgePositionsError || posRes.data?.error || (opendStatus === 'DISCONNECTED' ? 'OpenD disconnected' : null);
+    const hasTransientError = Boolean(bridgePositionsError || posRes.data?.error || rawPositions === null || opendStatus === 'DISCONNECTED' || bridgeStale);
+
+    // Fallback to lastKnownPortfolio if transient error occurs and cached data exists
+    if (hasTransientError && lastKnownPortfolio) {
+        return {
+            ...lastKnownPortfolio,
+            opend_status: opendStatus,
+            stale: true,
+            is_stale: true,
+            stale_reason: staleReason || 'OpenD disconnected',
+            cached_at: posRes.data?.cached_at || lastKnownPortfolio.cached_at || null,
+            last_good_at: posRes.data?.last_good_at || lastKnownPortfolio.last_good_at || null,
+            updated_at: new Date().toISOString()
+        };
+    }
+
+    return { posRes, accRes, rawPositions, opendStatus, bridgeStale, staleReason, hasTransientError };
+}
 
 app.get('/api/portfolio', authenticateDashboard, async (req, res) => {
     try {
         if (!BRIDGE_SERVICE_TOKEN) {
             return res.status(500).json({ error: 'Bridge service token is not configured' });
         }
+        const forceRefresh = req.query?.refresh === 'true' || req.query?.force === 'true';
+        if (!forceRefresh && portfolioCache && !portfolioCache.payload?.is_stale && (Date.now() - portfolioCache.fetchedAt) < PORTFOLIO_CACHE_TTL_MS) {
+            return res.json(portfolioCache.payload);
+        }
         const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
-        let bridgePositionsError = null;
-
-        const [posRes, accRes] = await Promise.all([
-            axios.get(`${targetUrl}/api/v1/trade/positions`, {
-                headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
-                timeout: 5000
-            }).catch(e => {
-                bridgePositionsError = e.message;
-                return { data: { positions: null, opend_status: 'DISCONNECTED', error: e.message } };
-            }),
-            axios.get(`${targetUrl}/api/v1/trade/accounts`, {
-                headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
-                timeout: 5000
-            }).catch(e => ({ data: { accounts: [], current_account_id: 'N/A' } }))
-        ]);
-
-        const rawPositions = posRes.data?.positions;
-        const opendStatus = posRes.data?.opend_status || 'UNKNOWN';
-        const hasTransientError = Boolean(bridgePositionsError || posRes.data?.error || rawPositions === null || opendStatus === 'DISCONNECTED');
-
-        // Fallback to lastKnownPortfolio if transient error occurs and cached data exists
-        if (hasTransientError && lastKnownPortfolio) {
-            return res.json({
-                ...lastKnownPortfolio,
-                opend_status: opendStatus,
-                is_stale: true,
-                stale_reason: bridgePositionsError || posRes.data?.error || 'OpenD disconnected',
-                updated_at: new Date().toISOString()
+        if (!inFlightPortfolioPromise) {
+            inFlightPortfolioPromise = fetchPortfolioFromBridge(targetUrl).finally(() => {
+                inFlightPortfolioPromise = null;
             });
         }
+        const bridgeResult = await inFlightPortfolioPromise;
+        if (bridgeResult && bridgeResult.positions && !bridgeResult.posRes) {
+            return res.json(bridgeResult);
+        }
+        const { posRes, accRes, rawPositions, opendStatus, staleReason, hasTransientError } = bridgeResult;
 
         const validPositionsList = Array.isArray(rawPositions) ? rawPositions : [];
 
@@ -1646,7 +1673,8 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
         const totalPlPct = totalCostBasis > 0 ? Number(((totalPlVal / totalCostBasis) * 100).toFixed(2)) : 0;
         const totalNetPlPct = totalCostBasis > 0 ? Number(((totalNetPl / totalCostBasis) * 100).toFixed(2)) : 0;
 
-        const payload = {
+        const nowIso = new Date().toISOString();
+        const basePayload = {
             opend_status: opendStatus,
             account_id: accRes.data?.current_account_id || (lastKnownPortfolio ? lastKnownPortfolio.account_id : '3123530'),
             env: accRes.data?.env || (lastKnownPortfolio ? lastKnownPortfolio.env : 'SIMULATE'),
@@ -1671,17 +1699,37 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
             },
             positions,
             closed_today_positions: closedTodayPositions,
+            cached_at: posRes.data?.cached_at || nowIso,
+            updated_at: nowIso
+        };
+
+        if (hasTransientError) {
+            return res.json({
+                ...basePayload,
+                stale: true,
+                is_stale: true,
+                stale_reason: staleReason || 'OpenD stale cache',
+                last_good_at: posRes.data?.last_good_at || lastKnownPortfolio?.last_good_at || null
+            });
+        }
+
+        const payload = {
+            ...basePayload,
+            stale: false,
             is_stale: false,
-            updated_at: new Date().toISOString()
+            stale_reason: null,
+            last_good_at: posRes.data?.last_good_at || nowIso
         };
 
         lastKnownPortfolio = payload;
+        portfolioCache = { payload, fetchedAt: Date.now() };
         return res.json(payload);
     } catch (err) {
         console.error('[Dashboard] Error fetching portfolio:', err.message);
         if (lastKnownPortfolio) {
             return res.json({
                 ...lastKnownPortfolio,
+                stale: true,
                 is_stale: true,
                 stale_reason: err.message,
                 updated_at: new Date().toISOString()

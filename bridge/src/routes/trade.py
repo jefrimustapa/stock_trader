@@ -232,6 +232,7 @@ def get_positions(caller: str = Depends(authenticate_request)):
     client = get_moomoo_client()
     raw_positions = client.query_positions()
     opend_status = client.get_connection_status()
+    pos_meta = client.get_positions_meta() if hasattr(client, "get_positions_meta") else {}
 
     from ..agent_pipeline import get_agent_pipeline
     pipeline = get_agent_pipeline()
@@ -267,6 +268,11 @@ def get_positions(caller: str = Depends(authenticate_request)):
 
     return {
         "opend_status": opend_status,
+        "stale": bool(pos_meta.get("stale", False)),
+        "is_stale": bool(pos_meta.get("is_stale", False)),
+        "stale_reason": pos_meta.get("stale_reason"),
+        "cached_at": pos_meta.get("cached_at"),
+        "last_good_at": pos_meta.get("last_good_at"),
         "positions": enriched_positions
     }
 
