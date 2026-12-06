@@ -159,9 +159,14 @@ export function App() {
 
   useEffect(() => {
     const handleSessionExpired = () => setSessionExpired(true);
+    const handleSessionRecovered = () => setSessionExpired(false);
     if (typeof window !== 'undefined') {
       window.addEventListener('auth-session-expired', handleSessionExpired);
-      return () => window.removeEventListener('auth-session-expired', handleSessionExpired);
+      window.addEventListener('auth-session-recovered', handleSessionRecovered);
+      return () => {
+        window.removeEventListener('auth-session-expired', handleSessionExpired);
+        window.removeEventListener('auth-session-recovered', handleSessionRecovered);
+      };
     }
   }, []);
 
