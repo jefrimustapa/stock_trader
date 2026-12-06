@@ -803,6 +803,7 @@ export function AgentsPage({ screenerConfig }) {
                     title: 'L1 INTELLIGENCE',
                     agent: 'Tariq & Nawwar',
                     token: sneatTokens.info,
+                    outputCount: latestCycle?.passed_l1 ?? 0,
                     outputLabel: tradingEnabled ? `${latestCycle?.passed_l1 ?? 0} Passed` : 'DISABLED',
                   },
                   {
@@ -810,6 +811,7 @@ export function AgentsPage({ screenerConfig }) {
                     title: 'L2 STRATEGY & PORTFOLIO',
                     agent: 'Haziq (Lead)',
                     token: sneatTokens.primary,
+                    outputCount: latestCycle?.passed_l2 ?? 0,
                     outputLabel: tradingEnabled ? `${latestCycle?.passed_l2 ?? 0} Passed` : 'DISABLED',
                   },
                   {
@@ -817,6 +819,7 @@ export function AgentsPage({ screenerConfig }) {
                     title: 'L3 RISK AUDIT',
                     agent: 'Danial & 8 Hard Rules',
                     token: sneatTokens.warning,
+                    outputCount: latestCycle?.passed_l3 ?? 0,
                     outputLabel: tradingEnabled ? `${latestCycle?.passed_l3 ?? 0} Passed` : 'DISABLED',
                   },
                   {
@@ -825,12 +828,21 @@ export function AgentsPage({ screenerConfig }) {
                     agent: 'Moomoo OpenD Paper',
                     token: sneatTokens.success,
                     chipId: 'chip-pipeline-l4-status',
+                    outputCount: latestCycle?.orders_placed ?? orders.length,
+                    isMonitorOnly: tradingEnabled && pauseBuying,
                     outputLabel: !tradingEnabled
                       ? 'DISABLED'
                       : (pauseBuying ? 'Monitor-Only' : `${latestCycle?.orders_placed ?? orders.length} Orders`),
-                    outputBg: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
                   },
-                ].map((stage) => (
+                ].map((stage) => {
+                  const outputChipSx = !tradingEnabled
+                    ? { bgcolor: '#8592a3', color: '#fff' }
+                    : stage.isMonitorOnly
+                      ? { bgcolor: 'transparent', border: '1px solid', borderColor: sneatTokens.warning.main, color: sneatTokens.warning.main }
+                      : stage.outputCount > 0
+                        ? { bgcolor: sneatTokens.success.main, color: '#fff' }
+                        : { bgcolor: 'transparent', border: '1px solid', borderColor: 'divider', color: 'text.primary' };
+                  return (
                   <Paper
                     key={stage.key}
                     data-testid={`stage-${stage.key}-flows`}
@@ -872,14 +884,14 @@ export function AgentsPage({ screenerConfig }) {
                       size="small"
                       sx={{
                         ...pipelinePillSx,
-                        bgcolor: stage.outputBg || (tradingEnabled ? stage.token.main : '#8592a3'),
-                        color: '#fff',
+                        ...outputChipSx,
                       }}
                     />
                     {renderStageFlowPill(stage.key, 'buying')}
                     {renderStageFlowPill(stage.key, 'selling')}
                   </Paper>
-                ))}
+                  );
+                })}
               </Box>
             </CardContent>
           </Card>
