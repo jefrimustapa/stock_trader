@@ -497,7 +497,7 @@ export function AgentsPage({ screenerConfig }) {
               MONITOR-ONLY MODE ACTIVE (BUYING PAUSED)
             </Typography>
             <Typography variant="body2" sx={{ mt: 0.25 }}>
-              New stock buying is currently paused by the user. Agents L1-L4 execute technical &amp; sentiment analysis only and monitor existing portfolio holdings.
+              New stock buying is currently paused by the user. L0 Screener is disabled/halted; Bridge L4 portfolio monitoring and Exit Sentinel selling remain active.
             </Typography>
           </Box>
         </Alert>
@@ -648,12 +648,12 @@ export function AgentsPage({ screenerConfig }) {
                 borderRadius: 2,
                 bgcolor: 'action.hover',
                 border: '1px solid',
-                borderColor: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : 'divider'),
-                opacity: tradingEnabled ? 1 : 0.65,
+                borderColor: !tradingEnabled || pauseBuying ? '#8592a3' : 'divider',
+                opacity: !tradingEnabled || pauseBuying ? 0.65 : 1,
                 textAlign: 'center',
               }}
             >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: !tradingEnabled ? '#8592a3' : 'text.secondary', display: 'block' }}>
+              <Typography variant="caption" sx={{ fontWeight: 700, color: !tradingEnabled || pauseBuying ? '#8592a3' : 'text.secondary', display: 'block' }}>
                 L0 SCREENER
               </Typography>
               <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
@@ -665,22 +665,22 @@ export function AgentsPage({ screenerConfig }) {
                   !tradingEnabled
                     ? `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (DISABLED)`
                     : (pauseBuying
-                      ? `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (PAUSED)`
+                      ? `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (DISABLED - PAUSED)`
                       : `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (ACTIVE)`)
                 }
                 size="small"
                 sx={{
                   mt: 1,
                   fontWeight: 700,
-                  bgcolor: !tradingEnabled ? 'rgba(133, 146, 163, 0.2)' : (pauseBuying ? sneatTokens.warning.soft : 'action.selected'),
-                  color: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : 'text.primary'),
-                  border: !tradingEnabled ? '1px solid #8592a3' : (pauseBuying ? `1px solid ${sneatTokens.warning.main}` : undefined),
+                  bgcolor: !tradingEnabled || pauseBuying ? 'rgba(133, 146, 163, 0.2)' : 'action.selected',
+                  color: !tradingEnabled || pauseBuying ? '#8592a3' : 'text.primary',
+                  border: !tradingEnabled || pauseBuying ? '1px solid #8592a3' : undefined,
                 }}
               />
             </Paper>
 
             {/* Arrow L0 -> L1 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: tradingEnabled ? sneatTokens.primary.main : '#8592a3' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: !tradingEnabled || pauseBuying ? '#8592a3' : sneatTokens.primary.main }}>
               <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
               <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
             </Box>

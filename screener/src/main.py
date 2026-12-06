@@ -481,6 +481,13 @@ def main():
                         break
                     time.sleep(1)
                 continue
+            if active_cfg.get("pause_buying", False):
+                logger.info("Pause Buying is active (pause_buying=True). Skipping L0 market universe scan cycle and watchlist generation.")
+                for _ in range(interval):
+                    if not running:
+                        break
+                    time.sleep(1)
+                continue
 
             logger.info("Starting market universe scan cycle...")
             logger.info(
