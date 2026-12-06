@@ -8,9 +8,9 @@ import {
   Paper,
   Chip,
   LinearProgress,
-  Alert,
 } from '@mui/material';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
+import PauseCircleOutlineIcon from '@mui/icons-material/PauseCircleOutline';
 import FilterAltIcon from '@mui/icons-material/FilterAlt';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
@@ -78,6 +78,10 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   const tradingEnabled = activeConfig?.trading_enabled !== undefined
     ? Boolean(activeConfig.trading_enabled)
     : (dataPayload?.trading_enabled !== undefined ? Boolean(dataPayload.trading_enabled) : true);
+  const pauseBuying = activeConfig?.pause_buying !== undefined
+    ? Boolean(activeConfig.pause_buying)
+    : (dataPayload?.pause_buying !== undefined ? Boolean(dataPayload.pause_buying) : false);
+  const isL0Disabled = !tradingEnabled || pauseBuying;
 
   const watchlist = dataPayload?.watchlist || {};
   const funnel = watchlist.funnel || {};
@@ -122,7 +126,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   });
 
   useEffect(() => {
-    if (!tradingEnabled) {
+    if (isL0Disabled) {
       return undefined;
     }
 
@@ -152,7 +156,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [tradingEnabled, watchlist.generated_at, watchlist.data_as_of, dataPayload?.timestamp, onRefresh]);
+  }, [isL0Disabled, watchlist.generated_at, watchlist.data_as_of, dataPayload?.timestamp, onRefresh]);
 
   const countdownMinutes = Math.floor(secondsLeft / 60);
   const countdownSeconds = secondsLeft % 60;
@@ -226,24 +230,6 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
         configError={error}
       />
 
-      {/* Trading Disabled Banner */}
-      {!tradingEnabled && (
-        <Alert
-          id="alert-l0-trading-disabled"
-          severity="warning"
-          icon={<PowerSettingsNewIcon />}
-          sx={{
-            borderRadius: '10px',
-            border: '1px solid #8592a3',
-            backgroundColor: 'rgba(133, 146, 163, 0.12)',
-            color: 'text.primary',
-            '& .MuiAlert-icon': { color: '#8592a3' },
-          }}
-        >
-          <strong>TRADING: OFF (DISABLED)</strong> — Master Trading Switch is OFF. L0 market screening, countdown refresh, and watchlist generation are halted.
-        </Alert>
-      )}
-
       {/* Countdown Card / Bar until Next Watchlist */}
       <Paper
         id="card-watchlist-countdown"
@@ -251,8 +237,8 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
         sx={{
           p: { xs: 2, sm: 2.5 },
           borderRadius: '10px',
-          border: (t) => `1px solid ${!tradingEnabled ? '#8592a3' : t.palette.divider}`,
-          backgroundColor: (t) => !tradingEnabled
+          border: (t) => `1px solid ${isL0Disabled ? '#8592a3' : t.palette.divider}`,
+          backgroundColor: (t) => isL0Disabled
             ? 'rgba(133, 146, 163, 0.08)'
             : (t.palette.mode === 'dark' ? 'rgba(255, 171, 0, 0.06)' : 'rgba(255, 171, 0, 0.04)'),
           display: 'flex',
@@ -260,7 +246,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
           alignItems: { xs: 'flex-start', md: 'center' },
           justifyContent: 'space-between',
           gap: 2,
-          opacity: tradingEnabled ? 1 : 0.85,
+          opacity: isL0Disabled ? 0.85 : 1,
         }}
       >
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
@@ -269,14 +255,14 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
               width: 48,
               height: 48,
               borderRadius: '10px',
-              backgroundColor: !tradingEnabled
+              backgroundColor: isL0Disabled
                 ? 'rgba(133, 146, 163, 0.18)'
                 : (isSwingMode ? 'rgba(105, 108, 255, 0.16)' : sneatTokens.warning.soft),
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: !tradingEnabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
-              boxShadow: !tradingEnabled
+              color: isL0Disabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
+              boxShadow: isL0Disabled
                 ? 'none'
                 : (isSwingMode ? '0 4px 12px 0 rgba(105, 108, 255, 0.25)' : '0 4px 12px 0 rgba(255, 171, 0, 0.25)'),
               flexShrink: 0,
@@ -284,15 +270,19 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
           >
             {!tradingEnabled
               ? <PowerSettingsNewIcon sx={{ fontSize: 26 }} />
-              : (isSwingMode ? <ShowChartIcon sx={{ fontSize: 26 }} /> : <TimerOutlinedIcon sx={{ fontSize: 26 }} />)}
+              : (pauseBuying
+                ? <PauseCircleOutlineIcon sx={{ fontSize: 26 }} />
+                : (isSwingMode ? <ShowChartIcon sx={{ fontSize: 26 }} /> : <TimerOutlinedIcon sx={{ fontSize: 26 }} />))}
           </Box>
           <Box>
             <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase' }}>
               {!tradingEnabled
                 ? 'L0 Screener Halted (Master Trading Switch OFF)'
-                : (isSwingMode
-                  ? 'Scheduled & Adaptive Top-Down L0 Radar (Swing Trading)'
-                  : 'L0 Screener Scan Countdown (5-Minute / 300s Cycle)')}
+                : (pauseBuying
+                  ? 'L0 Screener Disabled (Pause Buying Active)'
+                  : (isSwingMode
+                    ? 'Scheduled & Adaptive Top-Down L0 Radar (Swing Trading)'
+                    : 'L0 Screener Scan Countdown (5-Minute / 300s Cycle)'))}
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.5, mt: 0.2 }}>
               <Typography
@@ -300,19 +290,21 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
                 variant="h4"
                 sx={{
                   fontWeight: 800,
-                  color: !tradingEnabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
+                  color: isL0Disabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
                   fontFamily: 'monospace',
                   letterSpacing: 1,
                   lineHeight: 1,
                   fontSize: { xs: '1.45rem', sm: '1.85rem' },
                 }}
               >
-                {!tradingEnabled ? 'DISABLED' : (isSwingMode ? '09:00, 13:00, 16:30 NY' : countdownFormatted)}
+                {isL0Disabled ? 'DISABLED' : (isSwingMode ? '09:00, 13:00, 16:30 NY' : countdownFormatted)}
               </Typography>
               <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 600 }}>
                 {!tradingEnabled
                   ? 'L0 screening & countdown paused until Trading is switched ON'
-                  : (isSwingMode ? '4H/Daily structure schedule + 1H zone trigger' : 'until next watchlist refresh')}
+                  : (pauseBuying
+                    ? 'L0 screening & watchlist generation halted while Pause Buying is ON (L4 monitoring active)'
+                    : (isSwingMode ? '4H/Daily structure schedule + 1H zone trigger' : 'until next watchlist refresh'))}
               </Typography>
             </Box>
             <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.4, display: 'block' }}>
@@ -324,25 +316,25 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
         <Box sx={{ width: { xs: '100%', md: 260 }, display: 'flex', flexDirection: 'column', gap: 0.8 }}>
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-              {!tradingEnabled ? 'L0 Screener Status' : (isSwingMode ? 'Top-Down Radar Status' : 'Scan cycle progress')}
+              {isL0Disabled ? 'L0 Screener Status' : (isSwingMode ? 'Top-Down Radar Status' : 'Scan cycle progress')}
             </Typography>
-            <Typography variant="caption" sx={{ color: !tradingEnabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main), fontWeight: 700 }}>
-              {!tradingEnabled ? 'DISABLED' : (isSwingMode ? 'ACTIVE (4H / 1H)' : `${countdownProgressPct}%`)}
+            <Typography variant="caption" sx={{ color: isL0Disabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main), fontWeight: 700 }}>
+              {isL0Disabled ? 'DISABLED' : (isSwingMode ? 'ACTIVE (4H / 1H)' : `${countdownProgressPct}%`)}
             </Typography>
           </Box>
           <LinearProgress
             variant="determinate"
-            value={!tradingEnabled ? 0 : (isSwingMode ? 100 : countdownProgressPct)}
+            value={isL0Disabled ? 0 : (isSwingMode ? 100 : countdownProgressPct)}
             sx={{
               height: 8,
               borderRadius: 4,
-              backgroundColor: (t) => !tradingEnabled
+              backgroundColor: (t) => isL0Disabled
                 ? 'rgba(133, 146, 163, 0.2)'
                 : (t.palette.mode === 'dark'
                   ? (isSwingMode ? 'rgba(105, 108, 255, 0.15)' : 'rgba(255, 171, 0, 0.15)')
                   : (isSwingMode ? 'rgba(105, 108, 255, 0.12)' : 'rgba(255, 171, 0, 0.12)')),
               '& .MuiLinearProgress-bar': {
-                backgroundColor: !tradingEnabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
+                backgroundColor: isL0Disabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
                 borderRadius: 4,
               },
             }}
