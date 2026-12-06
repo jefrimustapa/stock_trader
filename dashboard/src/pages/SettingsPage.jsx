@@ -50,6 +50,7 @@ const DEFAULT_CONFIG = {
   max_candidates_per_lane: 5,
   max_buying_power: 100000.0,
   agent_orders_per_page: 10,
+  agent_dispatch_interval_seconds: 60,
   trading_enabled: true,
 };
 
@@ -841,6 +842,7 @@ export function SettingsPage({
                             setConfig(data.config);
                             setOriginalConfig(data.config);
                           }
+                          if (onRefresh) onRefresh();
                         } catch (err) {
                           setErrorMsg('Error saving pagination configuration: ' + err.message);
                         } finally {
@@ -855,6 +857,126 @@ export function SettingsPage({
                       }}
                     >
                       Save Pagination Settings
+                    </Button>
+                  </Box>
+                </CardContent>
+              </Card>
+
+              {/* Agent Pipeline Dispatch Interval Card (HOM-544) */}
+              <Card sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mt: 3 }}>
+                <CardContent sx={{ p: 3 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2 }}>
+                    <TuneIcon sx={{ color: sneatTokens.primary.main }} />
+                    <Box>
+                      <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                        Agent Pipeline Dispatch Interval
+                      </Typography>
+                      <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                        Configure how often the Paperclip agent pipeline loop checks and dispatches L1–L4 cycles (10–3600 seconds). Takes effect live without container restart.
+                      </Typography>
+                    </Box>
+                  </Box>
+
+                  <Divider sx={{ my: 2 }} />
+
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1.5 }}>
+                    Quick Presets:
+                  </Typography>
+
+                  <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', mb: 2.5 }}>
+                    {[15, 30, 60, 120, 300].map((sec) => {
+                      const isSelected = Number(config.agent_dispatch_interval_seconds ?? 60) === sec;
+                      return (
+                        <Chip
+                          key={sec}
+                          id={`chip-dispatch-interval-${sec}`}
+                          label={`${sec}s`}
+                          clickable
+                          onClick={() => setConfig({ ...config, agent_dispatch_interval_seconds: sec })}
+                          sx={{
+                            fontWeight: 700,
+                            fontSize: '0.85rem',
+                            py: 2,
+                            px: 1.5,
+                            borderRadius: 2,
+                            backgroundColor: isSelected ? sneatTokens.primary.main : 'action.hover',
+                            color: isSelected ? '#FFFFFF' : 'text.primary',
+                            border: isSelected ? 'none' : '1px solid',
+                            borderColor: 'divider',
+                            '&:hover': {
+                              backgroundColor: isSelected ? sneatTokens.primary.main : sneatTokens.primary.soft,
+                            },
+                          }}
+                        />
+                      );
+                    })}
+                  </Box>
+
+                  <TextField
+                    id="inputAgentDispatchInterval"
+                    label="Dispatch Interval (seconds)"
+                    type="number"
+                    size="small"
+                    fullWidth
+                    value={config.agent_dispatch_interval_seconds ?? 60}
+                    onChange={(e) => setConfig({ ...config, agent_dispatch_interval_seconds: e.target.value })}
+                    inputProps={{ min: 10, max: 3600, step: 1 }}
+                    helperText="Allowed range: 10 to 3600 seconds (default: 60s)"
+                    sx={{ maxWidth: 320 }}
+                  />
+
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 3 }}>
+                    <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                      Current value: <strong id="displayAgentDispatchInterval">{config.agent_dispatch_interval_seconds ?? 60}</strong>s
+                    </Typography>
+
+                    <Button
+                      id="btnSaveDispatchInterval"
+                      variant="contained"
+                      color="primary"
+                      startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />}
+                      disabled={saving}
+                      onClick={async () => {
+                        const rawVal = Number(config.agent_dispatch_interval_seconds);
+                        if (!Number.isInteger(rawVal) || rawVal < 10 || rawVal > 3600) {
+                          setErrorMsg('Agent dispatch interval must be an integer between 10 and 3600 seconds.');
+                          return;
+                        }
+                        try {
+                          setSaving(true);
+                          setSuccessMsg('');
+                          setErrorMsg('');
+                          const res = await apiFetch('/api/screener/config', {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              agent_dispatch_interval_seconds: rawVal,
+                            }),
+                          });
+                          const data = await res.json();
+                          if (!res.ok) {
+                            throw new Error(data.error || `HTTP ${res.status}`);
+                          }
+                          setSuccessMsg(`Agent dispatch interval saved (${rawVal}s).`);
+                          if (data.config) {
+                            setConfig(data.config);
+                            setOriginalConfig(data.config);
+                          }
+                          if (onRefresh) onRefresh();
+                        } catch (err) {
+                          setErrorMsg('Error saving dispatch interval: ' + err.message);
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                      sx={{
+                        borderRadius: 2,
+                        px: 3,
+                        fontWeight: 700,
+                        textTransform: 'none',
+                      }}
+                    >
+                      Save Dispatch Interval
                     </Button>
                   </Box>
                 </CardContent>

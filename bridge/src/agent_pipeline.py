@@ -171,7 +171,42 @@ class AgentPipeline:
         self._earnings_cache: Dict[str, Any] = {}
         self._is_running: bool = False
         self._pipeline_lock = threading.Lock()
+        self._telemetry_lock = threading.Lock()
+        self._dispatch_telemetry: Dict[str, Any] = {
+            "loop_state": "starting",
+            "interval_seconds": BridgeConfig.get_agent_dispatch_interval_seconds(),
+            "last_dispatch_at": None,
+            "next_dispatch_at": None,
+        }
         self._init_db()
+
+    def update_dispatch_telemetry(
+        self,
+        loop_state: Optional[str] = None,
+        interval_seconds: Optional[int] = None,
+        last_dispatch_at: Optional[str] = None,
+        next_dispatch_at: Optional[str] = None,
+        clear_next_dispatch: bool = False,
+    ) -> None:
+        """Updates dispatch loop countdown telemetry in a thread-safe manner."""
+        with self._telemetry_lock:
+            if loop_state is not None:
+                self._dispatch_telemetry["loop_state"] = loop_state
+            if interval_seconds is not None:
+                self._dispatch_telemetry["interval_seconds"] = int(interval_seconds)
+            if last_dispatch_at is not None:
+                self._dispatch_telemetry["last_dispatch_at"] = last_dispatch_at
+            if clear_next_dispatch:
+                self._dispatch_telemetry["next_dispatch_at"] = None
+            elif next_dispatch_at is not None:
+                self._dispatch_telemetry["next_dispatch_at"] = next_dispatch_at
+
+    def get_dispatch_telemetry(self) -> Dict[str, Any]:
+        """Returns current dispatch loop countdown telemetry."""
+        with self._telemetry_lock:
+            snap = dict(self._dispatch_telemetry)
+        snap["interval_seconds"] = BridgeConfig.get_agent_dispatch_interval_seconds()
+        return snap
 
     def _get_connection(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1716,6 +1751,14 @@ class AgentPipeline:
         if not sym.startswith("US.") and "." not in sym:
             sym = f"US.{sym}"
 
+        if getattr(self, "dispatcher", None) and hasattr(self.dispatcher, "update_agent_state"):
+            self.dispatcher.update_agent_state(
+                agent_key,
+                status="completed",
+                reason=f"Deliberation submitted for {sym}",
+                cycle_id=cycle_id,
+            )
+
         with self._get_connection() as conn:
             cand_row = conn.execute(
                 "SELECT flow_type, candidate_json FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
@@ -2712,6 +2755,12 @@ class AgentPipeline:
                 orders=orders,
             )
 
+            agent_statuses = (
+                self.dispatcher.get_agent_states(refresh_remote=True)
+                if getattr(self, "dispatcher", None) and hasattr(self.dispatcher, "get_agent_states")
+                else {}
+            )
+
             return {
                 "status": "OK",
                 "cycles": cycles,
@@ -2721,6 +2770,8 @@ class AgentPipeline:
                 "trading_enabled": trading_enabled,
                 "pause_buying": pause_buying,
                 "stage_status": stage_status,
+                "dispatch_telemetry": self.get_dispatch_telemetry(),
+                "agent_statuses": agent_statuses,
                 "watchlist_candidates_count": watchlist_count,
                 "monitored_positions_count": held_count,
                 "stats": {

@@ -130,6 +130,7 @@ export function AgentsPage({ screenerConfig }) {
   const [tradingEnabled, setTradingEnabled] = useState(() =>
     screenerConfig?.trading_enabled !== undefined ? Boolean(screenerConfig.trading_enabled) : true
   );
+  const [dispatchCountdownSec, setDispatchCountdownSec] = useState(null);
   const [togglingPause, setTogglingPause] = useState(false);
 
   // Server-side orders state (HOM-417/418 Option B & AC 7)
@@ -389,6 +390,37 @@ export function AgentsPage({ screenerConfig }) {
   const cycles = activityData?.cycles || [];
   const latestCycle = cycles[0] || null;
   const stageStatus = activityData?.stage_status || null;
+  const dispatchTelemetry = activityData?.dispatch_telemetry || null;
+  const agentStatuses = activityData?.agent_statuses || null;
+
+  useEffect(() => {
+    const nextIso = dispatchTelemetry?.next_dispatch_at;
+    const loopState = dispatchTelemetry?.loop_state;
+    if (!nextIso || loopState !== 'sleeping' || !tradingEnabled) {
+      setDispatchCountdownSec(null);
+      return;
+    }
+    const updateCountdown = () => {
+      const targetMs = Date.parse(nextIso);
+      if (Number.isNaN(targetMs)) {
+        setDispatchCountdownSec(null);
+        return;
+      }
+      const diffSec = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+      setDispatchCountdownSec(diffSec);
+    };
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 1000);
+    return () => clearInterval(timer);
+  }, [dispatchTelemetry?.next_dispatch_at, dispatchTelemetry?.loop_state, tradingEnabled]);
+
+  useEffect(() => {
+    if (sessionExpired) return undefined;
+    const poll = setInterval(() => {
+      fetchActivity();
+    }, 10000);
+    return () => clearInterval(poll);
+  }, [sessionExpired, fetchActivity]);
   const approvedCount = deliberations.filter((d) => d.final_decision?.includes('APPROVED')).length;
   const totalCandidatesCount = deliberations.length || latestCycle?.total_candidates || 0;
 
@@ -619,6 +651,103 @@ export function AgentsPage({ screenerConfig }) {
           </Box>
         </Alert>
       )}
+
+      {/* Pipeline Dispatch Loop Countdown & Per-Agent Paperclip Status (HOM-544) */}
+      <Card id="pipeline-dispatch-monitor" sx={{ mb: 3, borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>
+        <CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}>
+          <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: { xs: 'flex-start', md: 'center' }, justifyContent: 'space-between', gap: 1.5, mb: 2 }}>
+            <Box>
+              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                Paperclip Dispatch Loop &amp; Agent Status
+              </Typography>
+              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                Last dispatch: {dispatchTelemetry?.last_dispatch_at ? new Date(dispatchTelemetry.last_dispatch_at).toLocaleTimeString() : 'Pending'}
+                {' • '}
+                Interval: <strong id="dispatch-interval-label">{dispatchTelemetry?.interval_seconds ?? screenerConfig?.agent_dispatch_interval_seconds ?? 60}s</strong>
+              </Typography>
+            </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Chip
+                id="dispatch-countdown-chip"
+                size="small"
+                color={
+                  !tradingEnabled || dispatchTelemetry?.loop_state === 'disabled'
+                    ? 'default'
+                    : dispatchTelemetry?.loop_state === 'running'
+                    ? 'info'
+                    : 'primary'
+                }
+                label={
+                  !tradingEnabled || dispatchTelemetry?.loop_state === 'disabled'
+                    ? 'Loop Disabled (Trading OFF)'
+                    : dispatchTelemetry?.loop_state === 'running'
+                    ? 'Dispatching Cycle...'
+                    : dispatchCountdownSec !== null
+                    ? `Next dispatch in ${dispatchCountdownSec}s`
+                    : `Loop: ${dispatchTelemetry?.loop_state || 'starting'}`
+                }
+                sx={{ fontWeight: 700 }}
+              />
+            </Box>
+          </Box>
+
+          <Grid container spacing={1.5} id="agent-paperclip-status-strip">
+            {[
+              { key: 'tariq', label: 'Tariq', role: 'L1 Technical' },
+              { key: 'nawwar', label: 'Nawwar', role: 'L1 Sentiment' },
+              { key: 'haziq', label: 'Haziq', role: 'L2 Trader' },
+              { key: 'danial', label: 'Danial', role: 'L3 Risk Gatekeeper' },
+            ].map((meta) => {
+              const st = agentStatuses?.[meta.key] || {};
+              const statusVal = String(st.status || 'idle').toLowerCase();
+              const chipColor =
+                statusVal === 'analyzing' || statusVal === 'triggered'
+                  ? 'info'
+                  : statusVal === 'skipped_running'
+                  ? 'warning'
+                  : statusVal === 'completed'
+                  ? 'success'
+                  : statusVal === 'error'
+                  ? 'error'
+                  : 'default';
+              return (
+                <Grid item xs={12} sm={6} md={3} key={meta.key}>
+                  <Box
+                    id={`agent-status-card-${meta.key}`}
+                    sx={{
+                      p: 1.5,
+                      borderRadius: 2,
+                      border: '1px solid',
+                      borderColor: 'divider',
+                      bgcolor: 'background.default',
+                      height: '100%',
+                    }}
+                  >
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 0.5 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                        {meta.label}
+                      </Typography>
+                      <Chip
+                        id={`agent-status-badge-${meta.key}`}
+                        size="small"
+                        color={chipColor}
+                        label={statusVal}
+                        sx={{ fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase' }}
+                      />
+                    </Box>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                      {meta.role}
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.25 }} noWrap title={st.reason || 'Idle'}>
+                      {st.reason || 'Idle'}
+                    </Typography>
+                  </Box>
+                </Grid>
+              );
+            })}
+          </Grid>
+        </CardContent>
+      </Card>
 
       {/* Summary Header: Candidates in Latest Cycle (HOM-302 Clean Layout) */}
       <Card sx={{ mb: 3, borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>

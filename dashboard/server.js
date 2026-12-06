@@ -434,7 +434,8 @@ const SCREENER_CONFIG_LIMITS = {
     max_rvol: { min: 0.1, max: 100.0 },
     max_candidates_per_lane: { min: 1, max: 20 },
     max_buying_power: { min: 500.0, max: 100000000.0, default: 100000.0 },
-    agent_orders_per_page: { options: [5, 10, 25, 50], default: 10 }
+    agent_orders_per_page: { options: [5, 10, 25, 50], default: 10 },
+    agent_dispatch_interval_seconds: { min: 10, max: 3600, default: 60 }
 };
 
 let screenerDbInstance = null;
@@ -506,11 +507,17 @@ function getScreenerDb() {
             screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN trading_enabled INTEGER NOT NULL DEFAULT 1 CHECK (trading_enabled IN (0, 1));');
         }
 
+        // Migration check: ensure agent_dispatch_interval_seconds exists in screener_config (HOM-544)
+        const hasDispatchInterval = tableCols.some(col => col.name === 'agent_dispatch_interval_seconds');
+        if (!hasDispatchInterval) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN agent_dispatch_interval_seconds INTEGER NOT NULL DEFAULT 60 CHECK (agent_dispatch_interval_seconds >= 10 AND agent_dispatch_interval_seconds <= 3600);');
+        }
+
         const row = screenerDbInstance.prepare('SELECT * FROM screener_config WHERE id = 1').get();
         if (!row) {
             const initStmt = screenerDbInstance.prepare(`
-                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, updated_at, updated_by)
-                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 100000.0, 10, 0, 'DAY', 1, ?, 'system')
+                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, updated_at, updated_by)
+                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 100000.0, 10, 0, 'DAY', 1, 60, ?, 'system')
             `);
             initStmt.run(new Date().toISOString());
         }
@@ -521,7 +528,7 @@ function getScreenerDb() {
 app.get('/api/screener/config', authenticateDashboard, (req, res) => {
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!row) {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
@@ -537,7 +544,8 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
                 agent_orders_per_page: Number(row.agent_orders_per_page ?? 10),
                 pause_buying: Boolean(row.pause_buying === 1),
                 trading_mode: String(row.trading_mode || 'DAY').toUpperCase(),
-                trading_enabled: row.trading_enabled === undefined || row.trading_enabled === null ? true : Number(row.trading_enabled) !== 0
+                trading_enabled: row.trading_enabled === undefined || row.trading_enabled === null ? true : Number(row.trading_enabled) !== 0,
+                agent_dispatch_interval_seconds: Number(row.agent_dispatch_interval_seconds ?? 60)
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: row.updated_at,
@@ -584,7 +592,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         }
         const body = req.body;
         const db = getScreenerDb();
-        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode FROM screener_config WHERE id = 1').get();
+        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds FROM screener_config WHERE id = 1').get();
         if (!current) {
             return res.status(500).json({ error: 'Original screener configuration not found' });
         }
@@ -599,6 +607,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         let newAgentOrdersPerPage = current.agent_orders_per_page ?? 10;
         let newPauseBuying = current.pause_buying ?? 0;
         let newTradingMode = current.trading_mode || 'DAY';
+        let newDispatchInterval = current.agent_dispatch_interval_seconds ?? 60;
 
         if (body.trading_mode !== undefined) {
             if (typeof body.trading_mode !== 'string' || !['DAY', 'SWING'].includes(body.trading_mode.trim().toUpperCase())) {
@@ -710,6 +719,18 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newAgentOrdersPerPage = val;
         }
 
+        if (body.agent_dispatch_interval_seconds !== undefined) {
+            const parsed = parseStrictIntegerField(body.agent_dispatch_interval_seconds, 'Agent dispatch interval');
+            if (parsed.error) return res.status(400).json({ error: parsed.error });
+            const val = parsed.value;
+            if (val < SCREENER_CONFIG_LIMITS.agent_dispatch_interval_seconds.min || val > SCREENER_CONFIG_LIMITS.agent_dispatch_interval_seconds.max) {
+                return res.status(400).json({
+                    error: `Agent dispatch interval must be between ${SCREENER_CONFIG_LIMITS.agent_dispatch_interval_seconds.min} and ${SCREENER_CONFIG_LIMITS.agent_dispatch_interval_seconds.max} seconds.`
+                });
+            }
+            newDispatchInterval = val;
+        }
+
         const hasChanges = (
             newMinPrice !== current.min_price ||
             newMinMarketCap !== current.min_market_cap ||
@@ -720,7 +741,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newMaxBuyingPower !== (current.max_buying_power ?? 100000.0) ||
             newAgentOrdersPerPage !== (current.agent_orders_per_page ?? 10) ||
             newPauseBuying !== (current.pause_buying ?? 0) ||
-            newTradingMode !== (current.trading_mode || 'DAY')
+            newTradingMode !== (current.trading_mode || 'DAY') ||
+            newDispatchInterval !== (current.agent_dispatch_interval_seconds ?? 60)
         );
 
         if (!hasChanges) {
@@ -736,7 +758,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                     max_buying_power: current.max_buying_power ?? 100000.0,
                     agent_orders_per_page: current.agent_orders_per_page ?? 10,
                     pause_buying: Boolean((current.pause_buying ?? 0) === 1),
-                    trading_mode: String(current.trading_mode || 'DAY').toUpperCase()
+                    trading_mode: String(current.trading_mode || 'DAY').toUpperCase(),
+                    agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60
                 },
                 limits: SCREENER_CONFIG_LIMITS,
                 updated_at: current.updated_at,
@@ -757,7 +780,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             max_buying_power: current.max_buying_power ?? 100000.0,
             agent_orders_per_page: current.agent_orders_per_page ?? 10,
             pause_buying: current.pause_buying ?? 0,
-            trading_mode: current.trading_mode || 'DAY'
+            trading_mode: current.trading_mode || 'DAY',
+            agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60
         });
 
         const newValues = JSON.stringify({
@@ -770,15 +794,16 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             max_buying_power: newMaxBuyingPower,
             agent_orders_per_page: newAgentOrdersPerPage,
             pause_buying: newPauseBuying,
-            trading_mode: newTradingMode
+            trading_mode: newTradingMode,
+            agent_dispatch_interval_seconds: newDispatchInterval
         });
 
         const updateStmt = db.prepare(`
             UPDATE screener_config
-            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, updated_at = ?, updated_by = ?
+            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, updated_at = ?, updated_by = ?
             WHERE id = 1
         `);
-        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, now, user);
+        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, now, user);
         process.env.TRADING_MODE = newTradingMode;
 
         const auditStmt = db.prepare(`
@@ -799,7 +824,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                 max_buying_power: newMaxBuyingPower,
                 agent_orders_per_page: newAgentOrdersPerPage,
                 pause_buying: Boolean(newPauseBuying === 1),
-                trading_mode: newTradingMode
+                trading_mode: newTradingMode,
+                agent_dispatch_interval_seconds: newDispatchInterval
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: now,
