@@ -249,24 +249,6 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
         </Alert>
       )}
 
-      {/* Pause Buying (Monitor-Only) Banner */}
-      {tradingEnabled && pauseBuying && (
-        <Alert
-          id="alert-l0-pause-buying"
-          severity="warning"
-          icon={<PauseCircleOutlineIcon />}
-          sx={{
-            borderRadius: '10px',
-            border: '1px solid #8592a3',
-            backgroundColor: 'rgba(133, 146, 163, 0.12)',
-            color: 'text.primary',
-            '& .MuiAlert-icon': { color: '#8592a3' },
-          }}
-        >
-          <strong>PAUSE BUYING ACTIVE (L0 SCREENER DISABLED)</strong> — Monitor-Only mode is active. L0 market screening, K-line enrichment, and watchlist generation are halted. Bridge L4 portfolio monitoring and selling remain active.
-        </Alert>
-      )}
-
       {/* Countdown Card / Bar until Next Watchlist */}
       <Paper
         id="card-watchlist-countdown"
