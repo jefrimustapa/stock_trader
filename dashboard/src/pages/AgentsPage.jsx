@@ -362,8 +362,119 @@ export function AgentsPage({ screenerConfig }) {
   const stats = activityData?.stats || {};
   const cycles = activityData?.cycles || [];
   const latestCycle = cycles[0] || null;
+  const stageStatus = activityData?.stage_status || null;
   const approvedCount = deliberations.filter((d) => d.final_decision?.includes('APPROVED')).length;
   const totalCandidatesCount = deliberations.length || latestCycle?.total_candidates || 0;
+
+  const getStageFlowBadgeProps = (status) => {
+    switch (status) {
+      case 'ACTIVE':
+        return { bgcolor: sneatTokens.success.main, color: '#fff' };
+      case 'PAUSED':
+        return { bgcolor: sneatTokens.warning.main, color: '#fff' };
+      case 'IDLE':
+        return { bgcolor: sneatTokens.info.main, color: '#fff' };
+      case 'SKIPPED':
+        return { bgcolor: '#a1acb8', color: '#fff' };
+      case 'DISABLED':
+      default:
+        return { bgcolor: '#8592a3', color: '#fff' };
+    }
+  };
+
+  const resolveStageFlow = (stageKey, flowKey) => {
+    if (!tradingEnabled) {
+      return { status: 'DISABLED', count: 0, last_activity: null, reason: 'Trading is disabled' };
+    }
+    const apiFlow = stageStatus?.[stageKey]?.[flowKey];
+    if (apiFlow && apiFlow.status) {
+      return apiFlow;
+    }
+    if (flowKey === 'buying') {
+      return {
+        status: pauseBuying ? 'PAUSED' : 'ACTIVE',
+        count: 0,
+        last_activity: null,
+        reason: pauseBuying ? 'Buying paused' : 'Watchlist buying active',
+      };
+    }
+    if (stageKey === 'l3') {
+      return {
+        status: 'SKIPPED',
+        count: 0,
+        last_activity: null,
+        reason: 'L3 audit skipped for held position monitoring',
+      };
+    }
+    const monitored = activityData?.monitored_positions_count ?? stats?.monitored_positions ?? 0;
+    return {
+      status: monitored > 0 ? 'ACTIVE' : 'IDLE',
+      count: monitored,
+      last_activity: null,
+      reason: monitored > 0 ? `Monitoring ${monitored} held position(s)` : 'No held positions',
+    };
+  };
+
+  const renderStageFlowIndicators = (stageKey) => {
+    const buying = resolveStageFlow(stageKey, 'buying');
+    const selling = resolveStageFlow(stageKey, 'selling');
+    const rows = [
+      { key: 'buying', label: 'Buying', data: buying },
+      { key: 'selling', label: 'Selling', data: selling },
+    ];
+    return (
+      <Box
+        data-testid={`stage-${stageKey}-flows`}
+        sx={{
+          mt: 1.25,
+          pt: 1,
+          borderTop: '1px dashed rgba(67, 89, 113, 0.2)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 0.6,
+        }}
+      >
+        {rows.map(({ key, label, data }) => {
+          const badgeStyle = getStageFlowBadgeProps(data.status);
+          const chipLabel =
+            data.status === 'ACTIVE' && data.count > 0 ? `${data.status} (${data.count})` : data.status;
+          const tooltipText = [data.reason, data.last_activity ? `Last: ${data.last_activity}` : null]
+            .filter(Boolean)
+            .join(' • ');
+          return (
+            <Box
+              key={key}
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 0.5,
+              }}
+            >
+              <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary', fontSize: '0.7rem' }}>
+                {label}
+              </Typography>
+              <Tooltip title={tooltipText || data.status} arrow>
+                <Chip
+                  data-testid={`stage-${stageKey}-${key}-chip`}
+                  label={chipLabel}
+                  size="small"
+                  sx={{
+                    height: 20,
+                    fontSize: '0.65rem',
+                    fontWeight: 700,
+                    bgcolor: badgeStyle.bgcolor,
+                    color: badgeStyle.color,
+                    '& .MuiChip-label': { px: 0.9 },
+                  }}
+                />
+              </Tooltip>
+            </Box>
+          );
+        })}
+      </Box>
+    );
+  };
 
   return (
     <Box sx={{ width: '100%', maxWidth: '100%', overflowX: 'hidden', py: 1 }}>
@@ -711,6 +822,7 @@ export function AgentsPage({ screenerConfig }) {
                 size="small"
                 sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.info.main : '#8592a3', color: '#fff' }}
               />
+              {renderStageFlowIndicators('l1')}
             </Paper>
 
             {/* Arrow L1 -> L2 */}
@@ -745,6 +857,7 @@ export function AgentsPage({ screenerConfig }) {
                 size="small"
                 sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.primary.main : '#8592a3', color: '#fff' }}
               />
+              {renderStageFlowIndicators('l2')}
             </Paper>
 
             {/* Arrow L2 -> L3 */}
@@ -779,6 +892,7 @@ export function AgentsPage({ screenerConfig }) {
                 size="small"
                 sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.warning.main : '#8592a3', color: '#fff' }}
               />
+              {renderStageFlowIndicators('l3')}
             </Paper>
 
             {/* Arrow L3 -> L4 */}
@@ -823,6 +937,7 @@ export function AgentsPage({ screenerConfig }) {
                   color: '#fff',
                 }}
               />
+              {renderStageFlowIndicators('l4')}
             </Paper>
           </Box>
         </CardContent>
