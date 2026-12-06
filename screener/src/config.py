@@ -26,6 +26,7 @@ class ScreenerConfig:
     if TRADING_MODE not in ("DAY", "SWING"):
         TRADING_MODE = "DAY"
     TRADING_ENABLED: bool = True
+    PAUSE_BUYING: bool = False
     SWING_BASELINE_SCHEDULE: str = os.getenv("SWING_BASELINE_SCHEDULE", "09:00,13:00,16:30")
     SWING_EMA_PERIOD: int = int(os.getenv("SWING_EMA_PERIOD", "20"))
     SWING_VOL_SMA_PERIOD: int = int(os.getenv("SWING_VOL_SMA_PERIOD", "50"))
@@ -95,6 +96,7 @@ class ScreenerConfig:
         default_mode = os.getenv("TRADING_MODE", "DAY").upper().strip()
         cls.TRADING_MODE = default_mode if default_mode in ("DAY", "SWING") else "DAY"
         cls.TRADING_ENABLED = True
+        cls.PAUSE_BUYING = False
 
     @classmethod
     def load_active_config(cls) -> dict:
@@ -118,6 +120,7 @@ class ScreenerConfig:
                 "max_buying_power": cls.MAX_BUYING_POWER,
                 "trading_mode": cls.TRADING_MODE,
                 "trading_enabled": cls.TRADING_ENABLED,
+                "pause_buying": cls.PAUSE_BUYING,
             }
 
         try:
@@ -181,6 +184,12 @@ class ScreenerConfig:
                         cls.TRADING_ENABLED = int(row["trading_enabled"]) != 0
                     except (ValueError, TypeError) as e:
                         logger.warning("Invalid trading_enabled in db: %s", e)
+
+                if "pause_buying" in row.keys() and row["pause_buying"] is not None:
+                    try:
+                        cls.PAUSE_BUYING = int(row["pause_buying"]) != 0
+                    except (ValueError, TypeError) as e:
+                        logger.warning("Invalid pause_buying in db: %s", e)
             else:
                 cls.reset_to_defaults()
 
@@ -198,5 +207,6 @@ class ScreenerConfig:
             "max_buying_power": cls.MAX_BUYING_POWER,
             "trading_mode": cls.TRADING_MODE,
             "trading_enabled": cls.TRADING_ENABLED,
+            "pause_buying": cls.PAUSE_BUYING,
         }
 
