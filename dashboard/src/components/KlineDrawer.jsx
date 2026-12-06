@@ -27,6 +27,7 @@ import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
 import axios from 'axios';
 import { createChart, ColorType, CandlestickSeries, HistogramSeries, CrosshairMode, LineStyle } from 'lightweight-charts';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 
 function formatVol(val) {
   const n = Number(val || 0);
@@ -225,7 +226,7 @@ export function KlineDrawer({ open, onClose, stock }) {
           const blob = new Blob([payload], { type: 'application/json' });
           navigator.sendBeacon('/api/kline/release', blob);
         } else {
-          fetch('/api/kline/release', {
+          apiFetch('/api/kline/release', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: payload,

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ThemeProvider, CssBaseline, Box, CircularProgress, Typography } from '@mui/material';
+import { ThemeProvider, CssBaseline, Box, CircularProgress, Typography, Alert, Button } from '@mui/material';
 import { getTheme } from './theme';
+import { apiFetch } from './utils/apiFetch';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
@@ -47,6 +48,7 @@ export function App() {
   const [configError, setConfigError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [togglingMode, setTogglingMode] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
 
   const handleToggleTradingMode = async (targetMode) => {
     const modeArg = typeof targetMode === 'string' ? targetMode.trim().toUpperCase() : null;
@@ -54,7 +56,7 @@ export function App() {
     const nextMode = (modeArg === 'DAY' || modeArg === 'SWING') ? modeArg : (current === 'SWING' ? 'DAY' : 'SWING');
     setTogglingMode(true);
     try {
-      const res = await fetch('/api/trading-mode', {
+      const res = await apiFetch('/api/trading-mode', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: nextMode })
@@ -115,11 +117,15 @@ export function App() {
 
   const fetchDashboardData = useCallback(async () => {
     try {
+      const handleErr = (e) => {
+        if (e?.isAuthExpired) setSessionExpired(true);
+        return { ok: false, err: e };
+      };
       const [statusRes, dataRes, configRes, portfolioRes] = await Promise.all([
-        fetch('/api/status').catch((e) => ({ ok: false, err: e })),
-        fetch('/api/data').catch((e) => ({ ok: false, err: e })),
-        fetch('/api/screener/config').catch((e) => ({ ok: false, err: e })),
-        fetch('/api/portfolio').catch((e) => ({ ok: false, err: e })),
+        apiFetch('/api/status').catch(handleErr),
+        apiFetch('/api/data').catch(handleErr),
+        apiFetch('/api/screener/config').catch(handleErr),
+        apiFetch('/api/portfolio').catch(handleErr),
       ]);
 
       if (statusRes.ok) {
@@ -152,10 +158,22 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const handleSessionExpired = () => setSessionExpired(true);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('auth-session-expired', handleSessionExpired);
+      return () => window.removeEventListener('auth-session-expired', handleSessionExpired);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (sessionExpired) return undefined;
     fetchDashboardData();
-    const interval = setInterval(fetchDashboardData, 5000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchDashboardData();
+    }, 5000);
     return () => clearInterval(interval);
-  }, [fetchDashboardData]);
+  }, [fetchDashboardData, sessionExpired]);
 
   useEffect(() => {
     const handleConfigUpdate = () => {
@@ -232,6 +250,24 @@ export function App() {
           onToggleTradingMode={handleToggleTradingMode}
           isTogglingTradingMode={togglingMode}
         >
+          {sessionExpired && (
+            <Alert
+              severity="warning"
+              sx={{ mb: 2.5 }}
+              action={
+                <Button
+                  color="inherit"
+                  size="small"
+                  variant="outlined"
+                  onClick={() => window.location.reload()}
+                >
+                  Sign in / Reload
+                </Button>
+              }
+            >
+              Your SSO session has expired. Please reload to sign in again.
+            </Alert>
+          )}
           {loading && !statusData ? (
             <Box
               sx={{

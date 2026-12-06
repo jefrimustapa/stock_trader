@@ -41,6 +41,7 @@ import ShieldIcon from '@mui/icons-material/Shield';
 import Visibility from '@mui/icons-material/Visibility';
 import VisibilityOff from '@mui/icons-material/VisibilityOff';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 
 export function OpendControlPanel({ statusData, onRefresh }) {
   const bridge = statusData?.bridge || {};
@@ -100,7 +101,7 @@ export function OpendControlPanel({ statusData, onRefresh }) {
   useEffect(() => {
     async function fetchAccounts() {
       try {
-        const resp = await fetch('/api/opend/accounts');
+        const resp = await apiFetch('/api/opend/accounts');
         if (resp.ok) {
           const data = await resp.json();
           if (Array.isArray(data.accounts)) {
@@ -147,7 +148,7 @@ export function OpendControlPanel({ statusData, onRefresh }) {
     setSwitchingAcc(true);
     setAccMessage(null);
     try {
-      const resp = await fetch('/api/opend/switch-account', {
+      const resp = await apiFetch('/api/opend/switch-account', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ account_id: targetId }),
@@ -171,7 +172,7 @@ export function OpendControlPanel({ statusData, onRefresh }) {
     setSigningOut(true);
     setSignOutMessage(null);
     try {
-      const resp = await fetch('/api/opend/sign-out', {
+      const resp = await apiFetch('/api/opend/sign-out', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
@@ -204,7 +205,7 @@ export function OpendControlPanel({ statusData, onRefresh }) {
     setSigningIn(true);
     setSignInMessage({ type: 'info', text: 'Connecting to OpenD Telnet gateway...' });
     try {
-      const resp = await fetch('/api/opend/sign-in', {
+      const resp = await apiFetch('/api/opend/sign-in', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ login_account: effectiveAcc, password: effectivePwd }),
@@ -245,7 +246,7 @@ export function OpendControlPanel({ statusData, onRefresh }) {
     setSubmittingOtp(true);
     setOtpMessage(null);
     try {
-      const resp = await fetch('/api/telnet/otp', {
+      const resp = await apiFetch('/api/telnet/otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ otp_code: otpCode }),

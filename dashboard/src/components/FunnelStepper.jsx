@@ -17,6 +17,7 @@ import AltRouteIcon from '@mui/icons-material/AltRoute';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 import { getStage0Summary, getStage3Summary } from '../utils/formatters';
 
 export function FunnelStepper({ dataPayload, screenerConfig, configLoading, configError }) {
@@ -47,7 +48,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
     async function fetchConfig() {
       try {
         setLoading(true);
-        const res = await fetch('/api/screener/config');
+        const res = await apiFetch('/api/screener/config');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (isMounted) {

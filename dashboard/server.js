@@ -1536,7 +1536,7 @@ app.post('/api/trade/exit-request', authenticateDashboard, async (req, res) => {
 let lastKnownPortfolio = null;
 let portfolioCache = null;
 let inFlightPortfolioPromise = null;
-const PORTFOLIO_CACHE_TTL_MS = 2000;
+const PORTFOLIO_CACHE_TTL_MS = 4000;
 
 async function fetchPortfolioFromBridge(targetUrl) {
     let bridgePositionsError = null;
