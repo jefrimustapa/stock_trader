@@ -1355,7 +1355,7 @@ export function AgentsPage({ screenerConfig }) {
       ) : (
         <Card sx={{ p: 4, textAlign: 'center', mb: 3, borderRadius: 2 }}>
           <Typography variant="body1" sx={{ color: 'text.secondary' }}>
-            No simulated cycle deliberation data. The agent pipeline runs automatically in the background during US market hours (09:45 – 15:45 NY).
+            No agent pipeline deliberation data. Real Paperclip agents run automatically during US market hours (09:45 – 15:45 NY).
           </Typography>
         </Card>
       )}

@@ -105,7 +105,8 @@ class PaperclipDispatcher:
         self,
         agent_id: str,
         reason: str = "cycle_event",
-        check_in_flight: bool = True
+        check_in_flight: bool = True,
+        context: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Calls POST /api/agents/:agentId/heartbeat/invoke to wake up the specified agent.
@@ -139,7 +140,10 @@ class PaperclipDispatcher:
             if self.run_id:
                 headers["X-Paperclip-Run-Id"] = self.run_id
 
-            payload = json.dumps({"reason": reason}).encode("utf-8")
+            body: Dict[str, Any] = {"reason": reason}
+            if context:
+                body["context"] = context
+            payload = json.dumps(body).encode("utf-8")
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
 
             try:
@@ -158,41 +162,80 @@ class PaperclipDispatcher:
                 with self._lock:
                     self._in_flight_agents.discard(agent_id)
 
-    def dispatch_l1_agents(self, candidates: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def dispatch_l1_agents(
+        self,
+        candidates: List[Dict[str, Any]],
+        cycle_id: Optional[str] = None,
+        flow_type: str = "BUY"
+    ) -> Dict[str, Any]:
         """
-        Wakes L1 Tariq and L1 Nawwar in parallel to evaluate screener candidates on-demand.
+        Wakes L1 Tariq and L1 Nawwar in parallel to evaluate candidates (Buying or Selling) on-demand.
         """
-        logger.info("[Dispatcher] Dispatching on-demand L1 analysis for %d candidates to Tariq & Nawwar...", len(candidates))
-        res_tariq = self.invoke_agent_heartbeat(TARIQ_AGENT_ID, reason="l1_technical_analysis")
-        res_nawwar = self.invoke_agent_heartbeat(NAWWAR_AGENT_ID, reason="l1_sentiment_analysis")
+        logger.info(
+            "[Dispatcher] Dispatching on-demand L1 %s analysis for %d candidates (cycle=%s) to Tariq & Nawwar...",
+            flow_type, len(candidates), cycle_id or "adhoc"
+        )
+        ctx = {
+            "cycle_id": cycle_id,
+            "flow_type": flow_type,
+            "symbols": [c.get("symbol") for c in candidates if c.get("symbol")],
+        } if cycle_id else None
+        kwargs = {"context": ctx} if ctx else {}
+        res_tariq = self.invoke_agent_heartbeat(TARIQ_AGENT_ID, reason="l1_technical_analysis", **kwargs)
+        res_nawwar = self.invoke_agent_heartbeat(NAWWAR_AGENT_ID, reason="l1_sentiment_analysis", **kwargs)
         return {
             "l1_tariq": res_tariq,
-            "l1_nawwar": res_nawwar
+            "l1_nawwar": res_nawwar,
+            "cycle_id": cycle_id,
+            "flow_type": flow_type,
         }
 
-    def aggregate_and_wake_haziq(self, l1_evaluations: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def aggregate_and_wake_haziq(
+        self,
+        l1_evaluations: List[Dict[str, Any]],
+        cycle_id: Optional[str] = None,
+        flow_type: str = "BUY"
+    ) -> Dict[str, Any]:
         """
         Called when L1 technical (Tariq) and sentiment (Nawwar) analyses are complete.
         Aggregates candidate evaluations into a single batch and wakes L2 Haziq (Portfolio Lead / Trader).
         """
-        logger.info("[Dispatcher] Aggregating %d L1 candidate evaluations and waking L2 Haziq in batch...", len(l1_evaluations))
-        res_haziq = self.invoke_agent_heartbeat(HAZIQ_AGENT_ID, reason="l2_portfolio_synthesis")
+        logger.info(
+            "[Dispatcher] Aggregating %d L1 %s evaluations (cycle=%s) and waking L2 Haziq in batch...",
+            len(l1_evaluations), flow_type, cycle_id or "adhoc"
+        )
+        ctx = {
+            "cycle_id": cycle_id,
+            "flow_type": flow_type,
+            "symbols": [e.get("symbol") for e in l1_evaluations if e.get("symbol")],
+        } if cycle_id else None
+        kwargs = {"context": ctx} if ctx else {}
+        res_haziq = self.invoke_agent_heartbeat(HAZIQ_AGENT_ID, reason="l2_portfolio_synthesis", **kwargs)
         return {
             "l2_haziq": res_haziq,
-            "candidates_count": len(l1_evaluations)
+            "candidates_count": len(l1_evaluations),
+            "cycle_id": cycle_id,
+            "flow_type": flow_type,
         }
 
-    def haziq_wake_danial(self, order_proposal: Dict[str, Any]) -> Dict[str, Any]:
+    def haziq_wake_danial(
+        self,
+        order_proposal: Dict[str, Any],
+        cycle_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
-        Called by Haziq once trade decision (candidate selection, position sizing, SL/TP)
-        is finalized. Hands off order proposal to L3 Danial for risk compliance audit.
+        Called by Haziq once BUY trade decision (candidate selection, position sizing, SL/TP)
+        is finalized. Hands off order proposal to L3 Danial for hard-rules compliance audit.
         """
         symbol = order_proposal.get("symbol", "UNKNOWN")
-        logger.info("[Haziq -> Danial] Handoff order proposal for %s to Danial for 10 Hard Rules audit...", symbol)
-        res_danial = self.invoke_agent_heartbeat(DANIAL_AGENT_ID, reason="l3_risk_compliance_audit")
+        logger.info("[Haziq -> Danial] Handoff order proposal for %s (cycle=%s) to Danial for Hard Rules audit...", symbol, cycle_id or "adhoc")
+        ctx = {"cycle_id": cycle_id, "symbol": symbol, "flow_type": "BUY"} if cycle_id else None
+        kwargs = {"context": ctx} if ctx else {}
+        res_danial = self.invoke_agent_heartbeat(DANIAL_AGENT_ID, reason="l3_risk_compliance_audit", **kwargs)
         return {
             "l3_danial": res_danial,
-            "symbol": symbol
+            "symbol": symbol,
+            "cycle_id": cycle_id,
         }
 
 

@@ -261,6 +261,19 @@ class AgentPipeline:
             if "is_buying_paused" not in sim_cols:
                 conn.execute("ALTER TABLE simulation_cycles ADD COLUMN is_buying_paused INTEGER DEFAULT 0")
 
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS pipeline_candidates (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    cycle_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    flow_type TEXT NOT NULL,
+                    candidate_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'PENDING_L1',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(cycle_id, symbol)
+                )
+            """)
+
             conn.commit()
 
     def load_watchlist_candidates(self, max_candidates: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -1329,71 +1342,84 @@ class AgentPipeline:
         }
 
     # =========================================================================
-    # Full End-to-End Simulation Pipeline Run
+    # Real Paperclip Agent Pipeline Dispatch & Deliberation Recording (HOM-537)
     # =========================================================================
-    def run_simulation_cycle(
+    @staticmethod
+    def _is_us_market_hours(now_ny: datetime) -> bool:
+        """Returns True if now_ny is within US regular trading window (09:45 - 15:45 NY, Mon-Fri)."""
+        if now_ny.weekday() >= 5:
+            return False
+        hhmm = now_ny.hour * 100 + now_ny.minute
+        return 945 <= hhmm < 1545
+
+    def dispatch_pipeline_cycle(
         self,
         candidates: Optional[List[Dict[str, Any]]] = None,
-        force_simulation: bool = False,
-        mock_market_window: bool = False,
         trading_mode: Optional[str] = None,
-        include_active_positions: bool = False,
-        wake_agents: bool = False
+        include_active_positions: bool = True,
+        force_market_hours: bool = False,
+        wake_agents: bool = True
     ) -> Dict[str, Any]:
         """
-        Executes a complete deliberative cycle over watchlist candidates:
-        L0 Screener -> L1 Tariq & Nawwar -> L2 Haziq -> L3 Danial -> L4 OpenD Paper Order.
-        Supports DAY and SWING modes, plus Active Position Watch for held positions.
+        Dispatches Buying (watchlist) and Selling (held positions) candidates to real Paperclip agents:
+        - Buying flow: L0 Screener -> L1 (Tariq & Nawwar) -> L2 (Haziq) -> L3 (Danial) -> L4 BUY.
+        - Selling flow: Held positions -> L1 (Tariq & Nawwar) -> L2 (Haziq: HOLD vs EXIT_REQUEST) -> L4 SELL.
+        Papertrade vs Real differs only at L4 OpenD broker execution (TrdEnv.SIMULATE vs TrdEnv.REAL).
         """
         if not self.get_trading_enabled_status():
-            logger.info("[AgentPipeline] Trading is disabled (trading_enabled=False). Skipping simulation cycle.")
+            logger.info("[AgentPipeline] Trading is disabled (trading_enabled=False). Skipping pipeline dispatch.")
             return {
                 "status": "TRADING_DISABLED",
                 "trading_enabled": False,
                 "message": "Trading is disabled in Settings. All L0-L4 buy and sell activities are halted.",
-                "orders_submitted": 0,
-                "candidates_evaluated": 0,
+                "candidates_dispatched": 0,
             }
+
+        now_ny = datetime.now(NY_TZ)
+        if not force_market_hours and not self._is_us_market_hours(now_ny):
+            logger.info("[AgentPipeline] Outside US market hours (%s NY). Skipping pipeline dispatch.", now_ny.strftime("%H:%M"))
+            return {
+                "status": "MARKET_CLOSED",
+                "message": "Outside US market hours (09:45 - 15:45 NY).",
+                "candidates_dispatched": 0,
+            }
+
         with self._pipeline_lock:
             if self._is_running:
-                logger.info("[AgentPipeline] Deliberation cycle already in-flight; rejecting duplicate trigger.")
+                logger.info("[AgentPipeline] Pipeline dispatch already in-flight; rejecting duplicate trigger.")
                 return {
                     "status": "IN_PROGRESS_SKIPPED",
-                    "message": "Agent analysis already in progress",
+                    "message": "Agent pipeline dispatch already in progress",
                     "in_flight": True
                 }
             self._is_running = True
 
         try:
-            return self._execute_simulation_cycle_body(
+            return self._execute_dispatch_pipeline_cycle_body(
                 candidates=candidates,
-                force_simulation=force_simulation,
-                mock_market_window=mock_market_window,
                 trading_mode=trading_mode,
                 include_active_positions=include_active_positions,
-                wake_agents=wake_agents
+                wake_agents=wake_agents,
+                now_ny=now_ny,
             )
         finally:
             with self._pipeline_lock:
                 self._is_running = False
 
-    def _execute_simulation_cycle_body(
+    def _execute_dispatch_pipeline_cycle_body(
         self,
         candidates: Optional[List[Dict[str, Any]]] = None,
-        force_simulation: bool = False,
-        mock_market_window: bool = False,
         trading_mode: Optional[str] = None,
-        include_active_positions: bool = False,
-        wake_agents: bool = False
+        include_active_positions: bool = True,
+        wake_agents: bool = True,
+        now_ny: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         mode = (trading_mode or BridgeConfig.TRADING_MODE).upper()
         now_utc = datetime.now(timezone.utc)
-        now_ny = datetime.now(NY_TZ)
+        now_ny = now_ny or datetime.now(NY_TZ)
         cycle_id = f"CYC-{now_utc.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-
         is_buying_paused = self.get_pause_buying_status()
 
-        # Baseline equity from OpenD or DB
         client = self.moomoo_client or get_moomoo_client()
         if hasattr(client, "connect") and not client.is_connected():
             client.connect()
@@ -1402,12 +1428,9 @@ class AgentPipeline:
         baseline_equity = self.hard_rules_engine.get_verified_equity(trade_date, fallback=None)
         raw_equity = broker_equity or baseline_equity or 100000.0
 
-        # Enforce dynamic max_buying_power ceiling (HOM-302)
         max_buying_power = self.get_max_buying_power_limit()
-        effective_equity = min(raw_equity, max_buying_power) if max_buying_power and max_buying_power > 0 else raw_equity
-        account_equity = effective_equity
+        account_equity = min(raw_equity, max_buying_power) if max_buying_power and max_buying_power > 0 else raw_equity
 
-        # Query active broker positions for dynamic portfolio ceiling & optional monitoring
         connected_positions = client.query_positions() if client.is_connected() else []
         active_broker_positions = connected_positions if include_active_positions else []
         ceiling_info = self.calculate_dynamic_buying_limit(
@@ -1415,6 +1438,7 @@ class AgentPipeline:
             max_buying_power=max_buying_power,
         )
         new_stock_buying_limit = ceiling_info["new_stock_buying_limit"]
+
         held_positions_dict: Dict[str, Dict[str, Any]] = {}
         for b_pos in active_broker_positions:
             b_code = str(b_pos.get("code", "")).strip()
@@ -1422,41 +1446,26 @@ class AgentPipeline:
             if b_qty != 0 and b_code:
                 held_positions_dict[b_code] = b_pos
 
+        cycle_candidates: List[Dict[str, Any]] = []
+        watchlist_candidates_count = 0
         monitored_positions_count = len(held_positions_dict)
 
         if candidates is None:
             raw_watchlist = self.load_watchlist_candidates(max_candidates=None)
             watchlist_candidates_count = len(raw_watchlist)
-            cycle_candidates: List[Dict[str, Any]] = []
+            seen_symbols = set()
 
-            if is_buying_paused:
-                # Operational Separation (HOM-406 / HOM-407):
-                # When pause_buying is active, buy deliberation for watchlist candidates is SKIPPED.
-                # Only held portfolio positions are evaluated for Exit Sentinel / threat monitoring.
-                for b_code, b_pos in held_positions_dict.items():
-                    b_qty = int(b_pos.get("qty", 0))
-                    live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
-                    cycle_candidates.append({
-                        "symbol": b_code,
-                        "price": live_price,
-                        "cost_price": b_cost,
-                        "nominal_price": b_nominal,
-                        "is_held": True,
-                        "held_qty": b_qty,
-                        "trading_mode": mode,
-                        "is_monitoring_only": True
-                    })
-            else:
-                # When buying is active: Deliberate on vetted watchlist candidates.
-                # If a held counter has an attractive setup in watchlist, allow scale-in without duplicate entries.
-                seen_symbols = set()
+            if not is_buying_paused:
                 for cand in raw_watchlist:
-                    sym = cand.get("symbol", "").strip()
+                    sym = str(cand.get("symbol", "")).strip()
                     if not sym:
                         continue
                     seen_symbols.add(sym)
                     cand_copy = dict(cand)
                     cand_copy["trading_mode"] = mode
+                    cand_copy["flow_type"] = "BUY"
+                    cand_copy["account_equity"] = account_equity
+                    cand_copy["new_stock_buying_limit"] = new_stock_buying_limit
                     if sym in held_positions_dict:
                         b_pos = held_positions_dict[sym]
                         live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
@@ -1471,287 +1480,406 @@ class AgentPipeline:
                         cand_copy["is_held"] = False
                     cycle_candidates.append(cand_copy)
 
-                # Add held positions that are NOT in watchlist as monitoring-only
-                if include_active_positions:
-                    for b_code, b_pos in held_positions_dict.items():
-                        if b_code not in seen_symbols:
-                            b_qty = int(b_pos.get("qty", 0))
-                            live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
-                            cycle_candidates.append({
-                                "symbol": b_code,
-                                "price": live_price,
-                                "cost_price": b_cost,
-                                "nominal_price": b_nominal,
-                                "is_held": True,
-                                "held_qty": b_qty,
-                                "trading_mode": mode,
-                                "is_monitoring_only": True
-                            })
-
-            candidates = cycle_candidates
+            if include_active_positions:
+                for b_code, b_pos in held_positions_dict.items():
+                    if b_code not in seen_symbols:
+                        b_qty = int(b_pos.get("qty", 0))
+                        live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
+                        cycle_candidates.append({
+                            "symbol": b_code,
+                            "price": live_price,
+                            "cost_price": b_cost,
+                            "nominal_price": b_nominal,
+                            "is_held": True,
+                            "held_qty": b_qty,
+                            "trading_mode": mode,
+                            "is_monitoring_only": True,
+                            "flow_type": "SELL",
+                            "account_equity": account_equity,
+                        })
         else:
-            raw_watchlist = self.load_watchlist_candidates(max_candidates=None)
-            watchlist_candidates_count = len([c for c in candidates if not c.get("is_held")]) or len(raw_watchlist)
-            monitored_positions_count = len([c for c in candidates if c.get("is_held")]) or len(held_positions_dict)
-            if is_buying_paused and not force_simulation:
-                candidates = [c for c in candidates if c.get("is_held")]
+            for cand in candidates:
+                sym = str(cand.get("symbol", "")).strip()
+                if not sym:
+                    continue
+                cand_copy = dict(cand)
+                cand_copy.setdefault("trading_mode", mode)
+                cand_copy.setdefault("account_equity", account_equity)
+                cand_copy.setdefault("new_stock_buying_limit", new_stock_buying_limit)
+                is_sell = bool(cand_copy.get("is_held")) and not bool(cand_copy.get("allow_scale_in"))
+                if is_buying_paused and not is_sell:
+                    continue
+                cand_copy["flow_type"] = "SELL" if is_sell else "BUY"
+                cycle_candidates.append(cand_copy)
+            watchlist_candidates_count = len([c for c in cycle_candidates if c.get("flow_type") == "BUY"])
+            monitored_positions_count = len([c for c in cycle_candidates if c.get("flow_type") == "SELL"]) or len(held_positions_dict)
 
-        total_candidates = len(candidates)
-        passed_l1_count = 0
-        passed_l2_count = 0
-        passed_l3_count = 0
-        orders_placed_count = 0
+        if not cycle_candidates:
+            return {
+                "cycle_id": cycle_id,
+                "created_at": now_utc.isoformat(),
+                "status": "NO_CANDIDATES",
+                "is_buying_paused": is_buying_paused,
+                "watchlist_candidates_count": watchlist_candidates_count,
+                "monitored_positions_count": monitored_positions_count,
+                "candidates_dispatched": 0,
+                "candidates": [],
+            }
 
-        deliberation_records = []
-        orders_placed = []
-        l1_batch_evaluations: List[Dict[str, Any]] = []
+        buy_cands = [c for c in cycle_candidates if c.get("flow_type") == "BUY"]
+        sell_cands = [c for c in cycle_candidates if c.get("flow_type") == "SELL"]
+        flow_type = "MIXED" if (buy_cands and sell_cands) else ("SELL" if sell_cands else "BUY")
 
-        # Dispatch L1 analysis (Tariq Technical & Nawwar Sentiment)
-        if candidates and getattr(self, "dispatcher", None) and wake_agents:
+        with self._get_connection() as conn:
+            conn.execute("""
+                INSERT INTO simulation_cycles (
+                    cycle_id, created_at, status, total_candidates,
+                    passed_l1, passed_l2, passed_l3, orders_placed, trading_mode,
+                    watchlist_candidates, monitored_positions, is_buying_paused
+                ) VALUES (?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?)
+            """, (
+                cycle_id,
+                now_utc.isoformat(),
+                "DISPATCHED_TO_PAPERCLIP",
+                len(cycle_candidates),
+                mode,
+                watchlist_candidates_count,
+                monitored_positions_count,
+                1 if is_buying_paused else 0,
+            ))
+            for cand in cycle_candidates:
+                conn.execute("""
+                    INSERT OR REPLACE INTO pipeline_candidates (
+                        cycle_id, symbol, flow_type, candidate_json, status, created_at
+                    ) VALUES (?, ?, ?, ?, 'PENDING_L1', ?)
+                """, (
+                    cycle_id,
+                    cand["symbol"],
+                    cand.get("flow_type", "BUY"),
+                    json.dumps(cand),
+                    now_utc.isoformat(),
+                ))
+            conn.commit()
+
+        dispatch_res: Dict[str, Any] = {"skipped": True}
+        if wake_agents and getattr(self, "dispatcher", None):
             try:
-                self.dispatcher.dispatch_l1_agents(candidates)
-            except Exception as e:
-                logger.warning("[Dispatcher] Failed to dispatch L1 agents: %s", e)
-
-        for candidate in candidates:
-            symbol = candidate.get("symbol", "UNKNOWN")
-            is_held = bool(candidate.get("is_held"))
-
-            # 1. Tariq L1 Analysis
-            tariq_res = self.evaluate_tariq_technical(candidate, trading_mode=mode)
-            # 2. Nawwar L1 Analysis
-            nawwar_res = self.evaluate_nawwar_sentiment(candidate, trading_mode=mode)
-
-            l1_passed = tariq_res["passed"] and nawwar_res["passed"]
-            if l1_passed:
-                passed_l1_count += 1
-
-            if l1_passed or is_held:
-                l1_batch_evaluations.append({
-                    "symbol": symbol,
-                    "tariq": tariq_res,
-                    "nawwar": nawwar_res,
-                    "is_held": is_held
-                })
-
-            # 3. Haziq L2 Synthesis
-            haziq_res = self.evaluate_haziq_synthesis(
-                candidate=candidate,
-                tariq_res=tariq_res,
-                nawwar_res=nawwar_res,
-                account_equity=account_equity,
-                trading_mode=mode,
-                new_stock_buying_limit=new_stock_buying_limit
-            )
-            l2_passed = l1_passed and haziq_res["passed"]
-            if l2_passed:
-                passed_l2_count += 1
-
-            danial_res = None
-            l3_passed = False
-            order_id = None
-            client_order_id = f"ORDER-{uuid.uuid4().hex[:8]}"
-
-            if is_held and not candidate.get("allow_scale_in"):
-                # Active Position Watch branch (Monitoring Only)
-                if haziq_res.get("held_action") == "EXIT_REQUEST":
-                    stage_reached = "L2_EARLY_EXIT"
-                    final_decision = "AGENT_EARLY_EXIT_DISPATCHED"
-                    held_qty_raw = candidate.get("held_qty")
-                    exit_qty = abs(int(held_qty_raw)) if held_qty_raw is not None else None
-                    exit_res = self.execute_position_exit(
-                        symbol=symbol,
-                        quantity=exit_qty,
-                        reason="AGENT_EARLY_EXIT",
-                        exit_price=None
-                    )
-                    if exit_res.get("success"):
-                        order_id = exit_res.get("order_id")
-                        client_order_id = exit_res.get("client_order_id")
-                        orders_placed_count += 1
-                        orders_placed.append({
-                            "order_id": order_id,
-                            "client_order_id": client_order_id,
-                            "symbol": symbol,
-                            "quantity": exit_res.get("quantity"),
-                            "entry_price": exit_res.get("exit_price"),
-                            "order_side": exit_res.get("order_side", "SELL"),
-                            "status": exit_res.get("status"),
-                            "source": "AGENT_EARLY_EXIT"
-                        })
-                else:
-                    stage_reached = "ACTIVE_WATCH"
-                    final_decision = "HOLD_POSITION_MAINTAINED"
-
-                danial_res = {
-                    "agent": "Danial",
-                    "role": "L3 Risk & Compliance Officer",
-                    "symbol": symbol,
-                    "trading_mode": mode,
-                    "passed": None,
-                    "skipped": True,
-                    "status": "MONITORING_ONLY",
-                    "rejection_reason": None,
-                    "rule_checks": [],
-                    "notes": (
-                        f"[{mode}] L3 Danial Audit skipped (Monitoring Only — {stage_reached}): "
-                        "Existing position held without scale-in; 8 Hard Rules new-entry audit not applicable."
-                    ),
-                }
-            else:
-                # Dispatch L3 compliance audit (Danial Risk Gatekeeper)
-                if l2_passed and getattr(self, "dispatcher", None) and wake_agents:
-                    try:
-                        self.dispatcher.haziq_wake_danial({
-                            "symbol": symbol,
-                            "candidate": candidate,
-                            "haziq": haziq_res
-                        })
-                    except Exception as e:
-                        logger.warning("[Dispatcher] Failed to wake L3 Danial: %s", e)
-
-                # Standard new entry candidate evaluation
-                danial_res = self.evaluate_danial_compliance(
-                    candidate=candidate,
-                    haziq_res=haziq_res,
-                    account_equity=account_equity,
-                    now_ny=now_ny,
-                    mock_market_window=mock_market_window or force_simulation,
-                    force_simulation=force_simulation,
-                    trading_mode=mode,
-                    new_stock_buying_limit=new_stock_buying_limit
+                dispatch_res = self.dispatcher.dispatch_l1_agents(
+                    cycle_candidates,
+                    cycle_id=cycle_id,
+                    flow_type=flow_type,
                 )
-                l3_passed = l2_passed and danial_res["passed"]
-                if l3_passed:
-                    passed_l3_count += 1
+            except Exception as e:
+                logger.warning("[Dispatcher] Failed to dispatch L1 Paperclip agents: %s", e)
+                dispatch_res = {"error": str(e)}
 
-                # Determine stage and final decision
-                if not tariq_res["passed"]:
-                    stage_reached = "L1_TECHNICAL"
-                    final_decision = "REJECTED_TARIQ_TECHNICAL_SCORE"
-                elif not nawwar_res["passed"]:
-                    stage_reached = "L1_SENTIMENT"
-                    if nawwar_res.get("buyout_hard_block"):
-                        final_decision = "REJECTED_NAWWAR_BUYOUT_HARD_BLOCK"
+        return {
+            "cycle_id": cycle_id,
+            "created_at": now_utc.isoformat(),
+            "status": "DISPATCHED_TO_PAPERCLIP",
+            "flow_type": flow_type,
+            "account_equity": account_equity,
+            "new_stock_buying_limit": new_stock_buying_limit,
+            "is_buying_paused": is_buying_paused,
+            "watchlist_candidates_count": watchlist_candidates_count,
+            "monitored_positions_count": monitored_positions_count,
+            "candidates_dispatched": len(cycle_candidates),
+            "candidates": cycle_candidates,
+            "dispatch": dispatch_res,
+        }
+
+    def get_pending_candidates(
+        self,
+        cycle_id: Optional[str] = None,
+        flow_type: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Returns pending Buying/Selling candidates for real Paperclip agents to evaluate."""
+        with self._get_connection() as conn:
+            target_cycle_id = cycle_id
+            if not target_cycle_id:
+                row = conn.execute("SELECT cycle_id FROM pipeline_candidates ORDER BY id DESC LIMIT 1").fetchone()
+                target_cycle_id = row["cycle_id"] if row else None
+
+            if not target_cycle_id:
+                return {"status": "OK", "cycle_id": None, "count": 0, "candidates": []}
+
+            query = "SELECT cycle_id, symbol, flow_type, candidate_json, status, created_at FROM pipeline_candidates WHERE cycle_id = ?"
+            params: List[Any] = [target_cycle_id]
+            if flow_type:
+                query += " AND flow_type = ?"
+                params.append(flow_type.upper())
+            query += " ORDER BY id ASC"
+
+            rows = conn.execute(query, tuple(params)).fetchall()
+            items = []
+            for r in rows:
+                cand = json.loads(r["candidate_json"])
+                cand["cycle_id"] = r["cycle_id"]
+                cand["flow_type"] = r["flow_type"]
+                cand["pipeline_status"] = r["status"]
+                items.append(cand)
+            return {
+                "status": "OK",
+                "cycle_id": target_cycle_id,
+                "count": len(items),
+                "candidates": items,
+            }
+
+    def _submit_approved_buy_order(
+        self,
+        cycle_id: str,
+        symbol: str,
+        order_req_data: Dict[str, Any],
+        take_profit_price: float,
+        candidate: Dict[str, Any],
+        mode: str,
+    ) -> Dict[str, Any]:
+        """Executes an approved L4 BUY order to OpenD (SIMULATE or REAL) and persists to paper_orders."""
+        now_utc = datetime.now(timezone.utc)
+        client = self.moomoo_client or get_moomoo_client()
+        if hasattr(client, "connect") and not client.is_connected():
+            client.connect()
+
+        order_req_payload = {k: v for k, v in order_req_data.items() if k != "take_profit_price"}
+        order_req_obj = OrderRequest(**order_req_payload)
+        client_order_id = order_req_data.get("client_order_id") or f"ORDER-{uuid.uuid4().hex[:8]}"
+        gateway_resp = client.submit_order(order_req_data)
+        opend_status = client.get_connection_status()
+        order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
+        status_str = gateway_resp.get("status", "SUBMITTED")
+
+        market_price = _resolve_market_price(
+            candidate.get("price"),
+            candidate.get("nominal_price"),
+        )
+        self.hard_rules_engine.register_order_processed(order_req_obj, market_price=market_price)
+
+        with self._get_connection() as conn:
+            conn.execute("""
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side,
+                    quantity, entry_price, market_price, stop_loss_price, take_profit_price,
+                    status, opend_status, message, time_in_force, trading_mode, source, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                client_order_id,
+                order_id,
+                cycle_id,
+                symbol,
+                order_req_data.get("order_side", "BUY"),
+                order_req_data["quantity"],
+                order_req_data["entry_price"],
+                market_price,
+                order_req_data["stop_loss_price"],
+                take_profit_price,
+                status_str,
+                opend_status,
+                f"Paperclip Agent Pipeline Order to Moomoo OpenD (Env: {client.trd_env}, Mode: {mode})",
+                order_req_data.get("time_in_force", "DAY"),
+                mode,
+                "AGENT_PIPELINE",
+                now_utc.isoformat(),
+            ))
+            conn.commit()
+
+        return {
+            "order_id": order_id,
+            "client_order_id": client_order_id,
+            "symbol": symbol,
+            "quantity": order_req_data["quantity"],
+            "entry_price": order_req_data["entry_price"],
+            "market_price": market_price,
+            "stop_loss_price": order_req_data["stop_loss_price"],
+            "take_profit_price": take_profit_price,
+            "status": status_str,
+            "opend_status": opend_status,
+        }
+
+    def record_agent_deliberation(
+        self,
+        cycle_id: str,
+        symbol: str,
+        agent: str,
+        analysis: Dict[str, Any],
+        wake_next: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Records a real Paperclip agent's deliberation (Tariq, Nawwar, Haziq, or Danial)
+        for a given cycle_id and symbol, and dispatches the next pipeline stage.
+        """
+        agent_key = agent.strip().lower()
+        if agent_key not in ("tariq", "nawwar", "haziq", "danial"):
+            raise ValueError(f"Unsupported agent '{agent}'. Must be one of: tariq, nawwar, haziq, danial.")
+
+        now_utc = datetime.now(timezone.utc)
+        sym = symbol.strip().upper()
+        if not sym.startswith("US.") and "." not in sym:
+            sym = f"US.{sym}"
+
+        with self._get_connection() as conn:
+            cand_row = conn.execute(
+                "SELECT flow_type, candidate_json FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
+                (cycle_id, sym),
+            ).fetchone()
+            candidate = json.loads(cand_row["candidate_json"]) if cand_row else {"symbol": sym}
+            flow_type = cand_row["flow_type"] if cand_row else ("SELL" if candidate.get("is_held") and not candidate.get("allow_scale_in") else "BUY")
+            mode = str(candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
+
+            delib_row = conn.execute(
+                "SELECT * FROM agent_deliberations WHERE cycle_id = ? AND symbol = ?",
+                (cycle_id, sym),
+            ).fetchone()
+
+            if delib_row is None:
+                tariq_data: Dict[str, Any] = {}
+                nawwar_data: Dict[str, Any] = {}
+                haziq_data: Dict[str, Any] = {}
+                danial_data: Dict[str, Any] = {}
+                stage_reached = "L1_PENDING"
+                final_decision = "PENDING"
+                order_id = None
+                client_order_id = f"ORDER-{uuid.uuid4().hex[:8]}"
+            else:
+                tariq_data = json.loads(delib_row["tariq_analysis"])
+                nawwar_data = json.loads(delib_row["nawwar_analysis"])
+                haziq_data = json.loads(delib_row["haziq_synthesis"])
+                danial_data = json.loads(delib_row["danial_audit"])
+                stage_reached = delib_row["stage_reached"]
+                final_decision = delib_row["final_decision"]
+                order_id = delib_row["order_id"]
+                client_order_id = delib_row["client_order_id"]
+
+            if agent_key == "tariq":
+                tariq_data = analysis
+            elif agent_key == "nawwar":
+                nawwar_data = analysis
+            elif agent_key == "haziq":
+                haziq_data = analysis
+            elif agent_key == "danial":
+                danial_data = analysis
+
+            order_result = None
+            wake_result = None
+
+            if agent_key in ("tariq", "nawwar"):
+                if tariq_data and nawwar_data:
+                    l1_passed = bool(tariq_data.get("passed")) and bool(nawwar_data.get("passed"))
+                    if flow_type == "SELL":
+                        stage_reached = "L1_SELL_EVALUATED"
+                        final_decision = "PENDING_L2_HAZIQ_EXIT_EVAL"
+                        if wake_next and getattr(self, "dispatcher", None):
+                            wake_result = self.dispatcher.aggregate_and_wake_haziq(
+                                [{"symbol": sym, "tariq": tariq_data, "nawwar": nawwar_data}],
+                                cycle_id=cycle_id,
+                                flow_type="SELL",
+                            )
+                    elif l1_passed:
+                        stage_reached = "L1_PASSED"
+                        final_decision = "PENDING_L2_HAZIQ"
+                        conn.execute(
+                            "UPDATE simulation_cycles SET passed_l1 = passed_l1 + 1 WHERE cycle_id = ?",
+                            (cycle_id,),
+                        )
+                        if wake_next and getattr(self, "dispatcher", None):
+                            wake_result = self.dispatcher.aggregate_and_wake_haziq(
+                                [{"symbol": sym, "tariq": tariq_data, "nawwar": nawwar_data}],
+                                cycle_id=cycle_id,
+                                flow_type="BUY",
+                            )
                     else:
-                        final_decision = "REJECTED_NAWWAR_SENTIMENT_GATE"
-                elif not haziq_res["passed"]:
-                    stage_reached = "L2_STRATEGY"
-                    final_decision = "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
-                elif not danial_res["passed"]:
-                    stage_reached = "L3_RISK"
-                    final_decision = f"REJECTED_DANIAL_HARD_RULES ({danial_res['rejection_reason']})"
+                        if not tariq_data.get("passed"):
+                            stage_reached = "L1_TECHNICAL"
+                            final_decision = "REJECTED_TARIQ_TECHNICAL_SCORE"
+                        else:
+                            stage_reached = "L1_SENTIMENT"
+                            final_decision = (
+                                "REJECTED_NAWWAR_BUYOUT_HARD_BLOCK"
+                                if nawwar_data.get("buyout_hard_block")
+                                else "REJECTED_NAWWAR_SENTIMENT_GATE"
+                            )
                 else:
-                    stage_reached = "L4_DISPATCH"
-                    if candidate.get("allow_scale_in"):
-                        final_decision = "APPROVED_FOR_EXECUTION (SCALE_IN)"
+                    stage_reached = f"L1_{agent_key.upper()}_RECEIVED"
+
+            elif agent_key == "haziq":
+                if flow_type == "SELL":
+                    held_action = str(analysis.get("held_action", "HOLD")).upper()
+                    if held_action == "EXIT_REQUEST":
+                        stage_reached = "L2_EARLY_EXIT"
+                        final_decision = "AGENT_EARLY_EXIT_DISPATCHED"
+                        exit_qty = analysis.get("quantity") or candidate.get("held_qty")
+                        conn.commit()
+                        exit_res = self.execute_position_exit(
+                            symbol=sym,
+                            quantity=abs(int(exit_qty)) if exit_qty is not None else None,
+                            reason=str(analysis.get("reason") or "AGENT_EARLY_EXIT"),
+                            exit_price=analysis.get("exit_price"),
+                        )
+                        if exit_res.get("success"):
+                            order_id = exit_res.get("order_id")
+                            client_order_id = exit_res.get("client_order_id")
+                            order_result = exit_res
+                            conn.execute(
+                                "UPDATE simulation_cycles SET orders_placed = orders_placed + 1, status = 'COMPLETED' WHERE cycle_id = ?",
+                                (cycle_id,),
+                            )
                     else:
-                        final_decision = "APPROVED_FOR_EXECUTION"
+                        stage_reached = "ACTIVE_WATCH"
+                        final_decision = "HOLD_POSITION_MAINTAINED"
+                else:
+                    if analysis.get("passed"):
+                        stage_reached = "L2_PASSED"
+                        final_decision = "PENDING_L3_DANIAL"
+                        conn.execute(
+                            "UPDATE simulation_cycles SET passed_l2 = passed_l2 + 1 WHERE cycle_id = ?",
+                            (cycle_id,),
+                        )
+                        if wake_next and getattr(self, "dispatcher", None):
+                            wake_result = self.dispatcher.haziq_wake_danial(
+                                {"symbol": sym, "candidate": candidate, "haziq": analysis},
+                                cycle_id=cycle_id,
+                            )
+                    else:
+                        stage_reached = "L2_STRATEGY"
+                        final_decision = "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
 
-                client_order_id = danial_res["client_order_id"]
-
-                # L4 Execution to OpenD Paper Trading if fully approved
-                if l3_passed and self.get_pause_buying_status():
-                    logger.warning(
-                        "[L4 Dispatcher] ABORTED: pause_buying is active. Order for %s not submitted.",
-                        symbol,
-                    )
+            elif agent_key == "danial":
+                if not analysis.get("passed"):
+                    stage_reached = "L3_RISK"
+                    reason = analysis.get("rejection_reason") or "HARD_RULE_VIOLATION"
+                    final_decision = f"REJECTED_DANIAL_HARD_RULES ({reason})"
+                elif self.get_pause_buying_status():
                     stage_reached = "L4_PAUSE_ABORT"
                     final_decision = "ABORTED_L4_PAUSE_BUYING_ACTIVE"
-                    l3_passed = False
-
-                if l3_passed:
-                    order_req_data = danial_res["order_request"]
-                    order_req_obj = OrderRequest(**order_req_data)
-
-                    # Submit to OpenD client or simulation runner
-                    if client.is_connected():
-                        gateway_resp = client.submit_order(order_req_data)
-                        opend_status = client.get_connection_status()
-                        order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
-                        status_str = gateway_resp.get("status", "SUBMITTED")
-                    elif force_simulation:
-                        opend_status = client.get_connection_status()
-                        order_id = f"SIM-ORD-{client_order_id[:8]}"
-                        status_str = "SUBMITTED_PAPER_SIM"
-                    else:
-                        gateway_resp = client.submit_order(order_req_data)
-                        opend_status = client.get_connection_status()
-                        order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
-                        status_str = gateway_resp.get("status", "REJECTED")
-
-                    # Resolve market price snapshot at order time
-                    market_price = _resolve_market_price(
-                        candidate.get("price"),
-                        candidate.get("nominal_price"),
+                else:
+                    conn.execute(
+                        "UPDATE simulation_cycles SET passed_l3 = passed_l3 + 1 WHERE cycle_id = ?",
+                        (cycle_id,),
                     )
-
-                    # Register in hard rules engine for idempotency
-                    self.hard_rules_engine.register_order_processed(order_req_obj, market_price=market_price)
-
-                    # Persist to paper_orders table
-                    with self._get_connection() as conn:
-                        conn.execute("""
-                            INSERT INTO paper_orders (
-                                client_order_id, order_id, cycle_id, symbol, order_side,
-                                quantity, entry_price, market_price, stop_loss_price, take_profit_price,
-                                status, opend_status, message, time_in_force, trading_mode, source, created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            client_order_id,
-                            order_id,
-                            cycle_id,
-                            symbol,
-                            order_req_data["order_side"],
-                            order_req_data["quantity"],
-                            order_req_data["entry_price"],
-                            market_price,
-                            order_req_data["stop_loss_price"],
-                            haziq_res["take_profit_price"],
-                            status_str,
-                            opend_status,
-                            f"Paper Trading Simulation Order to Moomoo OpenD (Env: {client.trd_env}, Mode: {mode})",
-                            order_req_data.get("time_in_force", "DAY"),
-                            mode,
-                            "AGENT_PIPELINE",
-                            now_utc.isoformat()
-                        ))
+                    order_req_data = analysis.get("order_request")
+                    if order_req_data:
                         conn.commit()
+                        order_result = self._submit_approved_buy_order(
+                            cycle_id=cycle_id,
+                            symbol=sym,
+                            order_req_data=order_req_data,
+                            take_profit_price=float(
+                                haziq_data.get("take_profit_price")
+                                or order_req_data.get("take_profit_price")
+                                or order_req_data["entry_price"] * 1.15
+                            ),
+                            candidate=candidate,
+                            mode=mode,
+                        )
+                        order_id = order_result["order_id"]
+                        client_order_id = order_result["client_order_id"]
+                        conn.execute(
+                            "UPDATE simulation_cycles SET orders_placed = orders_placed + 1, status = 'COMPLETED' WHERE cycle_id = ?",
+                            (cycle_id,),
+                        )
+                    stage_reached = "L4_DISPATCH"
+                    final_decision = "APPROVED_FOR_EXECUTION"
 
-                    orders_placed_count += 1
-                    orders_placed.append({
-                        "order_id": order_id,
-                        "client_order_id": client_order_id,
-                        "symbol": symbol,
-                        "quantity": order_req_data["quantity"],
-                        "entry_price": order_req_data["entry_price"],
-                        "market_price": market_price,
-                        "stop_loss_price": order_req_data["stop_loss_price"],
-                        "take_profit_price": haziq_res["take_profit_price"],
-                        "time_in_force": order_req_data.get("time_in_force", "DAY"),
-                        "trading_mode": mode,
-                        "status": status_str,
-                        "opend_status": opend_status
-                    })
-
-            deliberation = {
-                "symbol": symbol,
-                "stage_reached": stage_reached,
-                "final_decision": final_decision,
-                "is_held": is_held,
-                "is_monitoring_only": bool(candidate.get("is_monitoring_only")),
-                "allow_scale_in": bool(candidate.get("allow_scale_in")),
-                "tariq": tariq_res,
-                "nawwar": nawwar_res,
-                "haziq": haziq_res,
-                "danial": danial_res,
-                "order_id": order_id,
-                "client_order_id": client_order_id
-            }
-            deliberation_records.append(deliberation)
-
-            # Persist deliberation
-            with self._get_connection() as conn:
+            if delib_row is None:
                 conn.execute("""
                     INSERT INTO agent_deliberations (
                         cycle_id, symbol, timestamp, stage_reached, final_decision,
@@ -1760,70 +1888,57 @@ class AgentPipeline:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     cycle_id,
-                    symbol,
+                    sym,
                     now_utc.isoformat(),
                     stage_reached,
                     final_decision,
-                    json.dumps(tariq_res),
-                    json.dumps(nawwar_res),
-                    json.dumps(haziq_res),
-                    json.dumps(danial_res),
+                    json.dumps(tariq_data),
+                    json.dumps(nawwar_data),
+                    json.dumps(haziq_data),
+                    json.dumps(danial_data),
                     order_id,
-                    client_order_id
+                    client_order_id,
                 ))
-                conn.commit()
+            else:
+                conn.execute("""
+                    UPDATE agent_deliberations
+                    SET timestamp = ?, stage_reached = ?, final_decision = ?,
+                        tariq_analysis = ?, nawwar_analysis = ?, haziq_synthesis = ?, danial_audit = ?,
+                        order_id = ?, client_order_id = ?
+                    WHERE cycle_id = ? AND symbol = ?
+                """, (
+                    now_utc.isoformat(),
+                    stage_reached,
+                    final_decision,
+                    json.dumps(tariq_data),
+                    json.dumps(nawwar_data),
+                    json.dumps(haziq_data),
+                    json.dumps(danial_data),
+                    order_id,
+                    client_order_id,
+                    cycle_id,
+                    sym,
+                ))
 
-        # Dispatch batched L2 Haziq wake once for all qualifying candidates
-        if l1_batch_evaluations and getattr(self, "dispatcher", None) and wake_agents:
-            try:
-                self.dispatcher.aggregate_and_wake_haziq(l1_batch_evaluations)
-            except Exception as e:
-                logger.warning("[Dispatcher] Failed to wake L2 Haziq: %s", e)
-
-        # Persist simulation cycle summary
-        cycle_status = "COMPLETED" if orders_placed_count > 0 else "COMPLETED_NO_ORDERS"
-        with self._get_connection() as conn:
-            conn.execute("""
-                INSERT INTO simulation_cycles (
-                    cycle_id, created_at, status, total_candidates,
-                    passed_l1, passed_l2, passed_l3, orders_placed, trading_mode,
-                    watchlist_candidates, monitored_positions, is_buying_paused
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                cycle_id,
-                now_utc.isoformat(),
-                cycle_status,
-                total_candidates,
-                passed_l1_count,
-                passed_l2_count,
-                passed_l3_count,
-                orders_placed_count,
-                mode,
-                watchlist_candidates_count,
-                monitored_positions_count,
-                1 if is_buying_paused else 0
-            ))
+            if cand_row is not None:
+                conn.execute(
+                    "UPDATE pipeline_candidates SET status = ? WHERE cycle_id = ? AND symbol = ?",
+                    (stage_reached, cycle_id, sym),
+                )
             conn.commit()
 
         return {
+            "status": "OK",
             "cycle_id": cycle_id,
-            "created_at": now_utc.isoformat(),
-            "status": cycle_status,
-            "account_equity": account_equity,
-            "is_buying_paused": is_buying_paused,
-            "watchlist_candidates_count": watchlist_candidates_count,
-            "monitored_positions_count": monitored_positions_count,
-            "summary": {
-                "total_candidates": total_candidates,
-                "watchlist_candidates": watchlist_candidates_count,
-                "monitored_positions": monitored_positions_count,
-                "passed_l1": passed_l1_count,
-                "passed_l2": passed_l2_count,
-                "passed_l3": passed_l3_count,
-                "orders_placed": orders_placed_count
-            },
-            "orders": orders_placed,
-            "deliberations": deliberation_records
+            "symbol": sym,
+            "flow_type": flow_type,
+            "agent": agent_key,
+            "stage_reached": stage_reached,
+            "final_decision": final_decision,
+            "order_id": order_id,
+            "client_order_id": client_order_id,
+            "order": order_result,
+            "wake": wake_result,
         }
 
     # =========================================================================

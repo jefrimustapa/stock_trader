@@ -1,7 +1,7 @@
 """
-Agent Operations & Paper Trading Simulation API Routes (HOM-291)
+Agent Operations & Real Paperclip Pipeline API Routes (HOM-537)
 Endpoints for monitoring Tariq, Nawwar, Haziq, Danial deliberative pipeline
-and executing paper trading simulation cycles.
+and dispatching real Paperclip agent cycles for Buying and Selling.
 """
 
 import logging
@@ -14,26 +14,34 @@ from ..agent_pipeline import get_agent_pipeline
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/agents", tags=["Agent Coordination & Simulation"])
+router = APIRouter(prefix="/api/v1/agents", tags=["Agent Coordination & Pipeline"])
 
 
-class SimulateRunRequest(BaseModel):
+class PipelineRunRequest(BaseModel):
     candidates: Optional[List[Dict[str, Any]]] = Field(
         default=None,
-        description="Optional list of candidate stocks to evaluate. If omitted, loads from watchlist.json."
+        description="Optional list of candidate stocks to evaluate. If omitted, loads from watchlist.json and held positions."
     )
-    force_simulation: bool = Field(
+    force_market_hours: bool = Field(
         default=True,
-        description="Bypasses market time window restriction for automated testing and paper trading simulation."
+        description="Bypasses US market time window restriction for manual or automated testing."
     )
-    mock_market_window: bool = Field(
+    include_active_positions: bool = Field(
         default=True,
-        description="Simulates valid market hours (09:45 - 15:45 NY) during off-hours simulation testing."
+        description="Include held broker positions for Selling / Exit Watch deliberation."
     )
     wake_agents: bool = Field(
         default=True,
-        description="Enables pure on-demand Paperclip agent deliberation."
+        description="Enables on-demand Paperclip agent wake dispatch."
     )
+
+
+class DeliberationSubmitRequest(BaseModel):
+    cycle_id: str = Field(..., description="Pipeline cycle ID")
+    symbol: str = Field(..., description="Stock symbol (e.g. US.NVDA)")
+    agent: str = Field(..., description="Agent name: tariq, nawwar, haziq, or danial")
+    analysis: Dict[str, Any] = Field(..., description="Structured agent deliberation payload")
+    wake_next: bool = Field(default=True, description="Automatically wake next Paperclip agent stage")
 
 
 @router.get("/activity")
@@ -42,8 +50,8 @@ def get_agent_activity(
     caller: str = Depends(authenticate_request)
 ):
     """
-    Returns latest simulation cycle, deliberation details for Tariq, Nawwar, Haziq, Danial,
-    and history of paper trading orders executed.
+    Returns latest pipeline cycle, deliberation details for Tariq, Nawwar, Haziq, Danial,
+    and history of broker orders executed.
     """
     try:
         pipeline = get_agent_pipeline()
@@ -58,7 +66,7 @@ def get_agent_activity(
 
 @router.get("/deliberations")
 def get_agent_deliberations(
-    cycle_id: Optional[str] = Query(None, description="Optional simulation cycle ID"),
+    cycle_id: Optional[str] = Query(None, description="Optional pipeline cycle ID"),
     symbol: Optional[str] = Query(None, description="Optional stock symbol (e.g. US.DSGR or DSGR)"),
     limit: int = Query(50, ge=1, le=100, description="Max deliberation records to return"),
     caller: str = Depends(authenticate_request)
@@ -78,30 +86,77 @@ def get_agent_deliberations(
         )
 
 
-@router.post("/simulate-run")
-def trigger_simulate_run(
-    payload: Optional[SimulateRunRequest] = None,
+@router.post("/pipeline-run")
+def trigger_pipeline_run(
+    payload: Optional[PipelineRunRequest] = None,
     caller: str = Depends(authenticate_request)
 ):
     """
-    Triggers an end-to-end simulation cycle across the agent team:
-    L0 Screener -> L1 Tariq & Nawwar -> L2 Haziq -> L3 Danial (8 Hard Rules) -> L4 OpenD Paper Order.
+    Dispatches an end-to-end real Paperclip agent pipeline cycle:
+    - Buying: L0 Screener -> L1 Tariq & Nawwar -> L2 Haziq -> L3 Danial -> L4 BUY.
+    - Selling: Held positions -> L1 Tariq & Nawwar -> L2 Haziq (HOLD vs EXIT_REQUEST) -> L4 SELL.
     """
     try:
         pipeline = get_agent_pipeline()
-        req = payload or SimulateRunRequest()
-        result = pipeline.run_simulation_cycle(
+        req = payload or PipelineRunRequest()
+        result = pipeline.dispatch_pipeline_cycle(
             candidates=req.candidates,
-            force_simulation=req.force_simulation,
-            mock_market_window=req.mock_market_window,
+            include_active_positions=req.include_active_positions,
+            force_market_hours=req.force_market_hours,
             wake_agents=req.wake_agents
         )
         return result
     except Exception as e:
-        logger.error("Error executing agent simulation run: %s", e, exc_info=True)
+        logger.error("Error dispatching agent pipeline run: %s", e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Agent pipeline simulation execution error: {str(e)}"
+            detail=f"Agent pipeline dispatch error: {str(e)}"
+        )
+
+
+@router.get("/candidates")
+def get_pipeline_candidates(
+    cycle_id: Optional[str] = Query(None, description="Optional pipeline cycle ID"),
+    flow_type: Optional[str] = Query(None, description="Optional flow filter: BUY or SELL"),
+    caller: str = Depends(authenticate_request)
+):
+    """Returns pending Buying/Selling candidates for real Paperclip agents to evaluate."""
+    try:
+        pipeline = get_agent_pipeline()
+        return pipeline.get_pending_candidates(cycle_id=cycle_id, flow_type=flow_type)
+    except Exception as e:
+        logger.error("Error retrieving pipeline candidates: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch pipeline candidates: {str(e)}"
+        )
+
+
+@router.post("/deliberations")
+def submit_agent_deliberation(
+    payload: DeliberationSubmitRequest,
+    caller: str = Depends(authenticate_request)
+):
+    """Records a real Paperclip agent deliberation (Tariq, Nawwar, Haziq, or Danial) and advances the pipeline."""
+    try:
+        pipeline = get_agent_pipeline()
+        return pipeline.record_agent_deliberation(
+            cycle_id=payload.cycle_id,
+            symbol=payload.symbol,
+            agent=payload.agent,
+            analysis=payload.analysis,
+            wake_next=payload.wake_next,
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
+    except Exception as e:
+        logger.error("Error recording agent deliberation: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to record agent deliberation: {str(e)}"
         )
 
 
@@ -146,7 +201,7 @@ def get_agent_paper_orders(
         logger.error("Error retrieving agent orders: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch simulation order list: {str(e)}"
+            detail=f"Failed to fetch agent order list: {str(e)}"
         )
 
 
