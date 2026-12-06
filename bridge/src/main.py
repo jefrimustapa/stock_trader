@@ -55,16 +55,11 @@ async def lifespan(app: FastAPI):
                 def _run_active_monitoring_cycle():
                     # 1. Evaluate open portfolio positions with Exit Sentinel (SL, TP1 50%, Chandelier Trailing)
                     pipeline.evaluate_portfolio_positions()
-                    # 2. Run simulation cycle with active positions included (local evaluation only, wake_agents=False)
-                    pipeline.run_simulation_cycle(
-                        force_simulation=True,
-                        mock_market_window=True,
-                        include_active_positions=True,
-                        wake_agents=False
-                    )
+                    # 2. Dispatch real Paperclip agent pipeline for Buying (watchlist) & Selling (held positions)
+                    pipeline.dispatch_pipeline_cycle(include_active_positions=True)
                 await loop.run_in_executor(None, _run_active_monitoring_cycle)
             except Exception as e:
-                logger.error("Periodic agent simulation cycle error: %s", e)
+                logger.error("Periodic agent pipeline dispatch error: %s", e)
             await asyncio.sleep(60)
 
     heartbeat_task = asyncio.create_task(reconciler.run_heartbeat_loop())
