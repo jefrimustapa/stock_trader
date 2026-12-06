@@ -738,9 +738,19 @@ export function AgentsPage({ screenerConfig }) {
                     <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
                       {meta.role}
                     </Typography>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.25 }} noWrap title={st.reason || 'Idle'}>
-                      {st.reason || 'Idle'}
-                    </Typography>
+                    {(() => {
+                      const reasonText =
+                        st.reason && st.reason.trim().toLowerCase() !== statusVal
+                          ? st.reason
+                          : st.last_updated_at
+                          ? `Updated ${new Date(st.last_updated_at).toLocaleTimeString()}`
+                          : 'Ready for next cycle';
+                      return (
+                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.25 }} noWrap title={reasonText}>
+                          {reasonText}
+                        </Typography>
+                      );
+                    })()}
                   </Box>
                 </Grid>
               );
