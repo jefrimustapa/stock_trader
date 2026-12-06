@@ -51,8 +51,6 @@ import AccountBalanceIcon from '@mui/icons-material/AccountBalance';
 import SecurityIcon from '@mui/icons-material/Security';
 import ShoppingCartIcon from '@mui/icons-material/ShoppingCart';
 import ArrowForwardIosIcon from '@mui/icons-material/ArrowForwardIos';
-import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
-import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import PauseCircleOutlineIcon from '@mui/icons-material/PauseCircleOutline';
@@ -390,8 +388,99 @@ export function AgentsPage({ screenerConfig }) {
   const stats = activityData?.stats || {};
   const cycles = activityData?.cycles || [];
   const latestCycle = cycles[0] || null;
+  const stageStatus = activityData?.stage_status || null;
   const approvedCount = deliberations.filter((d) => d.final_decision?.includes('APPROVED')).length;
   const totalCandidatesCount = deliberations.length || latestCycle?.total_candidates || 0;
+
+  const getStageFlowBadgeProps = (status) => {
+    switch (status) {
+      case 'ACTIVE':
+        return { bgcolor: sneatTokens.success.main, color: '#fff' };
+      case 'PAUSED':
+        return { bgcolor: sneatTokens.warning.main, color: '#fff' };
+      case 'IDLE':
+        return { bgcolor: sneatTokens.info.main, color: '#fff' };
+      case 'SKIPPED':
+        return { bgcolor: '#a1acb8', color: '#fff' };
+      case 'DISABLED':
+      default:
+        return { bgcolor: '#8592a3', color: '#fff' };
+    }
+  };
+
+  const resolveStageFlow = (stageKey, flowKey) => {
+    if (!tradingEnabled) {
+      return { status: 'DISABLED', count: 0, last_activity: null, reason: 'Trading is disabled' };
+    }
+    const apiFlow = stageStatus?.[stageKey]?.[flowKey];
+    if (apiFlow && apiFlow.status) {
+      return apiFlow;
+    }
+    if (flowKey === 'buying') {
+      return {
+        status: pauseBuying ? 'PAUSED' : 'ACTIVE',
+        count: 0,
+        last_activity: null,
+        reason: pauseBuying ? 'Buying paused' : 'Watchlist buying active',
+      };
+    }
+    if (stageKey === 'l3') {
+      return {
+        status: 'SKIPPED',
+        count: 0,
+        last_activity: null,
+        reason: 'L3 audit skipped for held position monitoring',
+      };
+    }
+    const monitored = activityData?.monitored_positions_count ?? stats?.monitored_positions ?? 0;
+    return {
+      status: monitored > 0 ? 'ACTIVE' : 'IDLE',
+      count: monitored,
+      last_activity: null,
+      reason: monitored > 0 ? `Monitoring ${monitored} held position(s)` : 'No held positions',
+    };
+  };
+
+  const pipelinePillSx = {
+    height: 22,
+    width: '100%',
+    fontSize: '0.65rem',
+    fontWeight: 700,
+    lineHeight: 1,
+    '& .MuiChip-label': {
+      px: 0.75,
+      lineHeight: 1,
+      paddingTop: '1px',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: '100%',
+    },
+  };
+
+  const renderStageFlowPill = (stageKey, flowKey) => {
+    const data = resolveStageFlow(stageKey, flowKey);
+    const badgeStyle = getStageFlowBadgeProps(data.status);
+    const chipLabel =
+      data.status === 'ACTIVE' && data.count > 0 ? `${data.status} (${data.count})` : data.status;
+    const tooltipText = [data.reason, data.last_activity ? `Last: ${data.last_activity}` : null]
+      .filter(Boolean)
+      .join(' • ');
+    return (
+      <Tooltip title={tooltipText || data.status} arrow>
+        <Chip
+          data-testid={`stage-${stageKey}-${flowKey}-chip`}
+          label={chipLabel}
+          size="small"
+          sx={{
+            ...pipelinePillSx,
+            bgcolor: badgeStyle.bgcolor,
+            color: badgeStyle.color,
+          }}
+        />
+      </Tooltip>
+    );
+  };
 
   return (
     <Box sx={{ width: '100%', maxWidth: '100%', overflowX: 'hidden', py: 1 }}>
@@ -630,300 +719,294 @@ export function AgentsPage({ screenerConfig }) {
         </CardContent>
       </Card>
 
-      {/* Visual Pipeline Stepper with Directional Connectors (HOM-302) */}
-      <Card sx={{ mb: 3, borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>
-        <CardContent sx={{ p: 2.5 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2, flexWrap: 'wrap', gap: 1 }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-              Agent Team Decision Pipeline Flow
-            </Typography>
-            <Chip
-              id="chip-active-portfolio-watch"
-              icon={tradingEnabled ? <SecurityIcon sx={{ fontSize: 16 }} /> : <PowerSettingsNewIcon sx={{ fontSize: 16 }} />}
-              label={
-                tradingEnabled
-                  ? `Active Portfolio Monitoring: ${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held Positions (ACTIVE)`
-                  : `Active Portfolio Monitoring: ${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held Positions (DISABLED)`
-              }
-              size="small"
-              sx={{
-                fontWeight: 700,
-                bgcolor: tradingEnabled ? sneatTokens.success.soft : 'rgba(133, 146, 163, 0.16)',
-                color: tradingEnabled ? sneatTokens.success.main : '#8592a3',
-                border: '1px solid',
-                borderColor: tradingEnabled ? sneatTokens.success.main : '#8592a3',
-                '& .MuiChip-icon': { color: tradingEnabled ? sneatTokens.success.main : '#8592a3' },
-              }}
-            />
-          </Box>
-
-          <Box
-            sx={{
-              display: 'flex',
-              flexDirection: { xs: 'column', md: 'row' },
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 1,
-            }}
-          >
-            {/* L0 */}
-            <Paper
-              elevation={0}
-              sx={{
-                flex: 1,
-                width: '100%',
-                p: 2,
-                borderRadius: 2,
-                bgcolor: 'action.hover',
-                border: '1px solid',
-                borderColor: !tradingEnabled || pauseBuying ? '#8592a3' : 'divider',
-                opacity: !tradingEnabled || pauseBuying ? 0.65 : 1,
-                textAlign: 'center',
-              }}
-            >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: !tradingEnabled || pauseBuying ? '#8592a3' : 'text.secondary', display: 'block' }}>
-                L0 SCREENER
-              </Typography>
-              <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Buy Candidates
-              </Typography>
-              <Chip
-                id="chip-l0-buy-candidates"
-                label={
-                  !tradingEnabled
-                    ? `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (DISABLED)`
-                    : (pauseBuying
-                      ? `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (DISABLED - PAUSED)`
-                      : `Buy Candidates: ${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} (ACTIVE)`)
-                }
-                size="small"
-                sx={{
-                  mt: 1,
-                  fontWeight: 700,
-                  bgcolor: !tradingEnabled || pauseBuying ? 'rgba(133, 146, 163, 0.2)' : 'action.selected',
-                  color: !tradingEnabled || pauseBuying ? '#8592a3' : 'text.primary',
-                  border: !tradingEnabled || pauseBuying ? '1px solid #8592a3' : undefined,
-                }}
-              />
-            </Paper>
-
-            {/* Arrow L0 -> L1 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: !tradingEnabled || pauseBuying ? '#8592a3' : sneatTokens.primary.main }}>
-              <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
-              <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
-            </Box>
-
-            {/* L1 */}
-            <Paper
-              elevation={0}
-              sx={{
-                flex: 1,
-                width: '100%',
-                p: 2,
-                borderRadius: 2,
-                bgcolor: tradingEnabled ? sneatTokens.info.soft : 'action.hover',
-                border: '1px solid',
-                borderColor: tradingEnabled ? sneatTokens.info.main : '#8592a3',
-                opacity: tradingEnabled ? 1 : 0.65,
-                textAlign: 'center',
-              }}
-            >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: tradingEnabled ? sneatTokens.info.main : '#8592a3', display: 'block' }}>
-                L1 INTELLIGENCE
-              </Typography>
-              <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Tariq &amp; Nawwar
-              </Typography>
-              <Chip
-                label={tradingEnabled ? `${latestCycle?.passed_l1 ?? 0} Passed L1` : 'DISABLED'}
-                size="small"
-                sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.info.main : '#8592a3', color: '#fff' }}
-              />
-            </Paper>
-
-            {/* Arrow L1 -> L2 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: tradingEnabled ? sneatTokens.primary.main : '#8592a3' }}>
-              <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
-              <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
-            </Box>
-
-            {/* L2 */}
-            <Paper
-              elevation={0}
-              sx={{
-                flex: 1,
-                width: '100%',
-                p: 2,
-                borderRadius: 2,
-                bgcolor: tradingEnabled ? sneatTokens.primary.soft : 'action.hover',
-                border: '1px solid',
-                borderColor: tradingEnabled ? sneatTokens.primary.main : '#8592a3',
-                opacity: tradingEnabled ? 1 : 0.65,
-                textAlign: 'center',
-              }}
-            >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: tradingEnabled ? sneatTokens.primary.main : '#8592a3', display: 'block' }}>
-                L2 STRATEGY &amp; PORTFOLIO
-              </Typography>
-              <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Haziq (Lead)
-              </Typography>
-              <Chip
-                label={tradingEnabled ? `${latestCycle?.passed_l2 ?? 0} Passed L2` : 'DISABLED'}
-                size="small"
-                sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.primary.main : '#8592a3', color: '#fff' }}
-              />
-            </Paper>
-
-            {/* Arrow L2 -> L3 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: tradingEnabled ? sneatTokens.primary.main : '#8592a3' }}>
-              <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
-              <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
-            </Box>
-
-            {/* L3 */}
-            <Paper
-              elevation={0}
-              sx={{
-                flex: 1,
-                width: '100%',
-                p: 2,
-                borderRadius: 2,
-                bgcolor: tradingEnabled ? sneatTokens.warning.soft : 'action.hover',
-                border: '1px solid',
-                borderColor: tradingEnabled ? sneatTokens.warning.main : '#8592a3',
-                opacity: tradingEnabled ? 1 : 0.65,
-                textAlign: 'center',
-              }}
-            >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: tradingEnabled ? sneatTokens.warning.main : '#8592a3', display: 'block' }}>
-                L3 RISK AUDIT
-              </Typography>
-              <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Danial &amp; 8 Hard Rules
-              </Typography>
-              <Chip
-                label={tradingEnabled ? `${latestCycle?.passed_l3 ?? 0} Passed L3` : 'DISABLED'}
-                size="small"
-                sx={{ mt: 1, fontWeight: 700, bgcolor: tradingEnabled ? sneatTokens.warning.main : '#8592a3', color: '#fff' }}
-              />
-            </Paper>
-
-            {/* Arrow L3 -> L4 */}
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: tradingEnabled ? sneatTokens.primary.main : '#8592a3' }}>
-              <ArrowForwardIcon sx={{ display: { xs: 'none', md: 'block' }, fontSize: 24 }} />
-              <ArrowDownwardIcon sx={{ display: { xs: 'block', md: 'none' }, fontSize: 24, my: 0.5 }} />
-            </Box>
-
-            {/* L4 */}
-            <Paper
-              elevation={0}
-              sx={{
-                flex: 1,
-                width: '100%',
-                p: 2,
-                borderRadius: 2,
-                bgcolor: tradingEnabled ? sneatTokens.success.soft : 'action.hover',
-                border: '1px solid',
-                borderColor: tradingEnabled ? sneatTokens.success.main : '#8592a3',
-                opacity: tradingEnabled ? 1 : 0.65,
-                textAlign: 'center',
-              }}
-            >
-              <Typography variant="caption" sx={{ fontWeight: 700, color: tradingEnabled ? sneatTokens.success.main : '#8592a3', display: 'block' }}>
-                L4 EXECUTION
-              </Typography>
-              <Typography variant="body2" sx={{ fontWeight: 700, mt: 0.5 }}>
-                Moomoo OpenD Paper
-              </Typography>
-              <Chip
-                id="chip-pipeline-l4-status"
-                label={
-                  !tradingEnabled
-                    ? 'DISABLED (Trading OFF)'
-                    : (pauseBuying ? 'Buying Paused (Monitor-Only)' : `${latestCycle?.orders_placed ?? orders.length} Orders`)
-                }
-                size="small"
-                sx={{
-                  mt: 1,
-                  fontWeight: 700,
-                  bgcolor: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
-                  color: '#fff',
-                }}
-              />
-            </Paper>
-          </Box>
-        </CardContent>
-      </Card>
-
-      {/* Candidate Selector Tabs */}
-      {deliberations.length > 0 && (
-        <Box sx={{ mb: 3 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'text.secondary' }}>
-              SELECT STOCK CANDIDATE TO REVIEW AGENT DELIBERATION LOGS:
-            </Typography>
-            <Chip
-              id="chip-actual-passed-summary"
-              label={`${approvedCount} Passed / ${totalCandidatesCount} Stocks`}
-              size="small"
-              color={approvedCount > 0 ? 'success' : 'default'}
-              variant="outlined"
-              sx={{ fontWeight: 700 }}
-            />
-          </Box>
-          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-            {deliberations.map((d, idx) => {
-              const isSelected = idx === selectedSymbolIndex;
-              const isApproved = d.final_decision?.includes('APPROVED');
-              const isHeld = Boolean(d.is_held || d.tariq?.is_held || d.haziq?.is_held || d.final_decision?.includes('HOLD_POSITION') || d.stage_reached === 'ACTIVE_WATCH');
-
-              let chipIcon = <CancelIcon sx={{ fontSize: 16 }} />;
-              let chipColor = 'text.secondary';
-              let chipBorder = 'divider';
-              let chipBg = isSelected ? 'action.selected' : 'action.hover';
-
-              if (isApproved) {
-                chipIcon = <CheckCircleIcon sx={{ fontSize: 16 }} />;
-                chipColor = isSelected ? '#ffffff' : sneatTokens.success.main;
-                chipBorder = sneatTokens.success.main;
-                chipBg = isSelected ? sneatTokens.success.main : sneatTokens.success.soft;
-              } else if (isHeld) {
-                chipIcon = <SecurityIcon sx={{ fontSize: 16 }} />;
-                chipColor = isSelected ? '#ffffff' : sneatTokens.info.main;
-                chipBorder = sneatTokens.info.main;
-                chipBg = isSelected ? sneatTokens.info.main : sneatTokens.info.soft;
-              }
-
-              return (
+      {/* Half-Width Single-Column Pipeline + Stock Candidate Selector (HOM-533) */}
+      <Grid container spacing={2} sx={{ mb: 3 }} alignItems="stretch">
+        <Grid item xs={12} md={6}>
+          <Card sx={{ height: '100%', borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>
+            <CardContent sx={{ p: 2 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.25, flexWrap: 'wrap', gap: 1 }}>
+                <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                  Agent Team Decision Pipeline Flow
+                </Typography>
                 <Chip
-                  key={d.symbol || idx}
-                  id={`chip-deliberation-${d.symbol}`}
-                  label={isHeld ? `${d.symbol} (HELD)` : d.symbol}
-                  onClick={() => setSelectedSymbolIndex(idx)}
-                  icon={chipIcon}
+                  id="chip-active-portfolio-watch"
+                  icon={tradingEnabled ? <SecurityIcon sx={{ fontSize: 14 }} /> : <PowerSettingsNewIcon sx={{ fontSize: 14 }} />}
+                  label={
+                    tradingEnabled
+                      ? `${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held (ACTIVE)`
+                      : `${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held (DISABLED)`
+                  }
+                  size="small"
                   sx={{
+                    height: 22,
+                    fontSize: '0.7rem',
                     fontWeight: 700,
-                    cursor: 'pointer',
-                    fontSize: '0.85rem',
-                    py: 0.5,
-                    px: 0.5,
-                    borderRadius: 2,
-                    bgcolor: chipBg,
-                    color: chipColor,
-                    borderColor: chipBorder,
+                    bgcolor: tradingEnabled ? sneatTokens.success.soft : 'rgba(133, 146, 163, 0.16)',
+                    color: tradingEnabled ? sneatTokens.success.main : '#8592a3',
                     border: '1px solid',
-                    boxShadow: isSelected ? '0 2px 8px rgba(0, 0, 0, 0.15)' : 'none',
-                    '& .MuiChip-icon': {
-                      color: chipColor,
-                    },
+                    borderColor: tradingEnabled ? sneatTokens.success.main : '#8592a3',
+                    '& .MuiChip-icon': { color: tradingEnabled ? sneatTokens.success.main : '#8592a3' },
                   }}
                 />
-              );
-            })}
-          </Box>
-        </Box>
-      )}
+              </Box>
+
+              {/* Column Headers */}
+              <Box
+                sx={{
+                  display: { xs: 'none', sm: 'grid' },
+                  gridTemplateColumns: '1fr 88px 88px 88px',
+                  gap: 0.75,
+                  px: 1.25,
+                  pb: 0.5,
+                  fontSize: '0.62rem',
+                  fontWeight: 700,
+                  color: 'text.secondary',
+                  letterSpacing: 0.4,
+                  textTransform: 'uppercase',
+                }}
+              >
+                <Box>Stage</Box>
+                <Box sx={{ textAlign: 'center' }}>Output</Box>
+                <Box sx={{ textAlign: 'center' }}>Buying</Box>
+                <Box sx={{ textAlign: 'center' }}>Selling</Box>
+              </Box>
+
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                {/* L0 Screener */}
+                <Paper
+                  elevation={0}
+                  sx={{
+                    display: 'grid',
+                    gridTemplateColumns: { xs: '1fr', sm: '1fr 88px 182px' },
+                    alignItems: 'center',
+                    gap: 0.75,
+                    px: 1.25,
+                    py: 0.75,
+                    borderRadius: 1.75,
+                    bgcolor: 'action.hover',
+                    border: '1px solid',
+                    borderColor: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : 'divider'),
+                    opacity: tradingEnabled ? 1 : 0.65,
+                  }}
+                >
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '0.62rem', color: !tradingEnabled ? '#8592a3' : 'text.secondary', display: 'block', lineHeight: 1.2 }}>
+                      L0 SCREENER
+                    </Typography>
+                    <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.78rem', lineHeight: 1.25 }} noWrap>
+                      Buy Candidates
+                    </Typography>
+                  </Box>
+                  <Chip
+                    label={`${activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0} Found`}
+                    size="small"
+                    variant="outlined"
+                    sx={{
+                      ...pipelinePillSx,
+                      borderColor: 'divider',
+                      color: 'text.primary',
+                    }}
+                  />
+                  <Chip
+                    id="chip-l0-buy-candidates"
+                    label={
+                      !tradingEnabled
+                        ? 'Buy: DISABLED (Screener)'
+                        : (pauseBuying ? 'Buy: PAUSED (Screener)' : 'Buy: ACTIVE (Screener)')
+                    }
+                    size="small"
+                    variant="outlined"
+                    sx={{
+                      ...pipelinePillSx,
+                      borderColor: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
+                      color: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
+                    }}
+                  />
+                </Paper>
+
+                {/* L1 - L4 Stages */}
+                {[
+                  {
+                    key: 'l1',
+                    title: 'L1 INTELLIGENCE',
+                    agent: 'Tariq & Nawwar',
+                    token: sneatTokens.info,
+                    outputCount: latestCycle?.passed_l1 ?? 0,
+                    outputLabel: tradingEnabled ? `${latestCycle?.passed_l1 ?? 0} Passed` : 'DISABLED',
+                  },
+                  {
+                    key: 'l2',
+                    title: 'L2 STRATEGY & PORTFOLIO',
+                    agent: 'Haziq (Lead)',
+                    token: sneatTokens.primary,
+                    outputCount: latestCycle?.passed_l2 ?? 0,
+                    outputLabel: tradingEnabled ? `${latestCycle?.passed_l2 ?? 0} Passed` : 'DISABLED',
+                  },
+                  {
+                    key: 'l3',
+                    title: 'L3 RISK AUDIT',
+                    agent: 'Danial & 8 Hard Rules',
+                    token: sneatTokens.warning,
+                    outputCount: latestCycle?.passed_l3 ?? 0,
+                    outputLabel: tradingEnabled ? `${latestCycle?.passed_l3 ?? 0} Passed` : 'DISABLED',
+                  },
+                  {
+                    key: 'l4',
+                    title: 'L4 EXECUTION',
+                    agent: 'Moomoo OpenD Paper',
+                    token: sneatTokens.success,
+                    chipId: 'chip-pipeline-l4-status',
+                    outputCount: latestCycle?.orders_placed ?? orders.length,
+                    isMonitorOnly: tradingEnabled && pauseBuying,
+                    outputLabel: !tradingEnabled
+                      ? 'DISABLED'
+                      : (pauseBuying ? 'Monitor-Only' : `${latestCycle?.orders_placed ?? orders.length} Orders`),
+                  },
+                ].map((stage) => {
+                  const outputChipSx = !tradingEnabled
+                    ? { bgcolor: '#8592a3', color: '#fff' }
+                    : stage.isMonitorOnly
+                      ? { bgcolor: 'transparent', border: '1px solid', borderColor: sneatTokens.warning.main, color: sneatTokens.warning.main }
+                      : stage.outputCount > 0
+                        ? { bgcolor: sneatTokens.success.main, color: '#fff' }
+                        : { bgcolor: 'transparent', border: '1px solid', borderColor: 'divider', color: 'text.primary' };
+                  return (
+                  <Paper
+                    key={stage.key}
+                    data-testid={`stage-${stage.key}-flows`}
+                    elevation={0}
+                    sx={{
+                      display: 'grid',
+                      gridTemplateColumns: { xs: '1fr', sm: '1fr 88px 88px 88px' },
+                      alignItems: 'center',
+                      gap: 0.75,
+                      px: 1.25,
+                      py: 0.75,
+                      borderRadius: 1.75,
+                      bgcolor: tradingEnabled ? stage.token.soft : 'action.hover',
+                      border: '1px solid',
+                      borderColor: tradingEnabled ? stage.token.main : '#8592a3',
+                      opacity: tradingEnabled ? 1 : 0.65,
+                    }}
+                  >
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          fontWeight: 700,
+                          fontSize: '0.62rem',
+                          color: tradingEnabled ? stage.token.main : '#8592a3',
+                          display: 'block',
+                          lineHeight: 1.2,
+                        }}
+                      >
+                        {stage.title}
+                      </Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.78rem', lineHeight: 1.25 }} noWrap>
+                        {stage.agent}
+                      </Typography>
+                    </Box>
+                    <Chip
+                      id={stage.chipId}
+                      label={stage.outputLabel}
+                      size="small"
+                      sx={{
+                        ...pipelinePillSx,
+                        ...outputChipSx,
+                      }}
+                    />
+                    {renderStageFlowPill(stage.key, 'buying')}
+                    {renderStageFlowPill(stage.key, 'selling')}
+                  </Paper>
+                  );
+                })}
+              </Box>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        {/* Right Half: Stock Candidate Deliberation Logs Selector */}
+        <Grid item xs={12} md={6}>
+          <Card sx={{ height: '100%', borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>
+            <CardContent sx={{ p: 2 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.25, flexWrap: 'wrap', gap: 1 }}>
+                <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                  Stock Candidate Deliberation Logs
+                </Typography>
+                <Chip
+                  id="chip-actual-passed-summary"
+                  label={`${approvedCount} Passed / ${totalCandidatesCount} Stocks`}
+                  size="small"
+                  color={approvedCount > 0 ? 'success' : 'default'}
+                  variant="outlined"
+                  sx={{ fontWeight: 700, height: 22, fontSize: '0.7rem' }}
+                />
+              </Box>
+              {deliberations.length > 0 ? (
+                <>
+                  <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', display: 'block', mb: 1 }}>
+                    SELECT STOCK CANDIDATE TO REVIEW AGENT DELIBERATION LOGS:
+                  </Typography>
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    {deliberations.map((d, idx) => {
+                      const isSelected = idx === selectedSymbolIndex;
+                      const isApproved = d.final_decision?.includes('APPROVED');
+                      const isHeld = Boolean(d.is_held || d.tariq?.is_held || d.haziq?.is_held || d.final_decision?.includes('HOLD_POSITION') || d.stage_reached === 'ACTIVE_WATCH');
+
+                      let chipIcon = <CancelIcon sx={{ fontSize: 16 }} />;
+                      let chipColor = 'text.secondary';
+                      let chipBorder = 'divider';
+                      let chipBg = isSelected ? 'action.selected' : 'action.hover';
+
+                      if (isApproved) {
+                        chipIcon = <CheckCircleIcon sx={{ fontSize: 16 }} />;
+                        chipColor = isSelected ? '#ffffff' : sneatTokens.success.main;
+                        chipBorder = sneatTokens.success.main;
+                        chipBg = isSelected ? sneatTokens.success.main : sneatTokens.success.soft;
+                      } else if (isHeld) {
+                        chipIcon = <SecurityIcon sx={{ fontSize: 16 }} />;
+                        chipColor = isSelected ? '#ffffff' : sneatTokens.info.main;
+                        chipBorder = sneatTokens.info.main;
+                        chipBg = isSelected ? sneatTokens.info.main : sneatTokens.info.soft;
+                      }
+
+                      return (
+                        <Chip
+                          key={d.symbol || idx}
+                          id={`chip-deliberation-${d.symbol}`}
+                          label={isHeld ? `${d.symbol} (HELD)` : d.symbol}
+                          onClick={() => setSelectedSymbolIndex(idx)}
+                          icon={chipIcon}
+                          sx={{
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            fontSize: '0.82rem',
+                            py: 0.4,
+                            px: 0.4,
+                            borderRadius: 2,
+                            bgcolor: chipBg,
+                            color: chipColor,
+                            borderColor: chipBorder,
+                            border: '1px solid',
+                            boxShadow: isSelected ? '0 2px 8px rgba(0, 0, 0, 0.15)' : 'none',
+                            '& .MuiChip-icon': {
+                              color: chipColor,
+                            },
+                          }}
+                        />
+                      );
+                    })}
+                  </Box>
+                </>
+              ) : (
+                <Typography variant="body2" sx={{ color: 'text.secondary', mt: 1 }}>
+                  No stock candidate deliberation logs in the current cycle.
+                </Typography>
+              )}
+            </CardContent>
+          </Card>
+        </Grid>
+      </Grid>
 
       {/* 4 Agent Deliberation Cards */}
       {selectedDelib ? (

@@ -2416,6 +2416,115 @@ class AgentPipeline:
             logger.error("Error during reconcile_positions_with_orders: %s", e)
             return {"synced": False, "error": str(e), "reconciled_count": 0}
 
+    @staticmethod
+    def _is_selling_deliberation(delib: Dict[str, Any]) -> bool:
+        """Returns True if a deliberation record belongs to held-position monitoring/exit flow."""
+        danial = delib.get("danial") or {}
+        haziq = delib.get("haziq") or {}
+        return (
+            danial.get("status") == "MONITORING_ONLY"
+            or delib.get("stage_reached") == "L2_EARLY_EXIT"
+            or delib.get("final_decision") == "AGENT_EARLY_EXIT_DISPATCHED"
+            or haziq.get("held_action") in ("HOLD", "EXIT_REQUEST")
+        )
+
+    def _build_stage_status(
+        self,
+        trading_enabled: bool,
+        pause_buying: bool,
+        held_count: int,
+        watchlist_count: int,
+        latest_cycle: Optional[Dict[str, Any]],
+        deliberations: List[Dict[str, Any]],
+        orders: List[Dict[str, Any]],
+    ) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        """Computes separate Buying and Selling status metadata for stages L1-L4."""
+        if not trading_enabled:
+            disabled_entry = {
+                "status": "DISABLED",
+                "count": 0,
+                "last_activity": None,
+                "reason": "Trading is disabled",
+            }
+            return {
+                stage: {"buying": dict(disabled_entry), "selling": dict(disabled_entry)}
+                for stage in ("l1", "l2", "l3", "l4")
+            }
+
+        latest_cycle_ts = latest_cycle.get("created_at") if latest_cycle else None
+        buy_orders = [o for o in orders if str(o.get("order_side", "")).upper() == "BUY"]
+        sell_orders = [o for o in orders if str(o.get("order_side", "")).upper() == "SELL"]
+        last_buy_order_ts = buy_orders[0].get("created_at") if buy_orders else None
+        last_sell_order_ts = sell_orders[0].get("created_at") if sell_orders else None
+
+        sell_delibs = [d for d in deliberations if self._is_selling_deliberation(d)]
+        buy_delibs = [d for d in deliberations if not self._is_selling_deliberation(d)]
+        last_buy_delib_ts = max((d.get("timestamp") for d in buy_delibs if d.get("timestamp")), default=latest_cycle_ts)
+        last_sell_delib_ts = max((d.get("timestamp") for d in sell_delibs if d.get("timestamp")), default=latest_cycle_ts)
+
+        # Buying flow
+        if pause_buying:
+            buying_stages = {
+                "l1": {"status": "PAUSED", "count": 0, "last_activity": last_buy_delib_ts, "reason": "Buying paused"},
+                "l2": {"status": "PAUSED", "count": 0, "last_activity": last_buy_delib_ts, "reason": "Buying paused"},
+                "l3": {"status": "PAUSED", "count": 0, "last_activity": last_buy_delib_ts, "reason": "Buying paused"},
+                "l4": {"status": "PAUSED", "count": 0, "last_activity": last_buy_order_ts, "reason": "Buying paused"},
+            }
+        else:
+            has_buy_delibs = len(buy_delibs) > 0
+            l1_buy_count = (
+                len([d for d in buy_delibs if d.get("tariq", {}).get("passed") and d.get("nawwar", {}).get("passed")])
+                if has_buy_delibs
+                else int(latest_cycle.get("passed_l1") or 0) if latest_cycle and not sell_delibs else 0
+            )
+            l2_buy_count = (
+                len([d for d in buy_delibs if d.get("haziq", {}).get("passed")])
+                if has_buy_delibs
+                else int(latest_cycle.get("passed_l2") or 0) if latest_cycle and not sell_delibs else 0
+            )
+            l3_buy_count = (
+                len([d for d in buy_delibs if d.get("danial", {}).get("passed")])
+                if has_buy_delibs
+                else int(latest_cycle.get("passed_l3") or 0) if latest_cycle and not sell_delibs else 0
+            )
+            l4_buy_count = len(buy_orders)
+            buy_active = watchlist_count > 0 or has_buy_delibs or l1_buy_count > 0
+            buy_status = "ACTIVE" if buy_active else "IDLE"
+            l4_buy_status = "ACTIVE" if (buy_active or l4_buy_count > 0) else "IDLE"
+            buy_reason = "Watchlist buying active" if buy_active else "No watchlist candidates"
+
+            buying_stages = {
+                "l1": {"status": buy_status, "count": l1_buy_count, "last_activity": last_buy_delib_ts if buy_active else None, "reason": buy_reason},
+                "l2": {"status": buy_status, "count": l2_buy_count, "last_activity": last_buy_delib_ts if buy_active else None, "reason": buy_reason},
+                "l3": {"status": buy_status, "count": l3_buy_count, "last_activity": last_buy_delib_ts if buy_active else None, "reason": buy_reason},
+                "l4": {"status": l4_buy_status, "count": l4_buy_count, "last_activity": last_buy_order_ts, "reason": "Buy execution ready" if l4_buy_status == "ACTIVE" else "No buy orders"},
+            }
+
+        # Selling / held-position monitoring flow (runs independently of pause_buying)
+        sell_active = held_count > 0 or len(sell_delibs) > 0
+        sell_status = "ACTIVE" if sell_active else "IDLE"
+        l1_sell_count = len(sell_delibs) if sell_delibs else held_count
+        l2_sell_count = (
+            len([d for d in sell_delibs if (d.get("haziq") or {}).get("held_action") == "EXIT_REQUEST"])
+            if sell_delibs
+            else 0
+        )
+        l4_sell_count = len(sell_orders)
+        l4_sell_status = "ACTIVE" if (sell_active or l4_sell_count > 0) else "IDLE"
+        sell_reason = f"Monitoring {held_count} held position(s)" if held_count > 0 else ("Exit monitoring active" if sell_delibs else "No held positions")
+
+        selling_stages = {
+            "l1": {"status": sell_status, "count": l1_sell_count, "last_activity": last_sell_delib_ts if sell_active else last_sell_order_ts, "reason": sell_reason},
+            "l2": {"status": sell_status, "count": l2_sell_count, "last_activity": last_sell_delib_ts if sell_active else last_sell_order_ts, "reason": sell_reason},
+            "l3": {"status": "SKIPPED", "count": 0, "last_activity": None, "reason": "L3 audit skipped for held position monitoring"},
+            "l4": {"status": l4_sell_status, "count": l4_sell_count, "last_activity": last_sell_order_ts, "reason": "Exit sentinel & sell execution" if l4_sell_status == "ACTIVE" else "No held positions or sell orders"},
+        }
+
+        return {
+            stage: {"buying": buying_stages[stage], "selling": selling_stages[stage]}
+            for stage in ("l1", "l2", "l3", "l4")
+        }
+
     def get_recent_activity(self, limit: int = 10) -> Dict[str, Any]:
         """Returns recent cycles, latest deliberation cards, and order records with broker sync."""
         try:
@@ -2424,6 +2533,7 @@ class AgentPipeline:
         except Exception as sync_err:
             logger.warning("Broker order/position sync error in get_recent_activity: %s", sync_err)
 
+        trading_enabled = self.get_trading_enabled_status()
         pause_buying = self.get_pause_buying_status()
         raw_watchlist = self.load_watchlist_candidates(max_candidates=None)
         watchlist_count = len(raw_watchlist)
@@ -2473,8 +2583,19 @@ class AgentPipeline:
             """)
             st = dict(stats_cursor.fetchone() or {})
 
-            latest_cycle_watchlist = cycles[0].get("watchlist_candidates") if (cycles and "watchlist_candidates" in cycles[0]) else watchlist_count
-            latest_cycle_monitored = cycles[0].get("monitored_positions") if (cycles and "monitored_positions" in cycles[0]) else held_count
+            latest_cycle = cycles[0] if cycles else None
+            latest_cycle_watchlist = latest_cycle.get("watchlist_candidates") if (latest_cycle and "watchlist_candidates" in latest_cycle) else watchlist_count
+            latest_cycle_monitored = latest_cycle.get("monitored_positions") if (latest_cycle and "monitored_positions" in latest_cycle) else held_count
+
+            stage_status = self._build_stage_status(
+                trading_enabled=trading_enabled,
+                pause_buying=pause_buying,
+                held_count=held_count,
+                watchlist_count=watchlist_count,
+                latest_cycle=latest_cycle,
+                deliberations=deliberations,
+                orders=orders,
+            )
 
             return {
                 "status": "OK",
@@ -2482,7 +2603,9 @@ class AgentPipeline:
                 "latest_cycle_id": latest_cycle_id,
                 "deliberations": deliberations,
                 "orders": orders,
+                "trading_enabled": trading_enabled,
                 "pause_buying": pause_buying,
+                "stage_status": stage_status,
                 "watchlist_candidates_count": watchlist_count,
                 "monitored_positions_count": held_count,
                 "stats": {
@@ -2491,7 +2614,8 @@ class AgentPipeline:
                     "latest_candidates": len(deliberations),
                     "watchlist_candidates": latest_cycle_watchlist,
                     "monitored_positions": latest_cycle_monitored,
-                    "pause_buying": pause_buying
+                    "pause_buying": pause_buying,
+                    "trading_enabled": trading_enabled,
                 }
             }
 
