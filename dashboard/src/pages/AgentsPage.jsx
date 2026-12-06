@@ -124,6 +124,7 @@ export function AgentsPage({ screenerConfig }) {
   const [selectedSymbolIndex, setSelectedSymbolIndex] = useState(0);
   const [errorMsg, setErrorMsg] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [cancellingOrder, setCancellingOrder] = useState(null);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(() => Number(screenerConfig?.agent_orders_per_page || 10));
@@ -298,7 +299,9 @@ export function AgentsPage({ screenerConfig }) {
       await fetchActivity();
       await fetchOrders();
     } catch (err) {
-      setErrorMsg('Error updating pause-buying status: ' + err.message);
+      if (!err?.isAuthExpired && !err?.isAuthRedirecting) {
+        setErrorMsg('Error updating pause-buying status: ' + err.message);
+      }
     } finally {
       setTogglingPause(false);
     }
@@ -315,22 +318,45 @@ export function AgentsPage({ screenerConfig }) {
       setActivityData(data);
       setErrorMsg(null);
     } catch (err) {
-      console.error('[AgentsPage] Fetch error:', err);
-      setErrorMsg('Failed to load agent activity from Bridge: ' + err.message);
+      if (err?.isAuthExpired || err?.isAuthRedirecting) {
+        if (err?.isAuthExpired) setSessionExpired(true);
+        setErrorMsg(null);
+      } else {
+        console.error('[AgentsPage] Fetch error:', err);
+        setErrorMsg('Failed to load agent activity from Bridge: ' + err.message);
+      }
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    const handleSessionExpired = () => {
+      setSessionExpired(true);
+      setErrorMsg(null);
+    };
+    const handleSessionRecovered = () => setSessionExpired(false);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('auth-session-expired', handleSessionExpired);
+      window.addEventListener('auth-session-recovered', handleSessionRecovered);
+      return () => {
+        window.removeEventListener('auth-session-expired', handleSessionExpired);
+        window.removeEventListener('auth-session-recovered', handleSessionRecovered);
+      };
+    }
+  }, []);
+
+  useEffect(() => {
+    if (sessionExpired) return undefined;
     fetchActivity();
     fetchPauseBuying();
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchActivity();
       fetchPauseBuying();
     }, 10000);
     return () => clearInterval(interval);
-  }, [fetchActivity, fetchPauseBuying]);
+  }, [fetchActivity, fetchPauseBuying, sessionExpired]);
 
   const handleCancelOrder = async (orderId) => {
     if (!orderId) return;
@@ -350,7 +376,9 @@ export function AgentsPage({ screenerConfig }) {
       await fetchActivity();
       await fetchOrders();
     } catch (err) {
-      setErrorMsg('Error cancelling order: ' + err.message);
+      if (!err?.isAuthExpired && !err?.isAuthRedirecting) {
+        setErrorMsg('Error cancelling order: ' + err.message);
+      }
     } finally {
       setCancellingOrder(null);
     }
