@@ -8,7 +8,6 @@ import {
   Paper,
   Chip,
   LinearProgress,
-  Alert,
 } from '@mui/material';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import PauseCircleOutlineIcon from '@mui/icons-material/PauseCircleOutline';
@@ -230,24 +229,6 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
         configLoading={loading}
         configError={error}
       />
-
-      {/* Trading Disabled Banner */}
-      {!tradingEnabled && (
-        <Alert
-          id="alert-l0-trading-disabled"
-          severity="warning"
-          icon={<PowerSettingsNewIcon />}
-          sx={{
-            borderRadius: '10px',
-            border: '1px solid #8592a3',
-            backgroundColor: 'rgba(133, 146, 163, 0.12)',
-            color: 'text.primary',
-            '& .MuiAlert-icon': { color: '#8592a3' },
-          }}
-        >
-          <strong>TRADING: OFF (DISABLED)</strong> — Master Trading Switch is OFF. L0 market screening, countdown refresh, and watchlist generation are halted.
-        </Alert>
-      )}
 
       {/* Countdown Card / Bar until Next Watchlist */}
       <Paper
