@@ -47,6 +47,7 @@ import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import HistoryIcon from '@mui/icons-material/History';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 
 const formatCurrency = (val, showSign = false) => {
   const num = Number(val) || 0;
@@ -65,6 +66,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
   const [loading, setLoading] = useState(true);
   const [isFetching, setIsFetching] = useState(false);
   const [error, setError] = useState(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('ALL'); // ALL, GAINERS, LOSERS
   const [orderBy, setOrderBy] = useState('market_value');
@@ -105,7 +107,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
       let url = `/api/agents/closed-trades?page=${p + 1}&limit=${limit}`;
       if (search && search.trim()) url += `&symbol=${encodeURIComponent(search.trim())}`;
       if (resFilter && resFilter !== 'all') url += `&result=${encodeURIComponent(resFilter)}`;
-      const res = await fetch(url);
+      const res = await apiFetch(url);
       if (res.ok) {
         const json = await res.json();
         setClosedTrades(json.trades || []);
@@ -138,7 +140,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     setDrillDownOrders([]);
     try {
       const sym = position.symbol || '';
-      const res = await fetch(`/api/agents/orders?symbol=${encodeURIComponent(sym)}&limit=100`);
+      const res = await apiFetch(`/api/agents/orders?symbol=${encodeURIComponent(sym)}&limit=100`);
       if (!res.ok) {
         throw new Error(`Server returned HTTP ${res.status}`);
       }
@@ -165,17 +167,23 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     });
     setIsFetching(true);
     try {
-      const res = await fetch('/api/portfolio');
+      const res = await apiFetch('/api/portfolio');
       if (!res.ok) {
         throw new Error(`Server error: HTTP ${res.status}`);
       }
       const json = await res.json();
       setData(json);
       setError(null);
+      setSessionExpired(false);
       setLastRefreshed(new Date());
     } catch (err) {
-      console.error('[Portfolio] Failed to load portfolio:', err);
-      setError(err.message || 'Failed to load portfolio data.');
+      if (err?.isAuthExpired) {
+        setSessionExpired(true);
+        setError(null);
+      } else {
+        console.error('[Portfolio] Failed to load portfolio:', err);
+        setError(err.message || 'Failed to load portfolio data.');
+      }
     } finally {
       setLoading(false);
       setIsFetching(false);
@@ -183,12 +191,25 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
   }, []);
 
   useEffect(() => {
+    const handleSessionExpired = () => {
+      setSessionExpired(true);
+      setError(null);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('auth-session-expired', handleSessionExpired);
+      return () => window.removeEventListener('auth-session-expired', handleSessionExpired);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (sessionExpired) return undefined;
     fetchPortfolio();
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchPortfolio(false);
     }, 5000);
     return () => clearInterval(timer);
-  }, [fetchPortfolio]);
+  }, [fetchPortfolio, sessionExpired]);
 
   const handleRequestSort = (property) => {
     const isAsc = orderBy === property && orderDir === 'asc';
@@ -337,7 +358,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
         </Alert>
       )}
 
-      {error && (
+      {error && !sessionExpired && (
         <Alert severity="error" sx={{ mb: 3 }}>
           {error}
         </Alert>

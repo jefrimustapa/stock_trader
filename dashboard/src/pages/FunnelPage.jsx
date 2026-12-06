@@ -21,6 +21,7 @@ import StarsIcon from '@mui/icons-material/Stars';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 import { FunnelStepper } from '../components/FunnelStepper';
 import { getStage0Detail, getStage3Detail } from '../utils/formatters';
 
@@ -52,7 +53,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
     async function fetchConfig() {
       try {
         setLoading(true);
-        const res = await fetch('/api/screener/config');
+        const res = await apiFetch('/api/screener/config');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (isMounted) {

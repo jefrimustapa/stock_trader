@@ -19,6 +19,7 @@ import TuneIcon from '@mui/icons-material/Tune';
 import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 import { FunnelStepper } from '../components/FunnelStepper';
 import { WatchlistTable } from '../components/WatchlistTable';
 
@@ -50,7 +51,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
     async function fetchConfig() {
       try {
         setLoading(true);
-        const res = await fetch('/api/screener/config');
+        const res = await apiFetch('/api/screener/config');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (isMounted) {

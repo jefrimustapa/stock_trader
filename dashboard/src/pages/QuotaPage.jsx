@@ -32,6 +32,7 @@ import PieChartIcon from '@mui/icons-material/PieChart';
 import InventoryIcon from '@mui/icons-material/Inventory';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 
 export function QuotaPage({ initialQuotaData = null }) {
   const [quotaData, setQuotaData] = useState(initialQuotaData);
@@ -43,7 +44,7 @@ export function QuotaPage({ initialQuotaData = null }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/screener/kline-quota');
+      const res = await apiFetch('/api/screener/kline-quota');
       if (!res.ok) {
         throw new Error(`Server error: ${res.status} ${res.statusText}`);
       }

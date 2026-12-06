@@ -64,6 +64,7 @@ import ClearIcon from '@mui/icons-material/Clear';
 import FilterListIcon from '@mui/icons-material/FilterList';
 import { KlineDrawer } from '../components/KlineDrawer';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 
 const getDanialDisplayState = (danial) => {
   if (!danial) {
@@ -167,7 +168,7 @@ export function AgentsPage({ screenerConfig }) {
     }
     let active = true;
     setModalPriceLoading(true);
-    fetch(`/api/kline?symbol=${encodeURIComponent(thesisModalOrder.symbol)}&interval=day&num=10`)
+    apiFetch(`/api/kline?symbol=${encodeURIComponent(thesisModalOrder.symbol)}&interval=day&num=10`)
       .then((res) => res.json())
       .then((data) => {
         if (active && data?.candles?.length > 0) {
@@ -221,7 +222,7 @@ export function AgentsPage({ screenerConfig }) {
       if (pnlFilt && pnlFilt !== 'all') params.append('pnl_filter', pnlFilt);
       if (statusFilt && statusFilt !== 'all') params.append('status', statusFilt);
 
-      const res = await fetch(`/api/agents/orders?${params.toString()}`);
+      const res = await apiFetch(`/api/agents/orders?${params.toString()}`);
       if (res.ok) {
         const json = await res.json();
         setPaginatedOrders(json.orders || []);
@@ -256,8 +257,8 @@ export function AgentsPage({ screenerConfig }) {
   const fetchPauseBuying = useCallback(async () => {
     try {
       const [pauseRes, tradingRes] = await Promise.all([
-        fetch('/api/agents/pause-buying'),
-        fetch('/api/trading-enabled'),
+        apiFetch('/api/agents/pause-buying'),
+        apiFetch('/api/trading-enabled'),
       ]);
       if (pauseRes.ok) {
         const data = await pauseRes.json();
@@ -280,7 +281,7 @@ export function AgentsPage({ screenerConfig }) {
       setErrorMsg(null);
       setSuccessMsg(null);
       const targetState = !pauseBuying;
-      const res = await fetch('/api/agents/pause-buying', {
+      const res = await apiFetch('/api/agents/pause-buying', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paused: targetState }),
@@ -306,7 +307,7 @@ export function AgentsPage({ screenerConfig }) {
   const fetchActivity = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/agents/activity?limit=50');
+      const res = await apiFetch('/api/agents/activity?limit=50');
       if (!res.ok) {
         throw new Error(`HTTP error ${res.status}`);
       }
@@ -337,7 +338,7 @@ export function AgentsPage({ screenerConfig }) {
       setCancellingOrder(orderId);
       setErrorMsg(null);
       setSuccessMsg(null);
-      const res = await fetch(`/api/agents/orders/${encodeURIComponent(orderId)}/cancel`, {
+      const res = await apiFetch(`/api/agents/orders/${encodeURIComponent(orderId)}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });

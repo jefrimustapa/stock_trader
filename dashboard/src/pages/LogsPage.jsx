@@ -29,6 +29,7 @@ import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 
 const CONTAINERS = [
   { id: 'bridge', name: 'stock_mcp_bridge', label: 'Bridge (L1-L4)', desc: 'Agent Pipeline & Sentinel' },
@@ -143,7 +144,7 @@ export function LogsPage() {
   // Fetch running containers status
   const fetchContainerStatuses = useCallback(async () => {
     try {
-      const res = await fetch('/api/system/containers');
+      const res = await apiFetch('/api/system/containers');
       if (res.ok) {
         const data = await res.json();
         const statusMap = {};
@@ -169,7 +170,7 @@ export function LogsPage() {
         search: searchTerm,
       });
 
-      const res = await fetch(`/api/system/logs?${params.toString()}`);
+      const res = await apiFetch(`/api/system/logs?${params.toString()}`);
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || `HTTP ${res.status}: ${res.statusText}`);

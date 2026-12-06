@@ -38,6 +38,7 @@ import GavelIcon from '@mui/icons-material/Gavel';
 import SyncIcon from '@mui/icons-material/Sync';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import { sneatTokens } from '../theme';
+import { apiFetch } from '../utils/apiFetch';
 import { OpendControlPanel } from '../components/OpendControlPanel';
 
 const DEFAULT_CONFIG = {
@@ -130,8 +131,8 @@ export function SettingsPage({
       setLoading(true);
       setErrorMsg('');
       const [cfgRes, auditRes] = await Promise.all([
-        fetch('/api/screener/config'),
-        fetch('/api/screener/config/audit'),
+        apiFetch('/api/screener/config'),
+        apiFetch('/api/screener/config/audit'),
       ]);
 
       if (cfgRes.ok) {
@@ -318,7 +319,7 @@ export function SettingsPage({
 
     try {
       setSaving(true);
-      const res = await fetch('/api/screener/config', {
+      const res = await apiFetch('/api/screener/config', {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -346,7 +347,7 @@ export function SettingsPage({
           window.dispatchEvent(new CustomEvent('screener-config-updated', { detail: data.config }));
         }
 
-        const auditRes = await fetch('/api/screener/config/audit');
+        const auditRes = await apiFetch('/api/screener/config/audit');
         if (auditRes.ok) {
           const aData = await auditRes.json();
           setAuditLogs(aData.audit || []);
@@ -370,7 +371,7 @@ export function SettingsPage({
       setTogglingTrading(true);
       setErrorMsg('');
       setSuccessMsg('');
-      const res = await fetch('/api/trading-enabled', {
+      const res = await apiFetch('/api/trading-enabled', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: nextEnabled }),
@@ -405,7 +406,7 @@ export function SettingsPage({
     } else {
       try {
         setSaving(true);
-        const res = await fetch('/api/trading-mode', {
+        const res = await apiFetch('/api/trading-mode', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ mode: nextMode }),
@@ -440,7 +441,7 @@ export function SettingsPage({
 
     try {
       setSaving(true);
-      const res = await fetch('/api/screener/config', {
+      const res = await apiFetch('/api/screener/config', {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -463,7 +464,7 @@ export function SettingsPage({
           window.dispatchEvent(new CustomEvent('screener-config-updated', { detail: data.config }));
         }
 
-        const auditRes = await fetch('/api/screener/config/audit');
+        const auditRes = await apiFetch('/api/screener/config/audit');
         if (auditRes.ok) {
           const aData = await auditRes.json();
           setAuditLogs(aData.audit || []);
@@ -824,7 +825,7 @@ export function SettingsPage({
                           setSaving(true);
                           setSuccessMsg('');
                           setErrorMsg('');
-                          const res = await fetch('/api/screener/config', {
+                          const res = await apiFetch('/api/screener/config', {
                             method: 'PATCH',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
