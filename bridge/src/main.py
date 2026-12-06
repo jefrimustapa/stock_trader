@@ -42,15 +42,30 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(15)
 
     async def run_agent_pipeline_loop():
+        from datetime import datetime, timedelta, timezone
         from .agent_pipeline import get_agent_pipeline
         await asyncio.sleep(5)
         pipeline = get_agent_pipeline()
         while True:
+            interval = BridgeConfig.get_agent_dispatch_interval_seconds()
             try:
                 if not BridgeConfig.get_trading_enabled():
                     logger.info("Trading is disabled (trading_enabled=False). Skipping periodic agent pipeline loop.")
-                    await asyncio.sleep(60)
+                    pipeline.update_dispatch_telemetry(
+                        loop_state="disabled",
+                        interval_seconds=interval,
+                        clear_next_dispatch=True,
+                    )
+                    await asyncio.sleep(min(interval, 5))
                     continue
+
+                now_utc = datetime.now(timezone.utc)
+                pipeline.update_dispatch_telemetry(
+                    loop_state="running",
+                    interval_seconds=interval,
+                    last_dispatch_at=now_utc.isoformat(),
+                    clear_next_dispatch=True,
+                )
                 loop = asyncio.get_running_loop()
                 def _run_active_monitoring_cycle():
                     # 1. Evaluate open portfolio positions with Exit Sentinel (SL, TP1 50%, Chandelier Trailing)
@@ -60,7 +75,28 @@ async def lifespan(app: FastAPI):
                 await loop.run_in_executor(None, _run_active_monitoring_cycle)
             except Exception as e:
                 logger.error("Periodic agent pipeline dispatch error: %s", e)
-            await asyncio.sleep(60)
+
+            cycle_end = datetime.now(timezone.utc)
+            while True:
+                interval = BridgeConfig.get_agent_dispatch_interval_seconds()
+                if not BridgeConfig.get_trading_enabled():
+                    pipeline.update_dispatch_telemetry(
+                        loop_state="disabled",
+                        interval_seconds=interval,
+                        clear_next_dispatch=True,
+                    )
+                    break
+                next_at = cycle_end + timedelta(seconds=interval)
+                now = datetime.now(timezone.utc)
+                if now >= next_at:
+                    break
+                pipeline.update_dispatch_telemetry(
+                    loop_state="sleeping",
+                    interval_seconds=interval,
+                    next_dispatch_at=next_at.isoformat(),
+                )
+                remaining = (next_at - now).total_seconds()
+                await asyncio.sleep(min(1.0, max(0.1, remaining)))
 
     heartbeat_task = asyncio.create_task(reconciler.run_heartbeat_loop())
     reconcile_task = asyncio.create_task(reconciler.run_reconciliation_loop())

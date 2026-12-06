@@ -21,6 +21,9 @@ class BridgeConfig:
     # Paperclip Agent Integration (HOM-386 / HOM-384 / Issue #30)
     PAPERCLIP_API_URL: str = os.getenv("PAPERCLIP_API_URL", "https://crew.julietmike.net").rstrip("/")
     PAPERCLIP_API_KEY: str = os.getenv("PAPERCLIP_API_KEY", "")
+    AGENT_DISPATCH_INTERVAL_SECONDS: int = max(10, min(3600, int(os.getenv("AGENT_DISPATCH_INTERVAL_SECONDS", "60"))))
+    AGENT_DISPATCH_INTERVAL_MIN: int = 10
+    AGENT_DISPATCH_INTERVAL_MAX: int = 3600
 
     # Cloudflare Access Origin JWT settings
     CF_ACCESS_AUD: str = os.getenv("CF_ACCESS_AUD", "")
@@ -130,6 +133,29 @@ class BridgeConfig:
             except Exception:
                 pass
         return True
+
+    @classmethod
+    def get_agent_dispatch_interval_seconds(cls) -> int:
+        """
+        Dynamically reads agent_dispatch_interval_seconds from screener_config.sqlite.
+        Clamps to [10, 3600] and falls back to AGENT_DISPATCH_INTERVAL_SECONDS (default 60).
+        """
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("SELECT agent_dispatch_interval_seconds FROM screener_config WHERE id = 1")
+                row = cursor.fetchone()
+                conn.close()
+                if row and "agent_dispatch_interval_seconds" in row.keys() and row["agent_dispatch_interval_seconds"] is not None:
+                    val = int(row["agent_dispatch_interval_seconds"])
+                    return max(cls.AGENT_DISPATCH_INTERVAL_MIN, min(cls.AGENT_DISPATCH_INTERVAL_MAX, val))
+            except Exception:
+                pass
+        return cls.AGENT_DISPATCH_INTERVAL_SECONDS
 
     @classmethod
     def ensure_rsa_key(cls) -> Path:
