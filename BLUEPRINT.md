@@ -734,6 +734,9 @@ Per explicit requester (Jefri) directive, the AI trader agents **MUST NOT** run 
 2. **Environment & Container Configuration**:
    - `PAPERCLIP_API_KEY` in `.env` must be explicitly set to the Board Key (`pcp_board_...`).
    - Docker Compose container `stock_mcp_bridge` must pass `PAPERCLIP_API_KEY` directly from `.env`, and runner scripts must never override it with an agent session JWT.
+3. **Mandatory Agent Deployment Rule (HOM-550)**:
+   - Inside a Paperclip agent heartbeat, `PAPERCLIP_API_KEY` is exported in the shell as that agent's short-lived run JWT. Because Docker Compose shell env vars take precedence over `.env` (`- PAPERCLIP_API_KEY=${PAPERCLIP_API_KEY:-}`), running `docker compose up` directly from an agent shell injects the agent JWT into `stock_mcp_bridge` and triggers `HTTP 403` on L1–L3 wakes.
+   - **Rule**: Agents MUST always unset `PAPERCLIP_API_KEY` in the shell when starting or recreating `mcp-bridge` (`env -u PAPERCLIP_API_KEY docker compose up -d --force-recreate mcp-bridge`), and verify after startup that the container holds the `pcp_board_...` key rather than an `eyJ...` agent JWT.
 
 ### 6.4 Real AI Analysis vs Deterministic Heuristics
 1. **Real Qualitative AI Reasoning**:
