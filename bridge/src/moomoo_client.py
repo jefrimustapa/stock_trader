@@ -463,6 +463,9 @@ class MoomooClient:
         self._opend_manager: Any = None
         self._quote_ctx: Any = None
         self._trade_ctx: Any = None
+        self._market_status_cache: Optional[Dict[str, Any]] = None
+        self._market_status_cache_ts: float = 0.0
+        self._market_status_cache_ttl: float = 10.0
         self.subscription_manager = SubscriptionManager(self)
 
     def _clear_account_state(self, status: str, error: Optional[str] = None) -> None:
@@ -647,6 +650,105 @@ class MoomooClient:
     def release_kline_subscription(self, symbol: str, interval: str = "day") -> Dict[str, Any]:
         """Decrements ref count and triggers delayed unsubscribe cooldown."""
         return self.subscription_manager.release_subscription(symbol=symbol, interval=interval)
+
+    _US_MARKET_STATE_MAP: Dict[str, Tuple[str, str, bool]] = {
+        "MORNING": ("Regular", "regular", True),
+        "AFTERNOON": ("Regular", "regular", True),
+        "PRE_MARKET_BEGIN": ("Pre-Market", "extended", True),
+        "PRE_MARKET_END": ("Pre-Market", "extended", True),
+        "AFTER_HOURS_BEGIN": ("After-Hours", "extended", True),
+        "AFTER_HOURS_END": ("After-Hours", "extended", True),
+        "OVERNIGHT": ("Overnight", "extended", True),
+        "NIGHT": ("Overnight", "extended", True),
+        "NIGHT_OPEN": ("Overnight", "extended", True),
+        "WAITING_OPEN": ("Waiting Open", "waiting", False),
+        "AUCTION": ("Waiting Open", "waiting", False),
+        "CLOSED": ("Closed", "closed", False),
+        "REST": ("Closed", "closed", False),
+        "NONE": ("Closed", "closed", False),
+        "NIGHT_END": ("Closed", "closed", False),
+    }
+
+    @classmethod
+    def map_us_market_state(
+        cls,
+        raw_state: Any,
+        source: str = "moomoo_opend",
+        updated_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Map a Moomoo MarketState value to a normalized US market status payload."""
+        ts = updated_at or datetime.now(timezone.utc).isoformat()
+        if raw_state is None:
+            normalized = ""
+        else:
+            normalized = str(raw_state).strip().upper()
+            if normalized.startswith("MARKETSTATE."):
+                normalized = normalized.split(".", 1)[1]
+
+        if not normalized or normalized == "UNAVAILABLE":
+            return {
+                "raw_state": "UNAVAILABLE",
+                "label": "Unavailable",
+                "category": "unavailable",
+                "is_open": False,
+                "source": "unavailable",
+                "updated_at": ts,
+            }
+
+        mapped = cls._US_MARKET_STATE_MAP.get(normalized)
+        if mapped is None:
+            return {
+                "raw_state": normalized,
+                "label": "Unavailable",
+                "category": "unavailable",
+                "is_open": False,
+                "source": "unavailable",
+                "updated_at": ts,
+            }
+
+        label, category, is_open = mapped
+        return {
+            "raw_state": normalized,
+            "label": label,
+            "category": category,
+            "is_open": is_open,
+            "source": source,
+            "updated_at": ts,
+        }
+
+    def get_us_market_status(self, force_refresh: bool = False) -> Dict[str, Any]:
+        """Fetch and cache the current US market session state from Moomoo OpenD."""
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and self._market_status_cache is not None
+            and self._market_status_cache_ts > 0
+            and (now - self._market_status_cache_ts) < self._market_status_cache_ttl
+        ):
+            return dict(self._market_status_cache)
+
+        try:
+            ctx = self.get_quote_context()
+            if ctx is None:
+                return self.map_us_market_state("UNAVAILABLE", source="unavailable")
+
+            ret, data = ctx.get_global_state()
+            if ret != RET_OK or not isinstance(data, dict):
+                logger.warning("get_global_state failed (ret=%s): %s", ret, data)
+                return self.map_us_market_state("UNAVAILABLE", source="unavailable")
+
+            if data.get("qot_logined") in ("0", 0, False):
+                logger.warning("Moomoo quote server not logged in (qot_logined=%r)", data.get("qot_logined"))
+                return self.map_us_market_state("UNAVAILABLE", source="unavailable")
+
+            result = self.map_us_market_state(data.get("market_us"), source="moomoo_opend")
+            if result.get("category") != "unavailable":
+                self._market_status_cache = dict(result)
+                self._market_status_cache_ts = time.monotonic()
+            return result
+        except Exception as exc:
+            logger.warning("Failed to fetch US market status from Moomoo OpenD: %s", exc)
+            return self.map_us_market_state("UNAVAILABLE", source="unavailable")
 
     def get_stock_quote(self, symbol: str) -> Dict[str, Any]:
         """

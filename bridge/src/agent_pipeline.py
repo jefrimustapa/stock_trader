@@ -2761,6 +2761,22 @@ class AgentPipeline:
                 else {}
             )
 
+            market_status = {
+                "raw_state": "UNAVAILABLE",
+                "label": "Unavailable",
+                "category": "unavailable",
+                "is_open": False,
+                "source": "unavailable",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            try:
+                if client is not None and hasattr(client, "get_us_market_status"):
+                    fetched_market_status = client.get_us_market_status()
+                    if isinstance(fetched_market_status, dict):
+                        market_status = fetched_market_status
+            except Exception as market_err:
+                logger.warning("Failed to fetch US market status in get_recent_activity: %s", market_err)
+
             return {
                 "status": "OK",
                 "cycles": cycles,
@@ -2772,6 +2788,7 @@ class AgentPipeline:
                 "stage_status": stage_status,
                 "dispatch_telemetry": self.get_dispatch_telemetry(),
                 "agent_statuses": agent_statuses,
+                "market_status": market_status,
                 "watchlist_candidates_count": watchlist_count,
                 "monitored_positions_count": held_count,
                 "stats": {
