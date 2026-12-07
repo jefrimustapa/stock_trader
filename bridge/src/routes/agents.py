@@ -118,12 +118,13 @@ def trigger_pipeline_run(
 def get_pipeline_candidates(
     cycle_id: Optional[str] = Query(None, description="Optional pipeline cycle ID"),
     flow_type: Optional[str] = Query(None, description="Optional flow filter: BUY or SELL"),
+    status_filter: Optional[str] = Query(None, alias="status", description="Optional candidate status filter (e.g. PENDING_L1)"),
     caller: str = Depends(authenticate_request)
 ):
     """Returns pending Buying/Selling candidates for real Paperclip agents to evaluate."""
     try:
         pipeline = get_agent_pipeline()
-        return pipeline.get_pending_candidates(cycle_id=cycle_id, flow_type=flow_type)
+        return pipeline.get_pending_candidates(cycle_id=cycle_id, flow_type=flow_type, status_filter=status_filter)
     except Exception as e:
         logger.error("Error retrieving pipeline candidates: %s", e, exc_info=True)
         raise HTTPException(

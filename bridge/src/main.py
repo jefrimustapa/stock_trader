@@ -88,7 +88,12 @@ async def lifespan(app: FastAPI):
                     # 1. Evaluate open portfolio positions with Exit Sentinel (SL, TP1 50%, Chandelier Trailing)
                     pipeline.evaluate_portfolio_positions()
                     # 2. Dispatch real Paperclip agent pipeline for Buying (watchlist) & Selling (held positions)
-                    pipeline.dispatch_pipeline_cycle(include_active_positions=True)
+                    disp_res = pipeline.dispatch_pipeline_cycle(include_active_positions=True)
+                    if isinstance(disp_res, dict) and disp_res.get("status") == "CYCLE_PENDING_SKIPPED":
+                        logger.info(
+                            "[PipelineLoop] Skipped new dispatch; active cycle %s still pending.",
+                            disp_res.get("active_cycle_id"),
+                        )
                 await loop.run_in_executor(None, _run_active_monitoring_cycle)
             except Exception as e:
                 logger.error("Periodic agent pipeline dispatch error: %s", e)

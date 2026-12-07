@@ -84,8 +84,8 @@ class TestHom544RunningGuardAndTelemetryBVA(unittest.TestCase):
                 return _mock_http_response({"id": TARIQ_AGENT_ID, "status": "running"})
             if method == "GET" and NAWWAR_AGENT_ID in url:
                 return _mock_http_response({"id": NAWWAR_AGENT_ID, "status": "idle"})
-            if method == "POST" and f"{NAWWAR_AGENT_ID}/heartbeat/invoke" in url:
-                return _mock_http_response({"ok": True})
+            if method == "POST" and "/issues" in url:
+                return _mock_http_response({"id": "issue-nawwar-1", "identifier": "HOM-999"})
             raise AssertionError(f"Unexpected HTTP call: {method} {url}")
 
         mock_urlopen.side_effect = side_effect

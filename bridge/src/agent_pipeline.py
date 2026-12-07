@@ -1441,6 +1441,63 @@ class AgentPipeline:
             with self._pipeline_lock:
                 self._is_running = False
 
+    def _check_or_expire_active_cycle(self, now_utc: datetime) -> Optional[Dict[str, Any]]:
+        """
+        Prevents 60s dispatch spam: skips creating a new DISPATCHED_TO_PAPERCLIP cycle
+        while a previous cycle is still DISPATCHED_TO_PAPERCLIP, unless it has exceeded
+        AGENT_CYCLE_STALE_TIMEOUT_SECONDS (in which case it is marked STALE_TIMEOUT).
+        """
+        stale_timeout = getattr(BridgeConfig, "AGENT_CYCLE_STALE_TIMEOUT_SECONDS", 1800)
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT cycle_id, created_at FROM simulation_cycles WHERE status = 'DISPATCHED_TO_PAPERCLIP' ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+
+            active_cycle_id = row["cycle_id"]
+            active_created_at = row["created_at"]
+            age_seconds: Optional[float] = None
+            try:
+                created_dt = datetime.fromisoformat(str(active_created_at).replace("Z", "+00:00"))
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=timezone.utc)
+                age_seconds = max(0.0, (now_utc - created_dt).total_seconds())
+            except Exception:
+                age_seconds = None
+
+            if age_seconds is not None and age_seconds < stale_timeout:
+                logger.info(
+                    "[AgentPipeline] Active cycle %s is still DISPATCHED_TO_PAPERCLIP (age=%.1fs < %ds). Skipping new dispatch.",
+                    active_cycle_id,
+                    age_seconds,
+                    stale_timeout,
+                )
+                return {
+                    "status": "CYCLE_PENDING_SKIPPED",
+                    "active_cycle_id": active_cycle_id,
+                    "active_cycle_created_at": active_created_at,
+                    "age_seconds": round(age_seconds, 1),
+                    "stale_timeout_seconds": stale_timeout,
+                    "message": (
+                        f"Previous cycle {active_cycle_id} is still DISPATCHED_TO_PAPERCLIP "
+                        f"({int(age_seconds)}s old). Skipping new dispatch."
+                    ),
+                    "candidates_dispatched": 0,
+                }
+
+            logger.warning(
+                "[AgentPipeline] Marking stale DISPATCHED_TO_PAPERCLIP cycle %s as STALE_TIMEOUT (age=%s, timeout=%ds).",
+                active_cycle_id,
+                f"{int(age_seconds)}s" if age_seconds is not None else "unknown",
+                stale_timeout,
+            )
+            conn.execute(
+                "UPDATE simulation_cycles SET status = 'STALE_TIMEOUT' WHERE status = 'DISPATCHED_TO_PAPERCLIP'",
+            )
+            conn.commit()
+            return None
+
     def _execute_dispatch_pipeline_cycle_body(
         self,
         candidates: Optional[List[Dict[str, Any]]] = None,
@@ -1452,6 +1509,11 @@ class AgentPipeline:
         mode = (trading_mode or BridgeConfig.TRADING_MODE).upper()
         now_utc = datetime.now(timezone.utc)
         now_ny = now_ny or datetime.now(NY_TZ)
+
+        pending_skip = self._check_or_expire_active_cycle(now_utc)
+        if pending_skip is not None:
+            return pending_skip
+
         cycle_id = f"CYC-{now_utc.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         is_buying_paused = self.get_pause_buying_status()
 
@@ -1626,7 +1688,8 @@ class AgentPipeline:
     def get_pending_candidates(
         self,
         cycle_id: Optional[str] = None,
-        flow_type: Optional[str] = None
+        flow_type: Optional[str] = None,
+        status_filter: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Returns pending Buying/Selling candidates for real Paperclip agents to evaluate."""
         with self._get_connection() as conn:
@@ -1643,6 +1706,9 @@ class AgentPipeline:
             if flow_type:
                 query += " AND flow_type = ?"
                 params.append(flow_type.upper())
+            if status_filter:
+                query += " AND status = ?"
+                params.append(status_filter.upper())
             query += " ORDER BY id ASC"
 
             rows = conn.execute(query, tuple(params)).fetchall()
@@ -1968,6 +2034,24 @@ class AgentPipeline:
                     "UPDATE pipeline_candidates SET status = ? WHERE cycle_id = ? AND symbol = ?",
                     (stage_reached, cycle_id, sym),
                 )
+                non_terminal = (
+                    "PENDING_L1",
+                    "L1_TARIQ_RECEIVED",
+                    "L1_NAWWAR_RECEIVED",
+                    "L1_PASSED",
+                    "L1_SELL_EVALUATED",
+                    "L2_PASSED",
+                )
+                placeholders = ",".join("?" for _ in non_terminal)
+                remaining_row = conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM pipeline_candidates WHERE cycle_id = ? AND status IN ({placeholders})",
+                    (cycle_id, *non_terminal),
+                ).fetchone()
+                if remaining_row and remaining_row["cnt"] == 0:
+                    conn.execute(
+                        "UPDATE simulation_cycles SET status = 'COMPLETED' WHERE cycle_id = ? AND status = 'DISPATCHED_TO_PAPERCLIP'",
+                        (cycle_id,),
+                    )
             conn.commit()
 
         return {
