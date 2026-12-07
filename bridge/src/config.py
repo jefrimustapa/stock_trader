@@ -18,12 +18,19 @@ class BridgeConfig:
     PAPERCLIP_BRIDGE_SECRET: str = os.getenv("PAPERCLIP_BRIDGE_SECRET", "")
     BRIDGE_SERVICE_TOKEN: str = os.getenv("BRIDGE_SERVICE_TOKEN", "")
 
-    # Paperclip Agent Integration (HOM-386 / HOM-384 / Issue #30)
+    # Paperclip Agent Integration (HOM-386 / HOM-384 / Issue #30 / HOM-555)
     PAPERCLIP_API_URL: str = os.getenv("PAPERCLIP_API_URL", "https://crew.julietmike.net").rstrip("/")
     PAPERCLIP_API_KEY: str = os.getenv("PAPERCLIP_API_KEY", "")
+    PAPERCLIP_COMPANY_ID: str = os.getenv("PAPERCLIP_COMPANY_ID", "737f3f15-a06b-4506-95a8-06436dc0feae")
+    PAPERCLIP_PROJECT_ID: str = os.getenv("PAPERCLIP_PROJECT_ID", "8af41923-d30b-4697-b41b-d0e0f2240062")
+    BRIDGE_PUBLIC_URL: str = os.getenv(
+        "BRIDGE_PUBLIC_URL",
+        f"http://127.0.0.1:{os.getenv('BRIDGE_HOST_PORT', '8005')}",
+    ).rstrip("/")
     AGENT_DISPATCH_INTERVAL_SECONDS: int = max(10, min(3600, int(os.getenv("AGENT_DISPATCH_INTERVAL_SECONDS", "60"))))
     AGENT_DISPATCH_INTERVAL_MIN: int = 10
     AGENT_DISPATCH_INTERVAL_MAX: int = 3600
+    AGENT_CYCLE_STALE_TIMEOUT_SECONDS: int = max(60, min(86400, int(os.getenv("AGENT_CYCLE_STALE_TIMEOUT_SECONDS", "1800"))))
 
     # Cloudflare Access Origin JWT settings
     CF_ACCESS_AUD: str = os.getenv("CF_ACCESS_AUD", "")
