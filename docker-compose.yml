@@ -51,6 +51,7 @@ services:
     restart: unless-stopped
     networks:
       - stock_network
+      - paperclip_paperclip-net
     ports:
       # Bound exclusively to host loopback for Paperclip agent communication
       - "127.0.0.1:${BRIDGE_HOST_PORT:-8005}:8000"
@@ -71,6 +72,7 @@ services:
       - PAPERCLIP_BRIDGE_SECRET=${PAPERCLIP_BRIDGE_SECRET:?PAPERCLIP_BRIDGE_SECRET is required}
       - BRIDGE_SERVICE_TOKEN=${BRIDGE_SERVICE_TOKEN:?BRIDGE_SERVICE_TOKEN is required}
       - PAPERCLIP_API_URL=${PAPERCLIP_API_URL:-https://crew.julietmike.net}
+      - BRIDGE_PUBLIC_URL=${BRIDGE_PUBLIC_URL:-http://mcp-bridge:8000}
       - SHARED_DATA_DIR=/app/shared_data
       - TRADING_MODE=${TRADING_MODE:-DAY}
       - TZ=America/New_York
@@ -129,6 +131,8 @@ networks:
   stock_network:
     driver: bridge
   npm_default:
+    external: true
+  paperclip_paperclip-net:
     external: true
 
 volumes:
