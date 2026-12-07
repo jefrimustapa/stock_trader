@@ -5,8 +5,11 @@ Unit and BVA tests for HOM-544:
 - Dispatch loop countdown telemetry and per-agent Paperclip status in get_recent_activity().
 """
 
+import io
 import json
+import logging
 import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -175,6 +178,32 @@ class TestHom544RunningGuardAndTelemetryBVA(unittest.TestCase):
         self.assertIn("nawwar", activity["agent_statuses"])
         self.assertIn("haziq", activity["agent_statuses"])
         self.assertIn("danial", activity["agent_statuses"])
+
+    def test_bridge_logging_routes_info_to_stdout_and_warning_to_stderr(self):
+        """Regression (HOM-544): INFO logs must go to stdout, WARNING/ERROR to stderr."""
+        from bridge.src.main import configure_logging
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        root_logger = logging.getLogger()
+        orig_handlers = list(root_logger.handlers)
+        orig_level = root_logger.level
+        try:
+            with patch.object(sys, "stdout", out_buf), patch.object(sys, "stderr", err_buf):
+                configure_logging()
+                test_logger = logging.getLogger("test.hom544.logging")
+                test_logger.info("info-check")
+                test_logger.warning("warn-check")
+                test_logger.error("error-check")
+        finally:
+            root_logger.handlers = orig_handlers
+            root_logger.setLevel(orig_level)
+
+        self.assertIn("info-check", out_buf.getvalue())
+        self.assertNotIn("info-check", err_buf.getvalue())
+        self.assertIn("warn-check", err_buf.getvalue())
+        self.assertIn("error-check", err_buf.getvalue())
+        self.assertNotIn("warn-check", out_buf.getvalue())
 
 
 if __name__ == "__main__":
