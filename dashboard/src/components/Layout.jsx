@@ -111,6 +111,40 @@ export function Layout({
 
   const statusChip = getStatusChip(opendStatus);
 
+  const marketStatus = statusData?.market_status || statusData?.bridge?.market_status || null;
+  const marketStatusStyles = {
+    regular: {
+      bgcolor: sneatTokens.success.soft,
+      color: sneatTokens.success.main,
+      borderColor: sneatTokens.success.main,
+    },
+    extended: {
+      bgcolor: sneatTokens.warning?.soft || 'rgba(255, 171, 0, 0.16)',
+      color: sneatTokens.warning.main,
+      borderColor: sneatTokens.warning.main,
+    },
+    waiting: {
+      bgcolor: sneatTokens.info.soft,
+      color: sneatTokens.info.main,
+      borderColor: sneatTokens.info.main,
+    },
+    closed: {
+      bgcolor: 'rgba(133, 146, 163, 0.16)',
+      color: '#8592a3',
+      borderColor: '#8592a3',
+    },
+    unavailable: {
+      bgcolor: 'rgba(133, 146, 163, 0.16)',
+      color: '#8592a3',
+      borderColor: '#8592a3',
+    },
+  };
+  const marketPillStyle = marketStatusStyles[marketStatus?.category] || marketStatusStyles.unavailable;
+  const marketLabel = marketStatus?.label || 'Unavailable';
+  const marketPillTooltip = `Moomoo US Market State: ${marketStatus?.raw_state || 'UNAVAILABLE'}${
+    marketStatus?.updated_at ? ` • Updated: ${marketStatus.updated_at}` : ''
+  }`;
+
   const activeItem =
     navItems.find((n) => n.id === currentPage) ||
     (currentPage === 'funnel' || currentPage === 'watchlist'
@@ -318,7 +352,7 @@ export function Layout({
                   </Box>
                 </>
               }
-              sx={{
+                sx={{
                 backgroundColor: String(statusData?.trading_mode || statusData?.bridge?.trading_mode || 'DAY').toUpperCase() === 'SWING'
                   ? 'rgba(105, 108, 255, 0.16)'
                   : 'rgba(3, 195, 236, 0.16)',
@@ -333,6 +367,49 @@ export function Layout({
                 '& .MuiChip-label': { px: { xs: 0.8, sm: 1.2 } },
               }}
             />
+
+            {/* Moomoo US Market Status Pill */}
+            <Tooltip title={marketPillTooltip}>
+              <Chip
+                size="small"
+                id="chip-moomoo-market-status"
+                variant="outlined"
+                icon={
+                  <Box
+                    component="span"
+                    sx={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      bgcolor: marketPillStyle.color,
+                      display: 'inline-block',
+                      ml: { xs: '6px !important', sm: '8px !important' },
+                    }}
+                  />
+                }
+                label={
+                  <>
+                    <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                      {`US Market: ${marketLabel}`}
+                    </Box>
+                    <Box component="span" sx={{ display: { xs: 'inline', sm: 'none' } }}>
+                      {`US: ${marketLabel}`}
+                    </Box>
+                  </>
+                }
+                sx={{
+                  backgroundColor: marketPillStyle.bgcolor,
+                  color: marketPillStyle.color,
+                  borderColor: marketPillStyle.borderColor,
+                  fontWeight: 700,
+                  fontSize: { xs: '0.68rem', sm: '0.75rem' },
+                  height: { xs: 24, sm: 26 },
+                  cursor: 'default',
+                  userSelect: 'none',
+                  '& .MuiChip-label': { px: { xs: 0.8, sm: 1.2 } },
+                }}
+              />
+            </Tooltip>
 
             {/* OpenD Status Chip */}
             <Chip

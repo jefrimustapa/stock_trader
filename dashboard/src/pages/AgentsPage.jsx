@@ -392,40 +392,6 @@ export function AgentsPage({ screenerConfig }) {
   const stageStatus = activityData?.stage_status || null;
   const dispatchTelemetry = activityData?.dispatch_telemetry || null;
   const agentStatuses = activityData?.agent_statuses || null;
-  const marketStatus = activityData?.market_status || null;
-
-  const marketStatusStyles = {
-    regular: {
-      bgcolor: sneatTokens.success.soft,
-      color: sneatTokens.success.main,
-      borderColor: sneatTokens.success.main,
-    },
-    extended: {
-      bgcolor: sneatTokens.warning?.soft || 'rgba(255, 171, 0, 0.16)',
-      color: sneatTokens.warning.main,
-      borderColor: sneatTokens.warning.main,
-    },
-    waiting: {
-      bgcolor: sneatTokens.info.soft,
-      color: sneatTokens.info.main,
-      borderColor: sneatTokens.info.main,
-    },
-    closed: {
-      bgcolor: 'rgba(133, 146, 163, 0.16)',
-      color: '#8592a3',
-      borderColor: '#8592a3',
-    },
-    unavailable: {
-      bgcolor: 'rgba(133, 146, 163, 0.16)',
-      color: '#8592a3',
-      borderColor: '#8592a3',
-    },
-  };
-  const marketPillStyle = marketStatusStyles[marketStatus?.category] || marketStatusStyles.unavailable;
-  const marketPillLabel = `US Market: ${marketStatus?.label || 'Unavailable'}`;
-  const marketPillTooltip = `Moomoo US Market State: ${marketStatus?.raw_state || 'UNAVAILABLE'}${
-    marketStatus?.updated_at ? ` • Updated: ${marketStatus.updated_at}` : ''
-  }`;
 
   useEffect(() => {
     const nextIso = dispatchTelemetry?.next_dispatch_at;
@@ -577,34 +543,6 @@ export function AgentsPage({ screenerConfig }) {
                 fontSize: '0.75rem',
               }}
             />
-            <Tooltip title={marketPillTooltip}>
-              <Chip
-                id="chip-moomoo-market-status"
-                label={marketPillLabel}
-                size="small"
-                variant="outlined"
-                icon={
-                  <Box
-                    component="span"
-                    sx={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      bgcolor: marketPillStyle.color,
-                      display: 'inline-block',
-                      ml: '8px !important',
-                    }}
-                  />
-                }
-                sx={{
-                  bgcolor: marketPillStyle.bgcolor,
-                  color: marketPillStyle.color,
-                  borderColor: marketPillStyle.borderColor,
-                  fontWeight: 700,
-                  fontSize: '0.75rem',
-                }}
-              />
-            </Tooltip>
           </Box>
           <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5, wordBreak: 'break-word' }}>
             Agent Decision Pipeline: L0 Screener → L1 Tariq &amp; Nawwar → L2 Haziq → L3 Danial → L4 Moomoo OpenD
