@@ -39,6 +39,28 @@ AGENT_ID_TO_KEY: Dict[str, str] = {v["agent_id"]: k for k, v in AGENT_REGISTRY.i
 ACTIVE_REMOTE_STATUSES = {"running", "queued"}
 
 
+def _extract_http_error_detail(err_body: str, max_len: int = 200) -> str:
+    """Extracts a concise error detail string from a Paperclip HTTP error body."""
+    raw = (err_body or "").strip()
+    if not raw:
+        return ""
+    detail = raw
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            for key in ("error", "detail", "message"):
+                val = parsed.get(key)
+                if isinstance(val, str) and val.strip():
+                    detail = val.strip()
+                    break
+    except (ValueError, TypeError):
+        pass
+    detail = " ".join(detail.split())
+    if len(detail) > max_len:
+        return detail[: max_len - 3] + "..."
+    return detail
+
+
 class PaperclipDispatcher:
     """
     Manages on-demand heartbeat/wake triggers and deliberative pipeline handoffs
@@ -299,15 +321,25 @@ class PaperclipDispatcher:
                     )
                     return {"status": "SUCCESS", "agent_id": agent_id, "response": resp_data}
             except urllib.error.HTTPError as e:
-                err_body = e.read().decode("utf-8")
+                err_body = e.read().decode("utf-8", errors="replace")
+                detail = _extract_http_error_detail(err_body)
+                reason = f"HTTP {e.code}: {detail}" if detail else f"HTTP {e.code}"
                 logger.error("HTTP error invoking heartbeat for agent %s: %s %s", agent_id, e.code, err_body)
                 self.update_agent_state(
                     agent_id,
                     status="error",
-                    reason=f"HTTP {e.code}",
+                    reason=reason,
                     cycle_id=cycle_id,
                 )
-                return {"status": "ERROR", "agent_id": agent_id, "code": e.code}
+                result: Dict[str, Any] = {
+                    "status": "ERROR",
+                    "agent_id": agent_id,
+                    "code": e.code,
+                    "reason": reason,
+                }
+                if detail:
+                    result["detail"] = detail
+                return result
             except Exception as e:
                 logger.error("Failed to invoke agent heartbeat for %s: %s", agent_id, e)
                 self.update_agent_state(

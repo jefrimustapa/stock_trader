@@ -58,6 +58,8 @@ services:
       - shared_trading_data:/app/shared_data
       - opend_session_data:/opend_session_data
       - /var/run/docker.sock:/var/run/docker.sock
+    env_file:
+      - .env
     environment:
       - MOOMOO_OPEND_HOST=moomoo-opend
       - MOOMOO_OPEND_PORT=11111
@@ -69,7 +71,6 @@ services:
       - PAPERCLIP_BRIDGE_SECRET=${PAPERCLIP_BRIDGE_SECRET:?PAPERCLIP_BRIDGE_SECRET is required}
       - BRIDGE_SERVICE_TOKEN=${BRIDGE_SERVICE_TOKEN:?BRIDGE_SERVICE_TOKEN is required}
       - PAPERCLIP_API_URL=${PAPERCLIP_API_URL:-https://crew.julietmike.net}
-      - PAPERCLIP_API_KEY=${PAPERCLIP_API_KEY:-}
       - SHARED_DATA_DIR=/app/shared_data
       - TRADING_MODE=${TRADING_MODE:-DAY}
       - TZ=America/New_York
