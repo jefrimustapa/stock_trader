@@ -187,6 +187,55 @@ class TestMoomooMarketStatusBVA(unittest.TestCase):
         self.assertEqual(activity_err["market_status"]["label"], "Unavailable")
         self.assertEqual(activity_err["market_status"]["category"], "unavailable")
 
+    def test_health_get_status_includes_market_status_and_fallback(self):
+        from bridge.src.routes import health
+
+        mock_moomoo = MagicMock()
+        mock_moomoo.get_account_info.return_value = {
+            "env": "SIMULATE",
+            "status": "CONNECTED",
+            "account_id": "123456",
+            "cash_balance": 100000.0,
+            "total_equity": 100000.0,
+            "buying_power": 100000.0,
+        }
+
+        valid_states = [
+            ("MORNING", "Regular", "regular", True),
+            ("PRE_MARKET_BEGIN", "Pre-Market", "extended", True),
+            ("CLOSED", "Closed", "closed", False),
+            ("UNAVAILABLE", "Unavailable", "unavailable", False),
+        ]
+        with patch.object(health, "get_moomoo_client", return_value=mock_moomoo):
+            for raw_state, label, category, is_open in valid_states:
+                mock_moomoo.get_us_market_status.side_effect = None
+                mock_moomoo.get_us_market_status.return_value = {
+                    "raw_state": raw_state,
+                    "label": label,
+                    "category": category,
+                    "is_open": is_open,
+                    "source": "moomoo_opend",
+                    "updated_at": "2026-12-07T15:00:00+00:00",
+                }
+                res = health.get_status(caller="test-caller")
+                self.assertIn("market_status", res)
+                self.assertEqual(res["market_status"]["raw_state"], raw_state)
+                self.assertEqual(res["market_status"]["label"], label)
+                self.assertEqual(res["market_status"]["category"], category)
+
+            # Non-dict return value falls back safely
+            mock_moomoo.get_us_market_status.return_value = "invalid-non-dict"
+            res_invalid = health.get_status(caller="test-caller")
+            self.assertEqual(res_invalid["market_status"]["label"], "Unavailable")
+            self.assertEqual(res_invalid["market_status"]["category"], "unavailable")
+
+            # Exception raised falls back safely
+            mock_moomoo.get_us_market_status.side_effect = RuntimeError("OpenD timeout")
+            res_err = health.get_status(caller="test-caller")
+            self.assertEqual(res_err["market_status"]["label"], "Unavailable")
+            self.assertEqual(res_err["market_status"]["category"], "unavailable")
+            self.assertFalse(res_err["market_status"]["is_open"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -280,13 +280,28 @@ app.get('/api/status', authenticateDashboard, async (req, res) => {
         }
     } catch (_) {}
     const tradingMode = (dbTradingMode || process.env.TRADING_MODE || (bridgeStatus && bridgeStatus.trading_mode) || 'DAY').toUpperCase();
+    const fallbackMarketStatus = {
+        raw_state: 'UNAVAILABLE',
+        label: 'Unavailable',
+        category: 'unavailable',
+        is_open: false,
+        source: 'moomoo_opend',
+        updated_at: new Date().toISOString()
+    };
+    const marketStatus = (bridgeStatus && bridgeStatus.market_status && typeof bridgeStatus.market_status === 'object')
+        ? bridgeStatus.market_status
+        : fallbackMarketStatus;
+    const bridgePayload = bridgeStatus
+        ? { ...bridgeStatus, market_status: marketStatus }
+        : { status: 'unavailable', market_status: marketStatus };
     res.json({
         status: 'healthy',
         service: 'trading-dashboard',
         user: req.authUser,
         trading_mode: tradingMode,
         trading_enabled: dbTradingEnabled,
-        bridge: bridgeStatus,
+        market_status: marketStatus,
+        bridge: bridgePayload,
         timestamp: new Date().toISOString()
     });
 });

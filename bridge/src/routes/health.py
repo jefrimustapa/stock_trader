@@ -38,6 +38,21 @@ def get_status(caller: str = Depends(authenticate_request)):
         except Exception:
             sentinel_info = {"error": "Failed reading sentinel status file"}
 
+    market_status = {
+        "raw_state": "UNAVAILABLE",
+        "label": "Unavailable",
+        "category": "unavailable",
+        "is_open": False,
+        "source": "moomoo_opend",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        fetched_market_status = moomoo_client.get_us_market_status()
+        if isinstance(fetched_market_status, dict):
+            market_status = fetched_market_status
+    except Exception:
+        pass
+
     return {
         "service": "mcp-bridge",
         "caller": caller,
@@ -52,6 +67,7 @@ def get_status(caller: str = Depends(authenticate_request)):
         "total_equity": account_info["total_equity"],
         "buying_power": account_info["buying_power"],
         "account_info": account_info,
+        "market_status": market_status,
         "sentinel": sentinel_info,
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
