@@ -68,8 +68,10 @@ The system enforces strict isolation between Production and Beta environments:
 ## 3. Running Services (Docker Compose)
 
 ### Run Production Environment:
+> [!WARNING]
+> **Agent Shell `PAPERCLIP_API_KEY` Trap (HOM-550):** Paperclip agent heartbeats export a short-lived agent JWT as `PAPERCLIP_API_KEY` in the shell, which overrides `.env` in `docker-compose.yml` and causes `HTTP 403: Agent can only invoke itself` when `mcp-bridge` wakes L1–L3 agents. Always unset `PAPERCLIP_API_KEY` when starting or recreating `mcp-bridge`:
 ```bash
-docker compose up -d moomoo-opend screener-daemon mcp-bridge trading-dashboard
+env -u PAPERCLIP_API_KEY docker compose up -d moomoo-opend screener-daemon mcp-bridge trading-dashboard
 ```
 
 ### Run Beta Environment for Testing:
@@ -121,3 +123,15 @@ To prevent the L0–L4 trading pipeline from making erratic buy/sell decisions o
    - After deployment completes and all container health checks pass:
      - **If trading was ON (`true`) before deployment**: Restore trading to ON (`POST /api/trading-enabled` with `{"enabled": true}`).
      - **If trading was already OFF (`false`) before deployment**: Leave trading OFF (`false`). Do **not** force-enable trading if the operator had it turned off prior to the deploy.
+
+### 6.2 Mandatory `PAPERCLIP_API_KEY` Shell Unset Rule for `mcp-bridge` (HOM-550)
+**Mandate Authority:** Requester Directive (Jefri, 2026-12-07 — HOM-550)
+
+Because `docker-compose.yml` passes `- PAPERCLIP_API_KEY=${PAPERCLIP_API_KEY:-}` to `stock_mcp_bridge`, any `PAPERCLIP_API_KEY` exported in the calling shell overrides `.env`. Inside a Paperclip agent heartbeat, `PAPERCLIP_API_KEY` is the agent's own short-lived JWT, which Paperclip RBAC blocks from waking other agents (`HTTP 403: Agent can only invoke itself`).
+
+1. **Always Unset `PAPERCLIP_API_KEY` Before Starting/Recreating `mcp-bridge`**:
+   ```bash
+   env -u PAPERCLIP_API_KEY docker compose up -d --force-recreate mcp-bridge
+   ```
+2. **Verify Container Key After Rollout**:
+   - Confirm `stock_mcp_bridge` loaded the `pcp_board_...` key from `.env` (never an `eyJ...` agent JWT) and that L1–L3 dispatch wakes succeed without `HTTP 403`.
