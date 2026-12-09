@@ -1693,7 +1693,7 @@ export function AgentsPage({ screenerConfig }) {
                     <TableRow>
                       <TableCell sx={{ fontWeight: 700 }}>ORDER ID</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>SYMBOL</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>SOURCE</TableCell>
+                      <TableCell sx={{ fontWeight: 700, minWidth: 140, width: 160, maxWidth: 160 }}>SOURCE</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>SIDE</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>QUANTITY</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>ORDER PRICE</TableCell>
@@ -1736,7 +1736,7 @@ export function AgentsPage({ screenerConfig }) {
                               </Tooltip>
                             </Box>
                           </TableCell>
-                          <TableCell>
+                          <TableCell sx={{ minWidth: 140, width: 160, maxWidth: 160, whiteSpace: 'normal', wordBreak: 'break-word' }}>
                             {(() => {
                               const orderSource = (ord.source || 'AGENT_PIPELINE').toUpperCase();
                               const isBroker = orderSource === 'BROKER_IMPORT';
@@ -1747,9 +1747,20 @@ export function AgentsPage({ screenerConfig }) {
                                   size="small"
                                   data-testid={`order-source-badge-${orderSource}`}
                                   sx={{
+                                    height: 'auto',
+                                    maxWidth: '100%',
+                                    py: 0.35,
                                     fontWeight: 700,
                                     fontSize: '0.68rem',
                                     borderRadius: 1.5,
+                                    '& .MuiChip-label': {
+                                      display: 'block',
+                                      whiteSpace: 'normal',
+                                      overflowWrap: 'anywhere',
+                                      wordBreak: 'break-word',
+                                      lineHeight: 1.3,
+                                      textAlign: 'left',
+                                    },
                                     bgcolor: isAgent
                                       ? sneatTokens.primary.soft
                                       : isBroker
