@@ -225,51 +225,5 @@ class TestPortfolioNegativeUnitBVA(unittest.TestCase):
         # Short price rose from 400 to 405 -> loss of 5.0
         self.assertEqual(qqq["unrealized_pl"], -5.0)
 
-    # =========================================================================
-    # Part 2: Broker Reconciliation Unit Tests (AgentPipeline)
-    # =========================================================================
-
-    @patch("bridge.src.agent_pipeline.get_moomoo_client")
-    def test_reconciliation_short_position_audit_record(self, mock_get_client):
-        """Verify OpenD short position (qty < 0) creates an audit record with order_side='SELL'."""
-        mock_get_client.return_value = self.mock_client
-        self.mock_client.query_positions.return_value = [
-            {"position_id": "POS-MSFT-SHORT", "code": "US.MSFT", "qty": -40, "cost_price": 485.38}
-        ]
-
-        res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res["synced"])
-        self.assertEqual(res["reconciled_count"], 1)
-
-        orders = self.pipeline.get_paper_orders()
-        self.assertEqual(len(orders), 1)
-        order = orders[0]
-
-        self.assertEqual(order["symbol"], "US.MSFT")
-        self.assertEqual(order["order_side"], "SELL")
-        self.assertEqual(order["quantity"], 40)
-        self.assertEqual(order["entry_price"], 485.38)
-        self.assertEqual(order["source"], "POSITION_RECONCILED")
-        self.assertEqual(order["status"], "FILLED")
-        # For SELL (short), SL should be above entry price, TP below entry price
-        self.assertGreater(order["stop_loss_price"], order["entry_price"])
-        self.assertLess(order["take_profit_price"], order["entry_price"])
-
-    @patch("bridge.src.agent_pipeline.get_moomoo_client")
-    def test_reconciliation_skips_zero_qty_closed_trades(self, mock_get_client):
-        """Verify OpenD closed trade (qty == 0) is ignored during reconciliation."""
-        mock_get_client.return_value = self.mock_client
-        self.mock_client.query_positions.return_value = [
-            {"position_id": "POS-CLOSED-1", "code": "US.TSLA", "qty": 0, "cost_price": 200.0}
-        ]
-
-        res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res["synced"])
-        self.assertEqual(res["reconciled_count"], 0)
-
-        orders = self.pipeline.get_paper_orders()
-        self.assertEqual(len(orders), 0)
-
-
 if __name__ == "__main__":
     unittest.main()

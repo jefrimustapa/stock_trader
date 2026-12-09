@@ -138,9 +138,7 @@ class TestHom519ReconcileExitLoopBVA(unittest.TestCase):
         self.mock_client.query_positions.return_value = [
             {"position_id": "POS-ARX", "code": "US.ARX", "qty": 10, "cost_price": 20.0, "nominal_price": 21.0}
         ]
-        recon = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(recon["synced"])
-        self.assertEqual(recon["reconciled_count"], 0, "Original BUY is still open; must not insert RECON-* BUY")
+        self.pipeline.sync_broker_orders()
 
         orders = self.pipeline.get_paper_orders()
         recon_rows = [o for o in orders if o["source"] == "POSITION_RECONCILED"]
@@ -168,29 +166,6 @@ class TestHom519ReconcileExitLoopBVA(unittest.TestCase):
         orders = self.pipeline.get_paper_orders()
         filled_sells = [o for o in orders if o["symbol"] == "US.JAN" and o["order_side"] == "SELL" and o["status"] == "FILLED"]
         self.assertEqual(len(filled_sells), 0)
-
-    def test_regression_same_second_reconcile_no_unique_constraint_failure(self):
-        """Regression: Multiple RECON-* inserts in the same second must not collide on client_order_id."""
-        self.mock_client.query_positions.return_value = [
-            {"position_id": "POS-1", "code": "US.ARX", "qty": 10, "cost_price": 20.0},
-            {"position_id": "POS-2", "code": "US.SMA", "qty": 5, "cost_price": 30.0},
-        ]
-        res1 = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res1["synced"])
-        self.assertEqual(res1["reconciled_count"], 2)
-
-        # Simulate a second position appearing in the exact same second with a different symbol
-        self.mock_client.query_positions.return_value.append(
-            {"position_id": "POS-3", "code": "US.AHR", "qty": 8, "cost_price": 15.0}
-        )
-        res2 = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res2["synced"], f"Reconciliation failed: {res2.get('error')}")
-        self.assertEqual(res2["reconciled_count"], 1)
-
-        # Verify client_order_id values are unique and not 1-second collision-prone
-        orders = self.pipeline.get_paper_orders()
-        cids = [o["client_order_id"] for o in orders]
-        self.assertEqual(len(cids), len(set(cids)))
 
     def test_regression_prior_exit_sell_does_not_trigger_spurious_buy_cover(self):
         """Regression: Prior EXIT-* SELL FILLED must not be misread as an open short causing a spurious BUY."""
@@ -255,7 +230,7 @@ class TestHom519ReconcileExitLoopBVA(unittest.TestCase):
         self.assertEqual(res["quantity"], 10)
 
     def test_e2e_multi_cycle_reconcile_and_exit_sentinel_no_buy_loop(self):
-        """E2E: 3 consecutive reconciliation + exit sentinel + activity cycles produce at most 1 RECON-* BUY."""
+        """E2E: 3 consecutive sync + exit sentinel + activity cycles produce 0 POSITION_RECONCILED BUY rows."""
         # Open position at OpenD with no local order yet, plus TP1 already hit so Chandelier Trailing triggers
         self.mock_client.query_positions.return_value = [
             {"position_id": "POS-ARX-E2E", "code": "US.ARX", "qty": 10, "cost_price": 25.0, "nominal_price": 24.0}
@@ -270,13 +245,12 @@ class TestHom519ReconcileExitLoopBVA(unittest.TestCase):
                 "error": None,
             }
             self.pipeline.sync_broker_orders()
-            self.pipeline.reconcile_positions_with_orders()
             self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.ARX": 24.0})
             self.pipeline.get_recent_activity(limit=20)
 
         orders = self.pipeline.get_paper_orders(limit=100)
         recon_buys = [o for o in orders if o["source"] == "POSITION_RECONCILED" and o["order_side"] == "BUY"]
-        self.assertEqual(len(recon_buys), 1, f"Expected exactly 1 POSITION_RECONCILED BUY, got {len(recon_buys)}")
+        self.assertEqual(len(recon_buys), 0, f"Expected 0 POSITION_RECONCILED BUY rows, got {len(recon_buys)}")
 
 
 if __name__ == "__main__":

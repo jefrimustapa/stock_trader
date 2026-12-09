@@ -30,7 +30,6 @@ class TestStageBuyingSellingStatusBVA(unittest.TestCase):
         self.mock_moomoo.query_positions.return_value = []
         self.pipeline = AgentPipeline(db_path=self.db_path, moomoo_client=self.mock_moomoo)
         self.pipeline.sync_broker_orders = MagicMock()
-        self.pipeline.reconcile_positions_with_orders = MagicMock()
         self.pipeline.load_watchlist_candidates = MagicMock(return_value=[])
 
     def tearDown(self):

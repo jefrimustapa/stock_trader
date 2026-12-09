@@ -37,7 +37,6 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
         self.pipeline = AgentPipeline(db_path=self.db_path)
         # Isolate from external network / broker calls
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
 
         # Seed realistic deliberation and order records
         with self.pipeline._get_connection() as conn:

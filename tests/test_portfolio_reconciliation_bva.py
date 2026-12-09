@@ -74,10 +74,7 @@ class TestPortfolioReconciliationBVA(unittest.TestCase):
             ))
             conn.commit()
 
-        res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res["synced"])
-        self.assertEqual(res["reconciled_count"], 0)
-
+        self.assertFalse(hasattr(self.pipeline, "reconcile_positions_with_orders"))
         orders = self.pipeline.get_paper_orders()
         self.assertEqual(len(orders), 1)
         self.assertEqual(orders[0]["source"], "AGENT_PIPELINE")
@@ -110,24 +107,16 @@ class TestPortfolioReconciliationBVA(unittest.TestCase):
         self.assertEqual(orders[0]["status"], "FILLED")
 
     @patch("bridge.src.agent_pipeline.get_moomoo_client")
-    def test_bva3_position_reconciliation_unrecorded_counter(self, mock_get_client):
-        """BVA 3: Position exists in OpenD without any local order -> auto-creates POSITION_RECONCILED."""
+    def test_bva3_unmatched_long_position_does_not_create_synthetic_order(self, mock_get_client):
+        """BVA 3: Open long position without local order does NOT insert POSITION_RECONCILED."""
         mock_get_client.return_value = self.mock_client
         self.mock_client.query_positions.return_value = [
             {"position_id": "POS-NVDA-1", "code": "US.NVDA", "qty": 15, "cost_price": 450.0}
         ]
 
-        res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res["synced"])
-        self.assertEqual(res["reconciled_count"], 1)
-
+        self.pipeline.sync_broker_orders()
         orders = self.pipeline.get_paper_orders()
-        self.assertEqual(len(orders), 1)
-        self.assertEqual(orders[0]["symbol"], "US.NVDA")
-        self.assertEqual(orders[0]["source"], "POSITION_RECONCILED")
-        self.assertEqual(orders[0]["status"], "FILLED")
-        self.assertEqual(orders[0]["quantity"], 15)
-        self.assertEqual(orders[0]["entry_price"], 450.0)
+        self.assertEqual(len(orders), 0)
 
     @patch("bridge.src.agent_pipeline.get_moomoo_client")
     def test_bva4_zero_positions_empty_portfolio(self, mock_get_client):
@@ -135,81 +124,58 @@ class TestPortfolioReconciliationBVA(unittest.TestCase):
         mock_get_client.return_value = self.mock_client
         self.mock_client.query_positions.return_value = []
 
-        res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res["synced"])
-        self.assertEqual(res["reconciled_count"], 0)
-
+        self.pipeline.sync_broker_orders()
         orders = self.pipeline.get_paper_orders()
         self.assertEqual(len(orders), 0)
 
     @patch("bridge.src.agent_pipeline.get_moomoo_client")
     def test_bva5_closed_or_zero_qty_position(self, mock_get_client):
-        """BVA 5: Closed position with qty = 0 is ignored during reconciliation."""
+        """BVA 5: Closed position with qty = 0 produces no synthetic order."""
         mock_get_client.return_value = self.mock_client
         self.mock_client.query_positions.return_value = [
             {"position_id": "POS-ZERO", "code": "US.TSLA", "qty": 0, "cost_price": 200.0}
         ]
 
-        res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res["synced"])
-        self.assertEqual(res["reconciled_count"], 0)
-
+        self.pipeline.sync_broker_orders()
         orders = self.pipeline.get_paper_orders()
         self.assertEqual(len(orders), 0)
 
     @patch("bridge.src.agent_pipeline.get_moomoo_client")
-    def test_bva6_negative_qty_short_position_reconciled(self, mock_get_client):
-        """BVA 6: Negative qty indicates active SHORT position and is reconciled with order_side=SELL."""
+    def test_bva6_unmatched_short_position_does_not_create_synthetic_order(self, mock_get_client):
+        """BVA 6: Unmatched SHORT position (qty < 0) does NOT insert POSITION_RECONCILED."""
         mock_get_client.return_value = self.mock_client
         self.mock_client.query_positions.return_value = [
             {"position_id": "POS-NEG", "code": "US.AMZN", "qty": -5, "cost_price": 130.0}
         ]
 
-        res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res["synced"])
-        self.assertEqual(res["reconciled_count"], 1)
-
+        self.pipeline.sync_broker_orders()
         orders = self.pipeline.get_paper_orders()
-        self.assertEqual(len(orders), 1)
-        self.assertEqual(orders[0]["symbol"], "US.AMZN")
-        self.assertEqual(orders[0]["order_side"], "SELL")
-        self.assertEqual(orders[0]["quantity"], 5)
-        self.assertEqual(orders[0]["entry_price"], 130.0)
-        self.assertEqual(orders[0]["source"], "POSITION_RECONCILED")
+        self.assertEqual(len(orders), 0)
 
     @patch("bridge.src.agent_pipeline.get_moomoo_client")
-    def test_bva6_idempotency_no_duplicate_reconciliation(self, mock_get_client):
-        """BVA 6: Repeated calls to reconcile_positions_with_orders are idempotent."""
+    def test_bva7_activity_includes_source_attribution_without_synthetic_rows(self, mock_get_client):
+        """BVA 7: get_recent_activity returns real orders with source attribution and no POSITION_RECONCILED."""
         mock_get_client.return_value = self.mock_client
-        self.mock_client.query_positions.return_value = [
-            {"position_id": "POS-SPY-1", "code": "US.SPY", "qty": 50, "cost_price": 500.0}
+        self.mock_client.query_orders.return_value = [
+            {
+                "order_id": "EXT-QQQ-1",
+                "code": "US.QQQ",
+                "trd_side": "BUY",
+                "order_status": "FILLED_ALL",
+                "qty": 30,
+                "price": 400.0,
+                "create_time": "2026-11-22T10:00:00Z"
+            }
         ]
-
-        # First pass
-        res1 = self.pipeline.reconcile_positions_with_orders()
-        self.assertEqual(res1["reconciled_count"], 1)
-
-        # Second pass
-        res2 = self.pipeline.reconcile_positions_with_orders()
-        self.assertEqual(res2["reconciled_count"], 0)
-
-        orders = self.pipeline.get_paper_orders()
-        self.assertEqual(len(orders), 1)
-
-    @patch("bridge.src.agent_pipeline.get_moomoo_client")
-    def test_bva7_activity_includes_source_attribution(self, mock_get_client):
-        """BVA 7: get_recent_activity returns orders with source attribution field."""
-        mock_get_client.return_value = self.mock_client
-        self.mock_client.query_orders.return_value = []
         self.mock_client.query_positions.return_value = [
             {"position_id": "POS-QQQ-1", "code": "US.QQQ", "qty": 30, "cost_price": 400.0}
         ]
 
         activity = self.pipeline.get_recent_activity()
         self.assertEqual(activity["status"], "OK")
-        self.assertGreaterEqual(len(activity["orders"]), 1)
+        self.assertEqual(len(activity["orders"]), 1)
         self.assertEqual(activity["orders"][0]["symbol"], "US.QQQ")
-        self.assertEqual(activity["orders"][0]["source"], "POSITION_RECONCILED")
+        self.assertEqual(activity["orders"][0]["source"], "BROKER_IMPORT")
 
 
 if __name__ == "__main__":

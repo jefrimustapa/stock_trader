@@ -252,10 +252,6 @@ def get_positions(caller: str = Depends(authenticate_request)):
 
     from ..agent_pipeline import get_agent_pipeline
     pipeline = get_agent_pipeline()
-    try:
-        pipeline.reconcile_positions_with_orders()
-    except Exception as e:
-        logger.warning("Position reconciliation warning in get_positions: %s", e)
 
     enriched_positions = []
     with pipeline._get_connection() as conn:
@@ -271,14 +267,14 @@ def get_positions(caller: str = Depends(authenticate_request)):
             """, (code, clean_sym)).fetchone()
 
             if order_row:
-                pos_dict["source"] = order_row["source"] or "POSITION_RECONCILED"
+                pos_dict["source"] = order_row["source"]
                 pos_dict["order_id"] = order_row["order_id"]
                 pos_dict["cycle_id"] = order_row["cycle_id"]
                 pos_dict["attribution_date"] = order_row["created_at"]
             else:
-                pos_dict["source"] = "POSITION_RECONCILED"
-                pos_dict["order_id"] = f"POS-{pos_dict.get('position_id', clean_sym)}"
-                pos_dict["cycle_id"] = "RECONCILIATION"
+                pos_dict["source"] = None
+                pos_dict["order_id"] = None
+                pos_dict["cycle_id"] = None
                 pos_dict["attribution_date"] = None
             enriched_positions.append(pos_dict)
 

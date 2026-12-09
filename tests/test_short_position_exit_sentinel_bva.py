@@ -197,44 +197,6 @@ class TestShortPositionExitSentinelBVA(unittest.TestCase):
         # 420.0 + (1.5 * 10.0) = 435.0
         self.assertEqual(corrections[0]["stop_price"], 435.0)
 
-    def test_reconcile_positions_with_orders_ignores_stale_cancelled_orders(self):
-        """Stale CANCELLED/closed paper_orders do not block reconciling an active short position."""
-        # Stale cancelled BUY order from an earlier cycle
-        self._insert_order("US.MSFT", "BUY", 10, 400.0, 390.0, 420.0, status="CANCELLED", source="AGENT_PIPELINE")
-        self.mock_client.query_positions.return_value = [
-            {"position_id": "P-MSFT", "code": "US.MSFT", "qty": -10, "cost_price": 420.0}
-        ]
-
-        res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(res["synced"])
-        self.assertEqual(res["reconciled_count"], 1)
-
-        orders = self.pipeline.get_paper_orders()
-        recon_orders = [o for o in orders if o["source"] == "POSITION_RECONCILED"]
-        self.assertEqual(len(recon_orders), 1)
-        self.assertEqual(recon_orders[0]["order_side"], "SELL")
-        self.assertEqual(recon_orders[0]["quantity"], 10)
-        self.assertGreater(recon_orders[0]["stop_loss_price"], 420.0)
-        self.assertLess(recon_orders[0]["take_profit_price"], 420.0)
-
-    def test_run_simulation_cycle_monitors_short_position_and_exits_with_buy(self):
-        """run_simulation_cycle includes qty < 0 in held_positions_dict and exits with BUY."""
-        self.mock_client.query_positions.return_value = [
-            {"code": "US.MSFT", "qty": -10, "cost_price": 420.0, "nominal_price": 400.0}
-        ]
-        self.mock_client.get_stock_quote.return_value = {"cur_price": 400.0}
-
-        with patch.object(self.pipeline, "get_pause_buying_status", return_value=True), \
-             patch.object(self.pipeline, "evaluate_tariq_technical", return_value={"passed": True, "score": 80}), \
-             patch.object(self.pipeline, "evaluate_nawwar_sentiment", return_value={"passed": True, "score": 80}), \
-             patch.object(self.pipeline, "evaluate_haziq_synthesis", return_value={"passed": True, "held_action": "EXIT_REQUEST", "rationale": "Exit short"}):
-            res = self.pipeline.run_simulation_cycle(candidates=None, include_active_positions=True)
-
-        self.assertEqual(res["monitored_positions_count"], 1)
-        self.assertEqual(res["summary"]["orders_placed"], 1)
-        self.assertEqual(res["orders"][0]["order_side"], "BUY")
-        self.assertEqual(res["orders"][0]["quantity"], 10)
-
     def test_regression_long_position_tp1_and_sl_preserved(self):
         """Regression: Long position (qty > 0) still triggers TP1 SELL at >= tp1_price and SL SELL at <= sl_price."""
         self._insert_order("US.AAPL", "BUY", 10, 150.0, 140.0, 165.0)
@@ -247,17 +209,14 @@ class TestShortPositionExitSentinelBVA(unittest.TestCase):
         self.assertEqual(exits[0]["order_side"], "SELL")
         self.assertEqual(exits[0]["quantity"], 5)
 
-    def test_e2e_short_position_reconcile_then_tp1_then_trailing_exit(self):
-        """E2E: Reconcile unprotected short US.MSFT -> TP1 50% BUY cover -> Trailing BUY cover."""
+    def test_e2e_short_position_tp1_then_trailing_exit(self):
+        """E2E: Short US.MSFT -> TP1 50% BUY cover -> Trailing BUY cover."""
+        self._insert_order("US.MSFT", "SELL", 10, 420.0, 440.0, 357.0, source="AGENT_PIPELINE")
         self.mock_client.query_positions.return_value = [
             {"position_id": "P-E2E", "code": "US.MSFT", "qty": -10, "cost_price": 420.0, "nominal_price": 415.0}
         ]
 
-        # Step 1: Reconcile unprotected short position
-        recon_res = self.pipeline.reconcile_positions_with_orders()
-        self.assertEqual(recon_res["reconciled_count"], 1)
-
-        # Step 2: Price drops to TP1 (420 * 0.85 = 357.0) -> 50% BUY cover (5 shares)
+        # Step 1: Price drops to TP1 (420 * 0.85 = 357.0) -> 50% BUY cover (5 shares)
         exits_1 = self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.MSFT": 357.0})
         self.assertEqual(len(exits_1), 1)
         self.assertEqual(exits_1[0]["reason"], "EXIT_SENTINEL_TP1")

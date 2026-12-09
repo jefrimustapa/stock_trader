@@ -36,7 +36,6 @@ class TestClosedTradesNetPnlBVA(unittest.TestCase):
         self.db_path = Path(self.tmp_dir.name) / "test_net_realized_pnl.sqlite"
         self.pipeline = AgentPipeline(db_path=self.db_path)
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
 
     def tearDown(self):
         if hasattr(self, "pipeline") and self.pipeline is not None:
