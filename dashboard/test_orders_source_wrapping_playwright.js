@@ -120,28 +120,28 @@ async function runE2E() {
     const sourceHeaderBox = await sourceHeader.boundingBox();
     const sideHeaderBox = await sideHeader.boundingBox();
     assertCheck(
-      `SOURCE header width (${sourceHeaderBox?.width?.toFixed(1)}px) <= 165px`,
-      Boolean(sourceHeaderBox && sourceHeaderBox.width <= 165)
+      `SOURCE header width (${sourceHeaderBox?.width?.toFixed(1)}px) in [275, 325]px`,
+      Boolean(sourceHeaderBox && sourceHeaderBox.width >= 275 && sourceHeaderBox.width <= 325)
     );
     assertCheck(
-      `SIDE header follows SOURCE cleanly (gap <= 180px)`,
-      Boolean(sourceHeaderBox && sideHeaderBox && (sideHeaderBox.x - sourceHeaderBox.x) <= 180)
+      `SIDE header follows SOURCE cleanly (gap <= 340px)`,
+      Boolean(sourceHeaderBox && sideHeaderBox && (sideHeaderBox.x - sourceHeaderBox.x) <= 340)
     );
 
     const exitBadge = page.getByTestId(`order-source-badge-${longExitSource.toUpperCase()}`);
     await exitBadge.waitFor({ state: 'visible', timeout: 10000 });
     const exitBox = await exitBadge.boundingBox();
     assertCheck(
-      `Long EXIT_REQUEST badge wraps cleanly (width=${exitBox?.width?.toFixed(1)}px in [100,160], height=${exitBox?.height?.toFixed(1)}px > 28px)`,
-      Boolean(exitBox && exitBox.width >= 100 && exitBox.width <= 160 && exitBox.height > 28)
+      `Long EXIT_REQUEST badge wraps cleanly (width=${exitBox?.width?.toFixed(1)}px in [200,320], height=${exitBox?.height?.toFixed(1)}px > 28px)`,
+      Boolean(exitBox && exitBox.width >= 200 && exitBox.width <= 320 && exitBox.height > 28)
     );
 
     const buyoutBadge = page.getByTestId(`order-source-badge-${longBuyoutSource.toUpperCase()}`);
     await buyoutBadge.waitFor({ state: 'visible', timeout: 10000 });
     const buyoutBox = await buyoutBadge.boundingBox();
     assertCheck(
-      `Long BUYOUT HARD BLOCK badge wraps cleanly (width=${buyoutBox?.width?.toFixed(1)}px in [100,160], height=${buyoutBox?.height?.toFixed(1)}px > 28px)`,
-      Boolean(buyoutBox && buyoutBox.width >= 100 && buyoutBox.width <= 160 && buyoutBox.height > 28)
+      `Long BUYOUT HARD BLOCK badge wraps cleanly (width=${buyoutBox?.width?.toFixed(1)}px in [200,320], height=${buyoutBox?.height?.toFixed(1)}px > 28px)`,
+      Boolean(buyoutBox && buyoutBox.width >= 200 && buyoutBox.width <= 320 && buyoutBox.height > 28)
     );
 
     const agentBadge = page.getByTestId('order-source-badge-AGENT_PIPELINE');
@@ -150,6 +150,9 @@ async function runE2E() {
       `Standard AGENT_PIPELINE badge stays compact single-line (width=${agentBox?.width?.toFixed(1)}px <= 160px, height=${agentBox?.height?.toFixed(1)}px <= 36px)`,
       Boolean(agentBox && agentBox.width <= 160 && agentBox.height <= 36)
     );
+
+    const noPageOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+    assertCheck('No horizontal page overflow at 1440px viewport', noPageOverflow);
 
     const tableCard = tableTitle.locator('xpath=ancestor::div[contains(@class,"MuiCard-root")]').first();
     await tableCard.scrollIntoViewIfNeeded();

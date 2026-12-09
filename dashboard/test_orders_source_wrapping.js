@@ -41,9 +41,9 @@ test('SOURCE header TableCell has bounded width and maxWidth', () => {
   const headerMatch = sourceCode.match(/<TableCell[^>]*>SOURCE<\/TableCell>/);
   assert(headerMatch, 'Could not find SOURCE header TableCell');
   const headerTag = headerMatch[0];
-  assert(/minWidth:\s*140/.test(headerTag), 'SOURCE header TableCell missing minWidth: 140');
-  assert(/width:\s*160/.test(headerTag), 'SOURCE header TableCell missing width: 160');
-  assert(/maxWidth:\s*160/.test(headerTag), 'SOURCE header TableCell missing maxWidth: 160');
+  assert(/minWidth:\s*280/.test(headerTag), 'SOURCE header TableCell missing minWidth: 280');
+  assert(/width:\s*320/.test(headerTag), 'SOURCE header TableCell missing width: 320');
+  assert(/maxWidth:\s*320/.test(headerTag), 'SOURCE header TableCell missing maxWidth: 320');
 });
 
 test('SOURCE body TableCell constrains width and enables word wrapping', () => {
@@ -52,9 +52,9 @@ test('SOURCE body TableCell constrains width and enables word wrapping', () => {
   const cellStart = sourceCode.lastIndexOf('<TableCell', idx);
   assert(cellStart !== -1, 'Could not find enclosing TableCell for SOURCE badge');
   const cellTag = sourceCode.slice(cellStart, sourceCode.indexOf('>', cellStart) + 1);
-  assert(/minWidth:\s*140/.test(cellTag), 'SOURCE body TableCell missing minWidth: 140');
-  assert(/width:\s*160/.test(cellTag), 'SOURCE body TableCell missing width: 160');
-  assert(/maxWidth:\s*160/.test(cellTag), 'SOURCE body TableCell missing maxWidth: 160');
+  assert(/minWidth:\s*280/.test(cellTag), 'SOURCE body TableCell missing minWidth: 280');
+  assert(/width:\s*320/.test(cellTag), 'SOURCE body TableCell missing width: 320');
+  assert(/maxWidth:\s*320/.test(cellTag), 'SOURCE body TableCell missing maxWidth: 320');
   assert(/whiteSpace:\s*['"]normal['"]/.test(cellTag), 'SOURCE body TableCell missing whiteSpace: normal');
   assert(/wordBreak:\s*['"]break-word['"]/.test(cellTag), 'SOURCE body TableCell missing wordBreak: break-word');
 });

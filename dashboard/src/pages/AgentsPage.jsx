@@ -1693,7 +1693,7 @@ export function AgentsPage({ screenerConfig }) {
                     <TableRow>
                       <TableCell sx={{ fontWeight: 700 }}>ORDER ID</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>SYMBOL</TableCell>
-                      <TableCell sx={{ fontWeight: 700, minWidth: 140, width: 160, maxWidth: 160 }}>SOURCE</TableCell>
+                      <TableCell sx={{ fontWeight: 700, minWidth: 280, width: 320, maxWidth: 320 }}>SOURCE</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>SIDE</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>QUANTITY</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>ORDER PRICE</TableCell>
@@ -1736,7 +1736,7 @@ export function AgentsPage({ screenerConfig }) {
                               </Tooltip>
                             </Box>
                           </TableCell>
-                          <TableCell sx={{ minWidth: 140, width: 160, maxWidth: 160, whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                          <TableCell sx={{ minWidth: 280, width: 320, maxWidth: 320, whiteSpace: 'normal', wordBreak: 'break-word' }}>
                             {(() => {
                               const orderSource = (ord.source || 'AGENT_PIPELINE').toUpperCase();
                               const isBroker = orderSource === 'BROKER_IMPORT';
