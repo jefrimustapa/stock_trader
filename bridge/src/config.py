@@ -142,6 +142,28 @@ class BridgeConfig:
         return True
 
     @classmethod
+    def get_mode_exit_enforcement_enabled(cls) -> bool:
+        """
+        Dynamically reads mode_exit_enforcement_enabled boolean from screener_config.sqlite.
+        Defaults to False (preserving mode-agnostic Exit Sentinel behavior) if missing.
+        """
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("SELECT mode_exit_enforcement_enabled FROM screener_config WHERE id = 1")
+                row = cursor.fetchone()
+                conn.close()
+                if row and "mode_exit_enforcement_enabled" in row.keys() and row["mode_exit_enforcement_enabled"] is not None:
+                    return int(row["mode_exit_enforcement_enabled"]) != 0
+            except Exception:
+                pass
+        return os.getenv("MODE_EXIT_ENFORCEMENT_ENABLED", "false").lower() in ("true", "1", "yes")
+
+    @classmethod
     def get_agent_dispatch_interval_seconds(cls) -> int:
         """
         Dynamically reads agent_dispatch_interval_seconds from screener_config.sqlite.

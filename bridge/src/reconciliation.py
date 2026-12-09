@@ -63,13 +63,17 @@ class PositionReconciler:
                 sl_symbols.add(order.get("symbol"))
 
         # Check each open position (Long or Short)
+        from .config import BridgeConfig
+        enforce_mode_exit = BridgeConfig.get_mode_exit_enforcement_enabled()
+        active_mode = BridgeConfig.get_trading_mode() if enforce_mode_exit else self.trading_mode
+
         for pos in broker_positions:
             symbol = pos["symbol"]
             qty = pos.get("quantity", 0)
             if qty != 0 and symbol not in sl_symbols:
                 is_short = qty < 0
                 abs_qty = abs(qty)
-                time_in_force = "GTC" if self.trading_mode == "SWING" else "DAY"
+                time_in_force = "GTC" if active_mode == "SWING" else "DAY"
                 logger.warning(
                     "RECONCILIATION ALERT: Open %s position in %s has NO protective Hard Stop Loss. Injecting emergency SL (%s).",
                     "SHORT" if is_short else "LONG",
@@ -101,7 +105,7 @@ class PositionReconciler:
                     "stop_price": default_sl_price,
                     "atr": atr,
                     "time_in_force": time_in_force,
-                    "trading_mode": self.trading_mode,
+                    "trading_mode": active_mode,
                     "reason": "MISSING_PROTECTIVE_STOP_LOSS"
                 }
                 corrections.append(correction)
@@ -151,6 +155,8 @@ class PositionReconciler:
         while self._running:
             try:
                 logger.info("Executing periodic 60s position reconciliation and L4 Exit Sentinel check...")
+                from .config import BridgeConfig
+                self.trading_mode = BridgeConfig.get_trading_mode()
                 from .agent_pipeline import get_agent_pipeline
                 pipeline = get_agent_pipeline()
                 pipeline.sync_broker_orders()

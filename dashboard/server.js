@@ -528,11 +528,17 @@ function getScreenerDb() {
             screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN agent_dispatch_interval_seconds INTEGER NOT NULL DEFAULT 60 CHECK (agent_dispatch_interval_seconds >= 10 AND agent_dispatch_interval_seconds <= 3600);');
         }
 
+        // Migration check: ensure mode_exit_enforcement_enabled exists in screener_config (HOM-655)
+        const hasModeExitEnforcement = tableCols.some(col => col.name === 'mode_exit_enforcement_enabled');
+        if (!hasModeExitEnforcement) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN mode_exit_enforcement_enabled INTEGER NOT NULL DEFAULT 0 CHECK (mode_exit_enforcement_enabled IN (0, 1));');
+        }
+
         const row = screenerDbInstance.prepare('SELECT * FROM screener_config WHERE id = 1').get();
         if (!row) {
             const initStmt = screenerDbInstance.prepare(`
-                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, updated_at, updated_by)
-                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 100000.0, 10, 0, 'DAY', 1, 60, ?, 'system')
+                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by)
+                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 100000.0, 10, 0, 'DAY', 1, 60, 0, ?, 'system')
             `);
             initStmt.run(new Date().toISOString());
         }
@@ -543,7 +549,7 @@ function getScreenerDb() {
 app.get('/api/screener/config', authenticateDashboard, (req, res) => {
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!row) {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
@@ -560,7 +566,8 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
                 pause_buying: Boolean(row.pause_buying === 1),
                 trading_mode: String(row.trading_mode || 'DAY').toUpperCase(),
                 trading_enabled: row.trading_enabled === undefined || row.trading_enabled === null ? true : Number(row.trading_enabled) !== 0,
-                agent_dispatch_interval_seconds: Number(row.agent_dispatch_interval_seconds ?? 60)
+                agent_dispatch_interval_seconds: Number(row.agent_dispatch_interval_seconds ?? 60),
+                mode_exit_enforcement_enabled: Boolean(row.mode_exit_enforcement_enabled === 1)
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: row.updated_at,
@@ -607,7 +614,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         }
         const body = req.body;
         const db = getScreenerDb();
-        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds FROM screener_config WHERE id = 1').get();
+        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!current) {
             return res.status(500).json({ error: 'Original screener configuration not found' });
         }
@@ -623,6 +630,14 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         let newPauseBuying = current.pause_buying ?? 0;
         let newTradingMode = current.trading_mode || 'DAY';
         let newDispatchInterval = current.agent_dispatch_interval_seconds ?? 60;
+        let newModeExitEnforcement = current.mode_exit_enforcement_enabled ?? 0;
+
+        if (body.mode_exit_enforcement_enabled !== undefined) {
+            if (typeof body.mode_exit_enforcement_enabled !== 'boolean') {
+                return res.status(400).json({ error: 'Invalid mode_exit_enforcement_enabled. Must be a boolean.' });
+            }
+            newModeExitEnforcement = body.mode_exit_enforcement_enabled ? 1 : 0;
+        }
 
         if (body.trading_mode !== undefined) {
             if (typeof body.trading_mode !== 'string' || !['DAY', 'SWING'].includes(body.trading_mode.trim().toUpperCase())) {
@@ -757,7 +772,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newAgentOrdersPerPage !== (current.agent_orders_per_page ?? 10) ||
             newPauseBuying !== (current.pause_buying ?? 0) ||
             newTradingMode !== (current.trading_mode || 'DAY') ||
-            newDispatchInterval !== (current.agent_dispatch_interval_seconds ?? 60)
+            newDispatchInterval !== (current.agent_dispatch_interval_seconds ?? 60) ||
+            newModeExitEnforcement !== (current.mode_exit_enforcement_enabled ?? 0)
         );
 
         if (!hasChanges) {
@@ -774,7 +790,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                     agent_orders_per_page: current.agent_orders_per_page ?? 10,
                     pause_buying: Boolean((current.pause_buying ?? 0) === 1),
                     trading_mode: String(current.trading_mode || 'DAY').toUpperCase(),
-                    agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60
+                    agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60,
+                    mode_exit_enforcement_enabled: Boolean((current.mode_exit_enforcement_enabled ?? 0) === 1)
                 },
                 limits: SCREENER_CONFIG_LIMITS,
                 updated_at: current.updated_at,
@@ -796,7 +813,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             agent_orders_per_page: current.agent_orders_per_page ?? 10,
             pause_buying: current.pause_buying ?? 0,
             trading_mode: current.trading_mode || 'DAY',
-            agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60
+            agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60,
+            mode_exit_enforcement_enabled: current.mode_exit_enforcement_enabled ?? 0
         });
 
         const newValues = JSON.stringify({
@@ -810,15 +828,16 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             agent_orders_per_page: newAgentOrdersPerPage,
             pause_buying: newPauseBuying,
             trading_mode: newTradingMode,
-            agent_dispatch_interval_seconds: newDispatchInterval
+            agent_dispatch_interval_seconds: newDispatchInterval,
+            mode_exit_enforcement_enabled: newModeExitEnforcement
         });
 
         const updateStmt = db.prepare(`
             UPDATE screener_config
-            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, updated_at = ?, updated_by = ?
+            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, mode_exit_enforcement_enabled = ?, updated_at = ?, updated_by = ?
             WHERE id = 1
         `);
-        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, now, user);
+        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newModeExitEnforcement, now, user);
         process.env.TRADING_MODE = newTradingMode;
 
         const auditStmt = db.prepare(`
@@ -840,7 +859,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                 agent_orders_per_page: newAgentOrdersPerPage,
                 pause_buying: Boolean(newPauseBuying === 1),
                 trading_mode: newTradingMode,
-                agent_dispatch_interval_seconds: newDispatchInterval
+                agent_dispatch_interval_seconds: newDispatchInterval,
+                mode_exit_enforcement_enabled: Boolean(newModeExitEnforcement === 1)
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: now,

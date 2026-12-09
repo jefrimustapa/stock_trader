@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -2256,16 +2256,26 @@ class AgentPipeline:
     def evaluate_exit_sentinel(
         self,
         mock_market_prices: Optional[Dict[str, float]] = None,
-        atrs: Optional[Dict[str, float]] = None
+        atrs: Optional[Dict[str, float]] = None,
+        now_ny: Optional[datetime] = None
     ) -> List[Dict[str, Any]]:
         """
         L4 Deterministic Exit Sentinel (Sole Execution Owner).
-        Monitors active positions against Stop Loss, Take Profit (TP1 50%), and Chandelier Trailing Stop.
-        Executes automated SELL orders to OpenD when thresholds are reached.
+        Monitors active positions against Stop Loss, Take Profit (TP1 50%), Chandelier Trailing Stop,
+        and (when mode_exit_enforcement_enabled=True) DAY 15:45 NY time-exit / SWING >2.5x ATR surge.
+        Executes automated SELL/BUY-to-cover orders to OpenD when thresholds are reached.
         """
         if not self.get_trading_enabled_status():
             logger.info("[L4 Exit Sentinel] Trading is disabled (trading_enabled=False). Skipping exit sentinel evaluation.")
             return []
+        enforce_mode_exit = BridgeConfig.get_mode_exit_enforcement_enabled()
+        current_ny = now_ny or datetime.now(NY_TZ)
+        if current_ny.tzinfo is None:
+            current_ny = current_ny.replace(tzinfo=NY_TZ)
+        else:
+            current_ny = current_ny.astimezone(NY_TZ)
+        default_mode = BridgeConfig.get_trading_mode() if enforce_mode_exit else getattr(self, "trading_mode", BridgeConfig.TRADING_MODE).upper()
+
         client = self.moomoo_client or get_moomoo_client()
         positions = client.query_positions() if (client and hasattr(client, "is_connected") and client.is_connected()) else []
         exits_executed = []
@@ -2317,10 +2327,10 @@ class AgentPipeline:
                 except Exception:
                     pass
 
-            # Fetch structural SL & TP from paper_orders matching the position's entry side
+            # Fetch structural SL, TP, and trading_mode from paper_orders matching the position's entry side
             with self._get_connection() as conn:
                 entry_row = conn.execute("""
-                    SELECT stop_loss_price, take_profit_price, entry_price
+                    SELECT stop_loss_price, take_profit_price, entry_price, trading_mode
                     FROM paper_orders
                     WHERE symbol = ? AND order_side = ? AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
                     ORDER BY id DESC LIMIT 1
@@ -2332,6 +2342,27 @@ class AgentPipeline:
                     LIMIT 1
                 """, (symbol, exit_side)).fetchone()
 
+            pos_mode = default_mode
+            if enforce_mode_exit and entry_row and "trading_mode" in entry_row.keys() and entry_row["trading_mode"]:
+                candidate_mode = str(entry_row["trading_mode"]).strip().upper()
+                if candidate_mode in ("DAY", "SWING"):
+                    pos_mode = candidate_mode
+
+            # 0. Mode-specific DAY EOD Time-Exit (15:45 America/New_York) when enforcement is enabled
+            if enforce_mode_exit and pos_mode == "DAY" and current_ny.time() >= time(15, 45, 0):
+                logger.warning(
+                    "EXIT SENTINEL DAY TIME-EXIT (15:45 NY): %s (%s) at %s NY. Executing mandatory EOD %s.",
+                    symbol, "SHORT" if is_short else "LONG", current_ny.strftime("%H:%M:%S"), exit_side
+                )
+                res = self.execute_position_exit(
+                    symbol=symbol,
+                    quantity=abs_qty,
+                    reason="EXIT_SENTINEL_DAY_TIME_EXIT",
+                    exit_price=current_price
+                )
+                exits_executed.append(res)
+                continue
+
             atr = (atrs and atrs.get(symbol)) or max(0.10, round(cost_price * 0.03, 2))
             if entry_row and entry_row["stop_loss_price"] and float(entry_row["stop_loss_price"]) > 0:
                 sl_price = float(entry_row["stop_loss_price"])
@@ -2340,12 +2371,13 @@ class AgentPipeline:
             else:
                 sl_price = round(max(0.01, cost_price - (1.5 * atr)), 2)
 
+            rr_mult = 3.0 if (enforce_mode_exit and pos_mode == "SWING") else 1.5
             if entry_row and entry_row["take_profit_price"] and float(entry_row["take_profit_price"]) > 0:
                 tp1_price = float(entry_row["take_profit_price"])
             elif is_short:
-                tp1_price = round(max(0.01, cost_price - (1.5 * max(0.05, sl_price - cost_price))), 2)
+                tp1_price = round(max(0.01, cost_price - (rr_mult * max(0.05, sl_price - cost_price))), 2)
             else:
-                tp1_price = round(cost_price + (1.5 * max(0.05, cost_price - sl_price)), 2)
+                tp1_price = round(cost_price + (rr_mult * max(0.05, cost_price - sl_price)), 2)
 
             tp1_hit = (tp1_row is not None)
 
@@ -2442,6 +2474,21 @@ class AgentPipeline:
                         WHERE symbol = ? AND order_side = ?
                     """, (be_sl, symbol, entry_side))
                     conn.commit()
+                exits_executed.append(res)
+
+            # 4. SWING Mode Volatility Surge (> 2.5x ATR) when enforcement is enabled
+            elif enforce_mode_exit and pos_mode == "SWING" and atr > 0 and abs(current_price - cost_price) > (2.5 * atr):
+                logger.warning(
+                    "EXIT SENTINEL SWING VOLATILITY SURGE (>2.5x ATR): %s (%s) price $%.2f vs cost $%.2f (delta=$%.2f, ATR=$%.2f). Executing %s.",
+                    symbol, "SHORT" if is_short else "LONG", current_price, cost_price,
+                    abs(current_price - cost_price), atr, exit_side
+                )
+                res = self.execute_position_exit(
+                    symbol=symbol,
+                    quantity=abs_qty,
+                    reason="EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
+                    exit_price=current_price
+                )
                 exits_executed.append(res)
 
         return exits_executed

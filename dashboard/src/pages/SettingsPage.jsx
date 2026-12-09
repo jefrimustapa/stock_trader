@@ -52,6 +52,7 @@ const DEFAULT_CONFIG = {
   agent_orders_per_page: 10,
   agent_dispatch_interval_seconds: 60,
   trading_enabled: true,
+  mode_exit_enforcement_enabled: false,
 };
 
 export function SettingsPage({
@@ -120,6 +121,7 @@ export function SettingsPage({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [togglingTrading, setTogglingTrading] = useState(false);
+  const [togglingModeExit, setTogglingModeExit] = useState(false);
   const [tradingEnabled, setTradingEnabled] = useState(true);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -395,6 +397,37 @@ export function SettingsPage({
       setErrorMsg('Network error while updating trading status.');
     } finally {
       setTogglingTrading(false);
+    }
+  };
+
+  const handleToggleModeExitEnforcement = async (event) => {
+    const nextEnabled = Boolean(event?.target?.checked);
+    try {
+      setTogglingModeExit(true);
+      setErrorMsg('');
+      setSuccessMsg('');
+      const res = await apiFetch('/api/screener/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode_exit_enforcement_enabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.config) {
+        setConfig(data.config);
+        setOriginalConfig(data.config);
+        setSuccessMsg(
+          nextEnabled
+            ? 'Mode-specific exit enforcement enabled (DAY 15:45 NY close / SWING >2.5x ATR surge & 3.0x R:R).'
+            : 'Mode-specific exit enforcement disabled. Exit Sentinel uses mode-agnostic exit rules.'
+        );
+        if (onRefresh) onRefresh();
+      } else {
+        setErrorMsg(data.error || 'Failed to update mode exit enforcement setting.');
+      }
+    } catch (err) {
+      setErrorMsg('Network error while updating mode exit enforcement setting.');
+    } finally {
+      setTogglingModeExit(false);
     }
   };
 
@@ -1149,7 +1182,30 @@ export function SettingsPage({
                       </Grid>
                     </Grid>
 
-                    <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 2 }}>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2, pt: 1, borderTop: '1px solid', borderColor: 'divider' }}>
+                      <Box>
+                        <FormControlLabel
+                          control={
+                            <Switch
+                              id="switch-mode-exit-enforcement"
+                              checked={Boolean(config.mode_exit_enforcement_enabled)}
+                              onChange={handleToggleModeExitEnforcement}
+                              disabled={togglingModeExit || saving}
+                              color="primary"
+                            />
+                          }
+                          label={
+                            <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                              Enforce Mode-Specific Exit Rules (DAY / SWING)
+                            </Typography>
+                          }
+                        />
+                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                          {config.mode_exit_enforcement_enabled
+                            ? 'Enabled: DAY enforces 15:45 NY EOD close & 1.5x R:R; SWING permits overnight hold, >2.5x ATR surge exit & 3.0x R:R.'
+                            : 'Disabled: Exit Sentinel uses legacy mode-agnostic exit behavior (1.5x R:R fallback, no 15:45 NY time-exit).'}
+                        </Typography>
+                      </Box>
                       <Button
                         id="btn-settings-toggle-trading-mode"
                         type="button"
