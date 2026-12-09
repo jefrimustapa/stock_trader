@@ -33,7 +33,6 @@ class TestAgentOrdersDrillDownBVA(unittest.TestCase):
         self.pipeline = AgentPipeline(db_path=self.db_path)
         # Mock broker sync to isolate BVA data
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
 
         # Seed sample paper orders
         with self.pipeline._get_connection() as conn:

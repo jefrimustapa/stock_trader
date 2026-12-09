@@ -95,7 +95,6 @@ class TestMarketPriceSnapshotBVA(unittest.TestCase):
 
         self.pipeline = AgentPipeline(db_path=self.db_path)
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
 
         with self.pipeline._get_connection() as conn:
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(paper_orders)").fetchall()]
@@ -120,7 +119,6 @@ class TestMarketPriceSnapshotBVA(unittest.TestCase):
 
         self.pipeline = AgentPipeline(db_path=self.db_path, moomoo_client=mock_client)
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
 
         res = self.pipeline.execute_position_exit(symbol="US.NVDA", reason="MANUAL_EXIT")
         self.assertTrue(res["success"])
@@ -138,7 +136,6 @@ class TestMarketPriceSnapshotBVA(unittest.TestCase):
 
         self.pipeline = AgentPipeline(db_path=self.db_path, moomoo_client=mock_client)
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
 
         with self.pipeline._get_connection() as conn:
             conn.execute("""
@@ -161,8 +158,8 @@ class TestMarketPriceSnapshotBVA(unittest.TestCase):
         exit_order = [o for o in orders if o["source"] == "MANUAL_EXIT"][0]
         self.assertIsNone(exit_order["market_price"])
 
-    def test_sync_broker_orders_and_reconcile_positions_record_market_price(self):
-        """sync_broker_orders and reconcile_positions_with_orders persist market_price with 0->None BVA."""
+    def test_sync_broker_orders_records_market_price(self):
+        """sync_broker_orders persists market_price with 0->None BVA."""
         mock_client = MagicMock()
         mock_client.is_connected.return_value = True
         mock_client.query_orders.return_value = [
@@ -187,35 +184,23 @@ class TestMarketPriceSnapshotBVA(unittest.TestCase):
                 "create_time": "2026-12-04T09:05:00+00:00",
             },
         ]
-        mock_client.query_positions.return_value = [
-            {"code": "US.MSFT", "position_id": "P1", "qty": 4, "cost_price": 410.0, "nominal_price": 415.60},
-            {"code": "US.ORCL", "position_id": "P2", "qty": 3, "cost_price": 170.0, "nominal_price": 0.0},
-        ]
 
         self.pipeline = AgentPipeline(db_path=self.db_path, moomoo_client=mock_client)
         sync_res = self.pipeline.sync_broker_orders()
         self.assertTrue(sync_res["synced"])
         self.assertEqual(sync_res["imported_count"], 2)
 
-        recon_res = self.pipeline.reconcile_positions_with_orders()
-        self.assertTrue(recon_res["synced"])
-        self.assertEqual(recon_res["reconciled_count"], 2)
-
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
         orders = self.pipeline.get_paper_orders(limit=20)
         by_oid = {o["order_id"]: o for o in orders}
 
         self.assertEqual(by_oid["BRK_101"]["market_price"], 141.25)
         self.assertIsNone(by_oid["BRK_102"]["market_price"])
-        self.assertEqual(by_oid["POS-P1"]["market_price"], 415.60)
-        self.assertIsNone(by_oid["POS-P2"]["market_price"])
 
     def test_api_agents_orders_exposes_distinct_market_price(self):
         """API /agents/orders returns market_price alongside price/executed_price."""
         self.pipeline = AgentPipeline(db_path=self.db_path)
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
 
         with self.pipeline._get_connection() as conn:
             conn.execute("""
@@ -327,7 +312,6 @@ class TestMarketPriceSnapshotBVA(unittest.TestCase):
         self.assertEqual(res["imported_count"], 1)
 
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
         orders = self.pipeline.get_paper_orders(limit=10)
         self.assertEqual(orders[0]["market_price"], 248.90)
 
@@ -346,7 +330,6 @@ class TestMarketPriceSnapshotBVA(unittest.TestCase):
 
         self.pipeline = AgentPipeline(db_path=self.db_path)
         self.pipeline.sync_broker_orders = lambda: {"synced": False}
-        self.pipeline.reconcile_positions_with_orders = lambda: {"reconciled": False}
         with self.pipeline._get_connection() as conn:
             conn.execute("""
                 INSERT INTO paper_orders (

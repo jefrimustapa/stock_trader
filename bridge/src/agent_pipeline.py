@@ -285,6 +285,14 @@ class AgentPipeline:
             if "market_price" not in paper_cols:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN market_price REAL")
 
+            # Cleanup synthetic POSITION_RECONCILED rows (HOM-648)
+            conn.execute("""
+                DELETE FROM paper_orders
+                WHERE source = 'POSITION_RECONCILED'
+                   OR cycle_id = 'RECONCILIATION'
+                   OR client_order_id LIKE 'RECON-%'
+            """)
+
             # Migration check: simulation_cycles columns
             sim_cols = [r["name"] for r in conn.execute("PRAGMA table_info(simulation_cycles)").fetchall()]
             if "trading_mode" not in sim_cols:
@@ -2559,105 +2567,6 @@ class AgentPipeline:
             logger.error("Error during sync_broker_orders: %s", e)
             return {"synced": False, "error": str(e), "updated_count": 0, "imported_count": 0}
 
-    def reconcile_positions_with_orders(self) -> Dict[str, Any]:
-        """
-        Two-way position reconciliation:
-        Queries active positions from OpenD broker. If any open position (qty > 0)
-        lacks an existing transaction record in paper_orders, auto-creates an audit
-        record with source='POSITION_RECONCILED'.
-        Anti-Stop-Hunt: Uses 1.5x ATR volatility buffer for Stop Loss instead of fixed 5%.
-        """
-        client = self.moomoo_client or get_moomoo_client()
-        mode = getattr(self, "trading_mode", BridgeConfig.TRADING_MODE).upper()
-        if not client.is_connected():
-            return {"synced": False, "reason": "OpenD is not connected", "reconciled_count": 0}
-
-        try:
-            positions = client.query_positions()
-            if not positions:
-                return {"synced": True, "reconciled_count": 0}
-
-            reconciled_count = 0
-            with self._get_connection() as conn:
-                for pos in positions:
-                    raw_code = str(pos.get("code", "")).strip()
-                    pos_id = str(pos.get("position_id", "")).strip()
-                    qty = int(pos.get("qty", 0))
-                    cost_price = float(pos.get("cost_price", 0.0))
-                    # Skip closed positions (qty == 0) and missing symbols
-                    if qty == 0 or not raw_code:
-                        continue
-
-                    order_side = "SELL" if qty < 0 else "BUY"
-                    abs_qty = abs(qty)
-
-                    clean_sym = raw_code.split(".")[-1] if "." in raw_code else raw_code
-
-                    # Check if an active/unclosed order exists in paper_orders matching this position side
-                    opposite_side = "BUY" if order_side == "SELL" else "SELL"
-                    existing = conn.execute("""
-                        SELECT p1.id, p1.source FROM paper_orders p1
-                        WHERE (p1.symbol = ? OR p1.symbol = ?)
-                          AND p1.order_side = ?
-                          AND p1.status IN ('FILLED', 'SUBMITTED', 'PENDING')
-                          AND NOT EXISTS (
-                              SELECT 1 FROM paper_orders p2
-                              WHERE (p2.symbol = ? OR p2.symbol = ?)
-                                AND p2.order_side = ?
-                                AND p2.status = 'FILLED'
-                                AND p2.id > p1.id
-                              GROUP BY p2.symbol HAVING SUM(p2.quantity) >= p1.quantity
-                          )
-                        ORDER BY p1.id DESC LIMIT 1
-                    """, (raw_code, clean_sym, order_side, raw_code, clean_sym, opposite_side)).fetchone()
-
-                    if not existing:
-                        now_str = datetime.now(timezone.utc).isoformat()
-                        client_order_id = f"RECON-{clean_sym}-{uuid.uuid4().hex[:8]}"
-                        order_id = f"POS-{pos_id or clean_sym}"
-                        
-                        # Anti-Stop-Hunt: Use 1.5x ATR buffer instead of fixed 5% fallback
-                        pos_atr = max(0.10, round(cost_price * 0.03, 2))
-                        if order_side == "SELL":
-                            pos_sl = round(cost_price + (1.5 * pos_atr), 2)
-                            pos_tp = round(max(0.01, cost_price * 0.85), 2)
-                        else:
-                            pos_sl = round(max(0.01, cost_price - (1.5 * pos_atr)), 2)
-                            pos_tp = round(cost_price * 1.15, 2)
-                        pos_market_price = _resolve_market_price(pos.get("nominal_price"))
-                        conn.execute("""
-                            INSERT INTO paper_orders (
-                                client_order_id, order_id, cycle_id, symbol, order_side,
-                                quantity, entry_price, market_price, stop_loss_price, take_profit_price,
-                                status, opend_status, message, time_in_force, trading_mode, source, created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            client_order_id,
-                            order_id,
-                            "RECONCILIATION",
-                            raw_code,
-                            order_side,
-                            abs_qty,
-                            cost_price,
-                            pos_market_price,
-                            pos_sl,
-                            pos_tp,
-                            "FILLED",
-                            "CONNECTED",
-                            f"Auto-reconciled position baseline audit for {raw_code} ({order_side})",
-                            "DAY",
-                            mode,
-                            "POSITION_RECONCILED",
-                            now_str
-                        ))
-                        reconciled_count += 1
-                conn.commit()
-
-            return {"synced": True, "reconciled_count": reconciled_count}
-        except Exception as e:
-            logger.error("Error during reconcile_positions_with_orders: %s", e)
-            return {"synced": False, "error": str(e), "reconciled_count": 0}
-
     @staticmethod
     def _is_selling_deliberation(delib: Dict[str, Any]) -> bool:
         """Returns True if a deliberation record belongs to held-position monitoring/exit flow."""
@@ -2771,7 +2680,6 @@ class AgentPipeline:
         """Returns recent cycles, latest deliberation cards, and order records with broker sync."""
         try:
             self.sync_broker_orders()
-            self.reconcile_positions_with_orders()
         except Exception as sync_err:
             logger.warning("Broker order/position sync error in get_recent_activity: %s", sync_err)
 
@@ -3573,7 +3481,6 @@ class AgentPipeline:
             if now_ts - last_sync > 15.0:
                 self._last_broker_orders_sync_ts = now_ts
                 self.sync_broker_orders()
-                self.reconcile_positions_with_orders()
         except Exception as sync_err:
             logger.warning("Broker order/position sync error in get_paper_orders: %s", sync_err)
 

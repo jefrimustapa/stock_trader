@@ -154,7 +154,6 @@ class PositionReconciler:
                 from .agent_pipeline import get_agent_pipeline
                 pipeline = get_agent_pipeline()
                 pipeline.sync_broker_orders()
-                pipeline.reconcile_positions_with_orders()
                 pipeline.evaluate_exit_sentinel()
             except Exception as e:
                 logger.error("Reconciliation cycle error: %s", e)
