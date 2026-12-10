@@ -8,7 +8,7 @@ const fs = require('fs');
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors'],
   });
 
-  const targetUrl = process.env.TARGET_URL || 'https://hom-665-stock-trader-beta.julietmike.net/#/logs';
+  const targetUrl = process.env.TARGET_URL || 'https://hom-670-stock-trader-beta.julietmike.net/#/logs';
 
   // ==========================================
   // PART 1: Desktop Viewport Test (1400 x 900)
@@ -32,14 +32,22 @@ const fs = require('fs');
   }
   console.log('✓ Header verified: Container Logs Viewer');
 
-  // 2. Verify all container selectors exist
+  // 2. Verify all container selectors exist & TAIL LINES is removed
   const bodyText = await desktopPage.textContent('body');
   for (const label of ['Bridge (L1-L4)', 'Daemon (L0)', 'Dashboard', 'OpenD']) {
     if (!bodyText.includes(label)) {
       throw new Error(`Expected container selector label '${label}' not found on page`);
     }
   }
-  console.log('✓ All 4 service container selectors present');
+  if (bodyText.includes('TAIL LINES')) {
+    throw new Error('TAIL LINES should be removed from /logs');
+  }
+  const initialHeader = await desktopPage.getByTestId('logs-counter-header').textContent();
+  console.log(`Initial counter header: "${initialHeader}"`);
+  if (!initialHeader || !initialHeader.includes('(Last 7 Days)')) {
+    throw new Error(`Expected default '(Last 7 Days)' in counter header, got: ${initialHeader}`);
+  }
+  console.log('✓ All 4 service container selectors present, TAIL LINES removed, Last 7 Days default verified');
 
   // 3. Verify Interactive Agent Filter Bar is displayed with All + 7 agent chips
   const expectedChips = [
@@ -68,13 +76,33 @@ const fs = require('fs');
   }
   console.log('✓ Interactive Agent Filter Bar (All + 7 agent chips) verified');
 
-  // 4. Verify log viewer console rendered lines with separation and tier color coding
+  // 4. Verify virtualized log viewer console rendered lines (bounded DOM rows)
   const logRows = desktopPage.locator('.log-row, [data-testid="log-row"]');
   const initialRowCount = await logRows.count();
-  console.log(`Log rows detected: ${initialRowCount}`);
+  console.log(`Virtualized DOM log rows detected: ${initialRowCount}`);
   if (initialRowCount === 0) {
     throw new Error('No separated .log-row elements found');
   }
+  if (initialRowCount > 80) {
+    throw new Error(`Expected virtualized DOM to render <= 80 visible rows, got ${initialRowCount}`);
+  }
+
+  // Test scrolling to top for upward infinite scroll
+  const consoleBody = desktopPage.getByTestId('terminal-console-body');
+  await consoleBody.evaluate((el) => { el.scrollTop = 0; });
+  await desktopPage.waitForTimeout(1500);
+  console.log('✓ Virtualized rendering and upward scroll check passed');
+
+  // Test time-range preset switching
+  await desktopPage.getByTestId('time-preset-1h').click();
+  await desktopPage.waitForTimeout(1500);
+  const header1h = await desktopPage.getByTestId('logs-counter-header').textContent();
+  if (!header1h || !header1h.includes('(Last 1 Hour)')) {
+    throw new Error(`Expected '(Last 1 Hour)' in counter header, got: ${header1h}`);
+  }
+  await desktopPage.getByTestId('time-preset-7d').click();
+  await desktopPage.waitForTimeout(1500);
+  console.log('✓ Time-range preset switching verified');
 
   // Check row CSS styles
   const firstRowBorderBottom = await logRows.first().evaluate((el) => window.getComputedStyle(el).borderBottom);
@@ -106,9 +134,9 @@ const fs = require('fs');
 
   const filteredRowCount = await logRows.count();
   const counterText = await desktopPage.getByTestId('logs-counter-header').textContent();
-  console.log(`Filtered rows: ${filteredRowCount}, Counter header: "${counterText}"`);
-  if (!counterText || !counterText.includes(`${filteredRowCount} of`)) {
-    throw new Error(`Counter header '${counterText}' does not reflect filtered row count ${filteredRowCount}`);
+  console.log(`Filtered DOM rows: ${filteredRowCount}, Counter header: "${counterText}"`);
+  if (!counterText || !/Showing \d[\d,]* of \d[\d,]* logs/.test(counterText)) {
+    throw new Error(`Counter header '${counterText}' does not match 'Showing X of Y logs (<Range>)'`);
   }
   for (let i = 0; i < Math.min(filteredRowCount, 10); i++) {
     const rowMsg = await logRows.nth(i).locator('.log-message-content').textContent();

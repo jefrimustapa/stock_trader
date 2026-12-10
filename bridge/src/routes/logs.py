@@ -11,7 +11,8 @@ import os
 import re
 import socket
 import struct
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
@@ -162,6 +163,66 @@ def demux_docker_stream(raw_data: bytes) -> List[Dict[str, Any]]:
     return records
 
 
+AGENT_TIER_REGEXES: Dict[str, re.Pattern] = {
+    "dispatcher": re.compile(r"\[Dispatcher\]", re.IGNORECASE),
+    "tariq": re.compile(r"\[Tariq\]", re.IGNORECASE),
+    "nawwar": re.compile(r"\[Nawwar\]", re.IGNORECASE),
+    "haziq": re.compile(r"\[Haziq\]", re.IGNORECASE),
+    "danial": re.compile(r"(?:\[Danial\]|\bAudit Danial\b)", re.IGNORECASE),
+    "bridge_order": re.compile(r"(?:\[(?:BridgeL4|Bridge|Order)\]|Order placed)", re.IGNORECASE),
+    "exit_sentinel": re.compile(r"(?:\[Exit\s*Sentinel\]|\bEXIT SENTINEL\b)", re.IGNORECASE),
+}
+
+_ISO_TS_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$"
+)
+
+
+def parse_iso_timestamp(value: str, param_name: str) -> Tuple[datetime, int]:
+    """
+    Parses an ISO-8601 / RFC3339 timestamp string into (UTC datetime, epoch nanoseconds).
+    Supports up to 9 fractional digits (nanoseconds) and 'Z' or '+/-HH:MM' offsets.
+    """
+    if not value or not isinstance(value, str):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid ISO-8601 timestamp for '{param_name}'.",
+        )
+    raw = value.strip()
+    m = _ISO_TS_RE.match(raw)
+    if not m:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid ISO-8601 timestamp for '{param_name}': {value}",
+        )
+    year, month, day, hour, minute, second, frac, tz = m.groups()
+    frac_padded = (frac or "").ljust(9, "0")[:9]
+    micro = int(frac_padded[:6])
+    nano_rem = int(frac_padded[6:9])
+
+    tzinfo = timezone.utc
+    if tz and tz != "Z":
+        sign = 1 if tz[0] == "+" else -1
+        tz_h, tz_m = int(tz[1:3]), int(tz[4:6])
+        tzinfo = timezone(timedelta(hours=sign * tz_h, minutes=sign * tz_m))
+
+    try:
+        dt = datetime(
+            int(year), int(month), int(day),
+            int(hour), int(minute), int(second),
+            micro, tzinfo=tzinfo,
+        ).astimezone(timezone.utc)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid date/time value for '{param_name}': {exc}",
+        ) from exc
+
+    epoch_sec = int(dt.timestamp())
+    epoch_ns = epoch_sec * 1_000_000_000 + dt.microsecond * 1_000 + nano_rem
+    return dt, epoch_ns
+
+
 def parse_rfc3339_timestamp(line: str) -> tuple[Optional[str], str]:
     """Extracts leading RFC3339 timestamp prepended by Docker when timestamps=true."""
     # Pattern: 2026-11-27T00:22:19.964681288Z <rest of line>
@@ -171,23 +232,54 @@ def parse_rfc3339_timestamp(line: str) -> tuple[Optional[str], str]:
     return None, line
 
 
+def matches_agent_tiers(message: str, tiers: List[str]) -> bool:
+    """Returns True if message matches any of the requested agent tier IDs."""
+    if not tiers:
+        return True
+    if not message:
+        return False
+    for tier_id in tiers:
+        pattern = AGENT_TIER_REGEXES.get(tier_id)
+        if pattern and pattern.search(message):
+            return True
+    return False
+
+
+def _build_docker_logs_endpoint(
+    container_name: str,
+    since_sec: Optional[int],
+    until_sec: Optional[int],
+) -> str:
+    params = ["stdout=true", "stderr=true", "timestamps=true"]
+    if since_sec is not None and since_sec > 0:
+        params.append(f"since={since_sec}")
+    if until_sec is not None and until_sec > 0:
+        params.append(f"until={until_sec}")
+    return f"/containers/{container_name}/logs?{'&'.join(params)}"
+
+
 @router.get("/logs")
 def get_container_logs(
     container: str = Query("bridge", description="Container identifier or alias (bridge, daemon, dashboard, opend)"),
-    tail: int = Query(100, ge=1, le=1000, description="Number of tail lines to retrieve (1-1000)"),
+    start_time: Optional[str] = Query(None, description="ISO-8601 start timestamp (default: now - 7d)"),
+    end_time: Optional[str] = Query(None, description="ISO-8601 end timestamp (default: now)"),
+    all_time: bool = Query(False, description="Fetch from container start, ignoring start_time"),
+    limit: int = Query(300, ge=1, le=2000, description="Max log lines per chunk (1-2000)"),
+    before: Optional[str] = Query(None, description="ISO-8601 cursor timestamp for loading older chunks"),
     level: str = Query("ALL", description="Log level filter: ALL, INFO, WARN, ERROR, DEBUG"),
     search: Optional[str] = Query(None, description="Case-insensitive keyword substring filter"),
+    agent_tier: Optional[str] = Query(None, description="Comma-separated agent tier IDs for bridge container"),
     caller: str = Depends(authenticate_request),
 ):
     """
-    Fetches real-time sanitized logs for the requested container from Docker socket.
+    Fetches sanitized container logs with time-range filtering, server-side
+    level/search/agent_tier filtering, and cursor-based pagination.
     """
     norm_container = container.strip().lower()
     target_container_name = CONTAINER_MAP.get(norm_container)
 
     # Security check: Whitelist check
     if not target_container_name:
-        # Check if direct container name matches allowed pattern
         if norm_container in CONTAINER_MAP.values() or norm_container.startswith("hom-408-"):
             target_container_name = norm_container
         else:
@@ -197,6 +289,32 @@ def get_container_logs(
                 detail=f"Invalid container '{container}'. Allowed: {', '.join(sorted(allowed))}",
             )
 
+    now_dt = datetime.now(timezone.utc)
+    if all_time:
+        start_dt = None
+        start_ns = None
+    elif start_time and start_time.strip():
+        start_dt, start_ns = parse_iso_timestamp(start_time, "start_time")
+    else:
+        start_dt = now_dt - timedelta(days=7)
+        start_ns = int(start_dt.timestamp()) * 1_000_000_000 + start_dt.microsecond * 1_000
+
+    if end_time and end_time.strip():
+        end_dt, end_ns = parse_iso_timestamp(end_time, "end_time")
+    else:
+        end_dt = now_dt
+        end_ns = int(end_dt.timestamp()) * 1_000_000_000 + end_dt.microsecond * 1_000
+
+    if start_ns is not None and start_ns > end_ns:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="'start_time' must be less than or equal to 'end_time'.",
+        )
+
+    before_ns: Optional[int] = None
+    if before and before.strip():
+        _, before_ns = parse_iso_timestamp(before, "before")
+
     docker_socket = BridgeConfig.DOCKER_SOCKET_PATH
     if not os.path.exists(docker_socket):
         raise HTTPException(
@@ -204,22 +322,22 @@ def get_container_logs(
             detail=f"Docker socket '{docker_socket}' is not accessible on host.",
         )
 
-    endpoint = f"/containers/{target_container_name}/logs?stdout=true&stderr=true&tail={tail}&timestamps=true"
+    since_sec = int(start_dt.timestamp()) if start_dt else None
+    until_sec = int(end_dt.timestamp()) + 1
+    endpoint = _build_docker_logs_endpoint(target_container_name, since_sec, until_sec)
 
     try:
         conn = UnixSocketHTTPConnection(docker_socket)
         conn.request("GET", endpoint)
         res = conn.getresponse()
 
-        if res.status == 404:
-            # If dashboard was requested but not found, try dashboard_beta as fallback
-            if target_container_name == "stock_trading_dashboard":
-                conn.close()
-                conn = UnixSocketHTTPConnection(docker_socket)
-                target_container_name = "stock_trading_dashboard_beta"
-                endpoint = f"/containers/{target_container_name}/logs?stdout=true&stderr=true&tail={tail}&timestamps=true"
-                conn.request("GET", endpoint)
-                res = conn.getresponse()
+        if res.status == 404 and target_container_name == "stock_trading_dashboard":
+            conn.close()
+            conn = UnixSocketHTTPConnection(docker_socket)
+            target_container_name = "stock_trading_dashboard_beta"
+            endpoint = _build_docker_logs_endpoint(target_container_name, since_sec, until_sec)
+            conn.request("GET", endpoint)
+            res = conn.getresponse()
 
         if res.status != 200:
             err_body = res.read().decode("utf-8", errors="replace")
@@ -240,16 +358,36 @@ def get_container_logs(
             detail=f"Failed to communicate with Docker Engine API: {str(e)}",
         )
 
-    # Demux frames
+    # Demux frames and apply all filters server-side before slicing by limit
     stream_records = demux_docker_stream(raw_data)
 
-    parsed_lines = []
     norm_level = level.strip().upper()
     search_keyword = search.strip().lower() if search and search.strip() else None
+    requested_tiers = [
+        t.strip().lower()
+        for t in (agent_tier or "").split(",")
+        if t.strip()
+    ]
+    apply_tier_filter = bool(requested_tiers) and target_container_name == "stock_mcp_bridge"
 
+    matching_in_range: List[Tuple[Optional[int], Dict[str, Any]]] = []
     for item in stream_records:
         raw_line = item["raw"]
         ts, msg = parse_rfc3339_timestamp(raw_line)
+        ts_ns: Optional[int] = None
+        if ts:
+            try:
+                _, ts_ns = parse_iso_timestamp(ts, "log_timestamp")
+            except HTTPException:
+                ts_ns = None
+
+        # Precise time-range bounds check
+        if ts_ns is not None:
+            if start_ns is not None and ts_ns < start_ns:
+                continue
+            if ts_ns > end_ns:
+                continue
+
         sanitized_msg = sanitize_log_text(msg)
         detected_level = detect_log_level(sanitized_msg)
 
@@ -264,21 +402,51 @@ def get_container_logs(
         if search_keyword and search_keyword not in sanitized_msg.lower():
             continue
 
-        parsed_lines.append({
-            "timestamp": ts,
-            "level": detected_level,
-            "stream": item["stream"],
-            "message": sanitized_msg,
-        })
+        # Agent tier filter (Bridge container only)
+        if apply_tier_filter and not matches_agent_tiers(sanitized_msg, requested_tiers):
+            continue
+
+        matching_in_range.append((
+            ts_ns,
+            {
+                "timestamp": ts,
+                "level": detected_level,
+                "stream": item["stream"],
+                "message": sanitized_msg,
+            },
+        ))
+
+    total_matching = len(matching_in_range)
+
+    if before_ns is not None:
+        eligible = [
+            entry for ts_ns, entry in matching_in_range
+            if ts_ns is not None and ts_ns < before_ns
+        ]
+    else:
+        eligible = [entry for _, entry in matching_in_range]
+
+    has_more = len(eligible) > limit
+    sliced_logs = eligible[-limit:] if limit > 0 else []
+    next_cursor = sliced_logs[0]["timestamp"] if (has_more and sliced_logs) else None
 
     return {
         "container": target_container_name,
         "service_id": norm_container,
-        "total_lines": len(stream_records),
-        "returned_lines": len(parsed_lines),
+        "total_lines": total_matching,
+        "total_matching": total_matching,
+        "returned_lines": len(sliced_logs),
+        "has_more": has_more,
+        "next_cursor": next_cursor,
+        "start_time": start_dt.isoformat().replace("+00:00", "Z") if start_dt else None,
+        "end_time": end_dt.isoformat().replace("+00:00", "Z"),
+        "all_time": all_time,
+        "limit": limit,
+        "before": before,
         "level_filter": norm_level,
         "search_filter": search,
-        "logs": parsed_lines,
+        "agent_tier_filter": requested_tiers,
+        "logs": sliced_logs,
         "available_services": AVAILABLE_SERVICES,
     }
 

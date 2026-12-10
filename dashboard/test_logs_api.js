@@ -67,14 +67,26 @@ check('LogsPage.jsx contains multi-container selectors for bridge, daemon, dashb
   assert(code.includes('stock_moomoo_opend'), 'Should reference stock_moomoo_opend container name');
 });
 
-check('LogsPage.jsx provides log level filtering, keyword search, auto-refresh, and tail limits', () => {
+check('LogsPage.jsx provides log level filtering, keyword search, time presets, and virtualized infinite scroll', () => {
   const code = fs.readFileSync(path.join(__dirname, 'src/pages/LogsPage.jsx'), 'utf8');
   assert(code.includes("['ALL', 'INFO', 'WARN', 'ERROR', 'DEBUG']"), 'Should define standard log levels');
   assert(code.includes('searchTerm'), 'Should have searchTerm state for search filtering');
-  assert(code.includes('tailLimit'), 'Should have tailLimit state');
+  assert(!code.includes('TAIL LINES'), 'Should remove TAIL LINES input');
+  assert(code.includes('TIME_RANGE_PRESETS'), 'Should define time range presets');
+  assert(code.includes('calculateVisibleRange'), 'Should use UI list virtualization');
+  assert(code.includes('fetchOlderLogs'), 'Should support upward infinite scroll via before cursor');
   assert(code.includes('autoRefreshInterval'), 'Should have autoRefreshInterval state');
   assert(code.includes('autoScroll'), 'Should support auto-scroll toggle');
   assert(code.includes('handleCopyLogs'), 'Should have copy-to-clipboard functionality');
+});
+
+check('server.js forwards time-range, cursor, limit, and agent_tier params', () => {
+  const code = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
+  assert(code.includes('start_time'), 'Should forward start_time');
+  assert(code.includes('end_time'), 'Should forward end_time');
+  assert(code.includes('before'), 'Should forward before cursor');
+  assert(code.includes('agent_tier'), 'Should forward agent_tier');
+  assert(code.includes('limit = 300'), 'Should default limit to 300');
 });
 
 // 5. Verify bridge routes/logs.py exists and handles security
