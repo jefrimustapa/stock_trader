@@ -13,10 +13,11 @@ import { SettingsPage } from './pages/SettingsPage';
 import { QuotaPage } from './pages/QuotaPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { PortfolioPage } from './pages/PortfolioPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
 import { LogsPage } from './pages/LogsPage';
 import { DocumentationPage } from './pages/DocumentationPage';
 
-const VALID_PAGES = ['overview', 'portfolio', 'l0', 'agents', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs', 'docs'];
+const VALID_PAGES = ['overview', 'portfolio', 'analytics', 'l0', 'agents', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs', 'docs'];
 
 export function App() {
   const [mode, setMode] = useState(() => {
@@ -196,6 +197,8 @@ export function App() {
     switch (currentPage) {
       case 'portfolio':
         return <PortfolioPage onNavigate={navigateTo} screenerConfig={screenerConfig} />;
+      case 'analytics':
+        return <AnalyticsPage />;
       case 'agents':
         return <AgentsPage screenerConfig={screenerConfig} />;
       case 'opend':

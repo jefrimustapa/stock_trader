@@ -3386,6 +3386,36 @@ class AgentPipeline:
         enriched_orders: Dict[int, Dict[str, Any]] = {}
         closed_trades: List[Dict[str, Any]] = []
 
+        def _classify_trade_metadata(ord_row: Dict[str, Any], detail: Dict[str, Any]) -> Dict[str, str]:
+            raw_mode = ord_row.get("trading_mode") or (detail.get("haziq") or {}).get("trading_mode") or "DAY"
+            t_mode = str(raw_mode).strip().upper() or "DAY"
+            raw_src = str(ord_row.get("source") or "AGENT_PIPELINE").strip() or "AGENT_PIPELINE"
+            src_u = raw_src.upper()
+            msg_u = str(ord_row.get("message") or "").upper()
+            src_cat = "MANUAL" if "MANUAL" in src_u or "MOOMOO_SYNC" in src_u else "AUTOMATED"
+
+            if "CHANDELIER" in src_u or "CHANDELIER" in msg_u or "TRAILING" in src_u or "TRAILING" in msg_u:
+                exit_trig = "Chandelier Trailing Stop"
+            elif "TAKE_PROFIT" in src_u or "TAKE PROFIT" in msg_u or "TP1" in msg_u or "TP2" in msg_u:
+                exit_trig = "Take Profit"
+            elif "STOP_LOSS" in src_u or "STOP LOSS" in msg_u:
+                exit_trig = "Stop Loss"
+            elif "EARLY_EXIT" in src_u or "EARLY THREAT" in msg_u or "EARLY_EXIT" in msg_u:
+                exit_trig = "Early Threat Exit"
+            elif "MANUAL" in src_u or "MANUAL" in msg_u:
+                exit_trig = "Manual Exit"
+            elif "RECONCILED" in src_u:
+                exit_trig = "Broker Reconciled"
+            else:
+                exit_trig = "Agent Exit"
+
+            return {
+                "trading_mode": t_mode,
+                "source": raw_src,
+                "source_category": src_cat,
+                "exit_trigger": exit_trig,
+            }
+
         for ord_row in all_orders:
             ord_id = ord_row["id"]
             sym = str(ord_row.get("symbol") or "").upper()
@@ -3473,10 +3503,15 @@ class AgentPipeline:
                         total_cost_val = round(cost_price * matched_qty_sum, 2) if cost_price else None
                         net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
 
+                        trade_meta = _classify_trade_metadata(ord_row, entry["thesis_detail"])
                         closed_trades.append({
                             "id": f"TRD-{ord_id}",
                             "side": "SHORT",
                             "symbol": sym,
+                            "trading_mode": trade_meta["trading_mode"],
+                            "source": trade_meta["source"],
+                            "source_category": trade_meta["source_category"],
+                            "exit_trigger": trade_meta["exit_trigger"],
                             "entry_order_id": sell_ref,
                             "exit_order_id": ord_row.get("order_id") or ord_row.get("client_order_id") or f"ORD-{ord_id}",
                             "entry_date": first_sell_time or ord_row.get("created_at"),
@@ -3596,10 +3631,15 @@ class AgentPipeline:
                     total_cost_val = round(cost_price * matched_qty_sum, 2) if cost_price else None
                     net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
 
+                    trade_meta = _classify_trade_metadata(ord_row, entry["thesis_detail"])
                     closed_trades.append({
                         "id": f"TRD-{ord_id}",
                         "side": "LONG",
                         "symbol": sym,
+                        "trading_mode": trade_meta["trading_mode"],
+                        "source": trade_meta["source"],
+                        "source_category": trade_meta["source_category"],
+                        "exit_trigger": trade_meta["exit_trigger"],
                         "entry_order_id": buy_ref,
                         "exit_order_id": ord_row.get("order_id") or ord_row.get("client_order_id") or f"ORD-{ord_id}",
                         "entry_date": first_buy_time or ord_row.get("created_at"),

@@ -40,6 +40,7 @@ const SIDEBAR_WIDTH = 260;
 export const navItems = [
   { id: 'overview', label: 'Overview & Metrics', shortLabel: 'Overview', subtitle: 'KPI & System Status', icon: <DashboardIcon sx={{ fontSize: 20 }} /> },
   { id: 'portfolio', label: 'Portfolio Holdings', shortLabel: 'Portfolio', subtitle: 'Buy Price & Current', icon: <AccountBalanceWalletIcon sx={{ fontSize: 20 }} /> },
+  { id: 'analytics', label: 'P/L Analytics', shortLabel: 'Analytics', subtitle: 'Realized, Charts & Ledger', icon: <ShowChartIcon sx={{ fontSize: 20 }} /> },
   { id: 'l0', label: 'L0: Screening & Watchlist', shortLabel: 'L0 Screener', subtitle: 'Funnel & Watchlist', icon: <FilterAltIcon sx={{ fontSize: 20 }} /> },
   { id: 'agents', label: 'L1 -> L4: Agent Team Activity', shortLabel: 'L1-L4 Agents', subtitle: 'Pipeline & Paper Trading', icon: <PsychologyIcon sx={{ fontSize: 20 }} /> },
   { id: 'quota', label: 'K-Line Quota', shortLabel: 'Quota', subtitle: '30-Day History & Expiry', icon: <QueryStatsIcon sx={{ fontSize: 20 }} /> },
