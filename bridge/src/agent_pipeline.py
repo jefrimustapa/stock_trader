@@ -308,6 +308,19 @@ class AgentPipeline:
                    OR client_order_id LIKE 'RECON-%'
             """)
 
+            # Reconcile legacy phantom FILLED ORD-EXIT-* rows across all symbols (HOM-696)
+            self._reconcile_phantom_exit_orders(conn)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS exit_sentinel_watermarks (
+                    symbol TEXT PRIMARY KEY,
+                    position_side TEXT NOT NULL,
+                    high_water_mark REAL,
+                    low_water_mark REAL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+
             # Migration check: simulation_cycles columns
             sim_cols = [r["name"] for r in conn.execute("PRAGMA table_info(simulation_cycles)").fetchall()]
             if "trading_mode" not in sim_cols:
@@ -1793,8 +1806,23 @@ class AgentPipeline:
         client_order_id = order_req_data.get("client_order_id") or f"ORDER-{uuid.uuid4().hex[:8]}"
         gateway_resp = client.submit_order(order_req_data)
         opend_status = client.get_connection_status()
-        order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
-        status_str = gateway_resp.get("status", "SUBMITTED")
+        order_id = gateway_resp.get("order_id")
+        status_str = str(gateway_resp.get("status") or "REJECTED").upper()
+
+        if status_str in ("REJECTED", "FAILED", "CANCELLED") or not order_id:
+            err_msg = gateway_resp.get("error") or f"Order {status_str} by OpenD gateway."
+            logger.warning("Approved BUY order for %s failed (fail-closed): %s", symbol, err_msg)
+            return {
+                "success": False,
+                "order_id": order_id,
+                "client_order_id": client_order_id,
+                "symbol": symbol,
+                "quantity": order_req_data["quantity"],
+                "entry_price": order_req_data["entry_price"],
+                "status": status_str,
+                "opend_status": opend_status,
+                "message": err_msg,
+            }
 
         market_price = _resolve_market_price(
             candidate.get("price"),
@@ -2398,6 +2426,63 @@ class AgentPipeline:
             "message": f"Successfully executed {reason} exit ({exit_side}) for {exit_qty} shares of {symbol} at ${current_price:.2f}."
         }
 
+    @staticmethod
+    def _reconcile_phantom_exit_orders(conn: sqlite3.Connection) -> int:
+        """Marks legacy phantom FILLED orders (ORD-EXIT-*, ORD-ORDER-*, or offline exits) with zero fill as CANCELLED across all symbols."""
+        cur = conn.execute("""
+            UPDATE paper_orders
+            SET status = 'CANCELLED'
+            WHERE status = 'FILLED'
+              AND (dealt_qty IS NULL OR dealt_qty <= 0)
+              AND (dealt_avg_price IS NULL OR dealt_avg_price <= 0.0)
+              AND (
+                  order_id LIKE 'ORD-EXIT-%'
+                  OR order_id LIKE 'ORD-ORDER-%'
+                  OR ((source LIKE 'EXIT_SENTINEL%' OR source = 'AGENT_EARLY_EXIT') AND opend_status != 'CONNECTED')
+              )
+        """)
+        if cur.rowcount and cur.rowcount > 0:
+            logger.warning("[Reconciliation] Cancelled %d legacy phantom FILLED row(s).", cur.rowcount)
+        return cur.rowcount or 0
+
+    def _update_chandelier_watermark(self, symbol: str, is_short: bool, current_price: float) -> Tuple[float, float]:
+        """Persists and returns (high_water_mark, low_water_mark) per symbol for Chandelier Trailing."""
+        side = "SHORT" if is_short else "LONG"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT position_side, high_water_mark, low_water_mark FROM exit_sentinel_watermarks WHERE symbol = ?",
+                (symbol,),
+            ).fetchone()
+            if row and row["position_side"] == side:
+                prev_hwm = float(row["high_water_mark"]) if row["high_water_mark"] is not None else current_price
+                prev_lwm = float(row["low_water_mark"]) if row["low_water_mark"] is not None else current_price
+                hwm = max(prev_hwm, current_price)
+                lwm = min(prev_lwm, current_price)
+            else:
+                hwm = current_price
+                lwm = current_price
+            conn.execute(
+                """
+                INSERT INTO exit_sentinel_watermarks (symbol, position_side, high_water_mark, low_water_mark, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(symbol) DO UPDATE SET
+                    position_side = excluded.position_side,
+                    high_water_mark = excluded.high_water_mark,
+                    low_water_mark = excluded.low_water_mark,
+                    updated_at = excluded.updated_at
+                """,
+                (symbol, side, hwm, lwm, now_iso),
+            )
+            conn.commit()
+        return hwm, lwm
+
+    def _clear_chandelier_watermark(self, symbol: str) -> None:
+        """Clears persisted Chandelier Trailing watermark after a full position exit."""
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM exit_sentinel_watermarks WHERE symbol = ?", (symbol,))
+            conn.commit()
+
     def evaluate_exit_sentinel(
         self,
         mock_market_prices: Optional[Dict[str, float]] = None,
@@ -2490,8 +2575,22 @@ class AgentPipeline:
                 tp1_row = conn.execute("""
                     SELECT id FROM paper_orders
                     WHERE symbol = ? AND order_side = ? AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
+                      AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
                     LIMIT 1
                 """, (symbol, exit_side)).fetchone()
+
+                open_exit_row = conn.execute("""
+                    SELECT id, order_id, status FROM paper_orders
+                    WHERE symbol = ? AND order_side = ? AND status IN ('SUBMITTED', 'PENDING')
+                    LIMIT 1
+                """, (symbol, exit_side)).fetchone()
+
+            if open_exit_row:
+                logger.info(
+                    "[L4 Exit Sentinel] Skipping %s (%s): active %s exit order %s already exists.",
+                    symbol, "SHORT" if is_short else "LONG", open_exit_row["status"], open_exit_row["order_id"],
+                )
+                continue
 
             if (
                 not include_broker_import
@@ -2520,6 +2619,7 @@ class AgentPipeline:
                     reason="EXIT_SENTINEL_DAY_TIME_EXIT",
                     exit_price=current_price
                 )
+                self._clear_chandelier_watermark(symbol)
                 exits_executed.append(res)
                 continue
 
@@ -2543,12 +2643,13 @@ class AgentPipeline:
 
             # 1. Chandelier Trailing Exit / Break-Even Defense (Post-TP1)
             if tp1_hit:
+                hwm, lwm = self._update_chandelier_watermark(symbol, is_short, current_price)
                 if is_short:
-                    trailing_stop = min(cost_price, round(current_price + (2.0 * atr), 2))
-                    trailing_triggered = current_price >= cost_price or current_price >= trailing_stop
+                    trailing_stop = min(cost_price, round(lwm + (2.0 * atr), 2))
+                    trailing_triggered = current_price >= trailing_stop
                 else:
-                    trailing_stop = max(cost_price, round(current_price - (2.0 * atr), 2))
-                    trailing_triggered = current_price <= cost_price or current_price <= trailing_stop
+                    trailing_stop = max(cost_price, round(hwm - (2.0 * atr), 2))
+                    trailing_triggered = current_price <= trailing_stop
 
                 if trailing_triggered:
                     logger.warning(
@@ -2561,6 +2662,7 @@ class AgentPipeline:
                         reason="EXIT_SENTINEL_CHANDELIER_TRAILING",
                         exit_price=current_price
                     )
+                    self._clear_chandelier_watermark(symbol)
                     exits_executed.append(res)
 
             # 2. Stop Loss Hit (Pre-TP1) -> 100% full exit
@@ -2575,6 +2677,7 @@ class AgentPipeline:
                     reason="EXIT_SENTINEL_STOP_LOSS",
                     exit_price=current_price
                 )
+                self._clear_chandelier_watermark(symbol)
                 exits_executed.append(res)
 
             # 3. Take Profit TP1 Hit -> Hybrid Dynamic Mode A/B Fee-Aware Partial Exit (HOM-492)
@@ -2649,6 +2752,7 @@ class AgentPipeline:
                     reason="EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
                     exit_price=current_price
                 )
+                self._clear_chandelier_watermark(symbol)
                 exits_executed.append(res)
 
         return exits_executed
@@ -2736,6 +2840,9 @@ class AgentPipeline:
                 merged_by_id[oid] = merged
 
             broker_orders = list(merged_by_id.values())
+            with self._get_connection() as conn:
+                self._reconcile_phantom_exit_orders(conn)
+                conn.commit()
             if not broker_orders:
                 return {"synced": True, "updated_count": 0, "imported_count": 0}
 
@@ -2861,6 +2968,19 @@ class AgentPipeline:
                             b_time
                         ))
                         imported_count += 1
+
+                if history_orders:
+                    unmatched_phantoms = conn.execute("""
+                        SELECT id, order_id FROM paper_orders
+                        WHERE status = 'FILLED'
+                          AND (dealt_qty IS NULL OR dealt_qty <= 0)
+                          AND (dealt_avg_price IS NULL OR dealt_avg_price <= 0.0)
+                          AND (source LIKE 'EXIT_SENTINEL%' OR source = 'AGENT_EARLY_EXIT' OR order_id LIKE 'ORD-%')
+                    """).fetchall()
+                    for ph in unmatched_phantoms:
+                        if str(ph["order_id"] or "").strip() not in merged_by_id:
+                            conn.execute("UPDATE paper_orders SET status = 'CANCELLED' WHERE id = ?", (ph["id"],))
+                            updated_count += 1
 
                 conn.commit()
 
