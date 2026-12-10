@@ -324,6 +324,72 @@ class TestHom696ExitSentinelPhantomLoopBVA(unittest.TestCase):
         self.assertEqual(self.mock_client.submit_order.call_count, 2)
         self.mock_client.cancel_order.assert_not_called()
 
+    # ------------------------------------------------------------------
+    # 5. Future Prevention: Fail-Closed BUY & Exit, Sync History Cleanup
+    # ------------------------------------------------------------------
+    def test_submit_approved_buy_order_fail_closed_no_phantom_row(self):
+        """_submit_approved_buy_order never inserts ORD-ORDER-* when OpenD rejects or omits order_id."""
+        self.mock_client.trd_env = "SIMULATE"
+        self.mock_client.submit_order.return_value = {"order_id": None, "status": "REJECTED", "error": "Offline"}
+        res = self.pipeline._submit_approved_buy_order(
+            cycle_id="CYC-FAIL",
+            symbol="US.NVDA",
+            order_req_data={
+                "client_order_id": "ORDER-FAIL-1",
+                "symbol": "US.NVDA",
+                "quantity": 5,
+                "entry_price": 100.0,
+                "stop_loss_price": 95.0,
+                "order_side": "BUY",
+                "time_in_force": "DAY",
+                "trading_mode": "DAY",
+            },
+            take_profit_price=110.0,
+            candidate={"price": 100.0},
+            mode="DAY",
+        )
+        self.assertFalse(res["success"])
+        with self.pipeline._get_connection() as conn:
+            cnt = conn.execute("SELECT COUNT(*) FROM paper_orders WHERE client_order_id = 'ORDER-FAIL-1'").fetchone()[0]
+            self.assertEqual(cnt, 0)
+
+    def test_execute_position_exit_fail_closed_no_ord_exit_phantom_row(self):
+        """execute_position_exit never inserts ORD-EXIT-* when OpenD omits order_id."""
+        self.mock_client.query_positions.return_value = [{"code": "US.AAPL", "qty": 5, "cost_price": 150.0}]
+        self.mock_client.submit_order.return_value = {"order_id": None, "status": "FILLED"}
+        res = self.pipeline.execute_position_exit(symbol="US.AAPL", quantity=5, reason="EXIT_SENTINEL_STOP_LOSS", exit_price=145.0)
+        self.assertFalse(res["success"])
+        with self.pipeline._get_connection() as conn:
+            cnt = conn.execute("SELECT COUNT(*) FROM paper_orders WHERE order_id LIKE 'ORD-EXIT-%'").fetchone()[0]
+            self.assertEqual(cnt, 0)
+
+    def test_sync_broker_orders_history_cancels_unmatched_phantom_exit_orders(self):
+        """sync_broker_orders cancels unmatched local FILLED EXIT_SENTINEL% rows with zero fill when history is fetched."""
+        self._insert_order(
+            "US.TSLA", "SELL", 4, 200.0, 190.0, 220.0,
+            status="FILLED", source="EXIT_SENTINEL_STOP_LOSS",
+            order_id="LEGACY-NO-OPEND-1", client_order_id="EXIT-LEG-1",
+            dealt_qty=0, dealt_avg_price=0.0,
+        )
+        self.mock_client.query_orders.return_value = []
+        self.mock_client.query_history_orders.return_value = [
+            {
+                "order_id": "REAL-HIST-1",
+                "code": "US.MSFT",
+                "trd_side": "BUY",
+                "order_status": "FILLED_ALL",
+                "qty": 2,
+                "price": 400.0,
+                "dealt_qty": 2,
+                "dealt_avg_price": 400.0,
+                "create_time": "2026-12-10 10:00:00",
+            }
+        ]
+        self.pipeline.sync_broker_orders(include_history=True, force_history=True)
+        with self.pipeline._get_connection() as conn:
+            row = conn.execute("SELECT status FROM paper_orders WHERE order_id = 'LEGACY-NO-OPEND-1'").fetchone()
+            self.assertEqual(row["status"], "CANCELLED")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1776,8 +1776,23 @@ class AgentPipeline:
         client_order_id = order_req_data.get("client_order_id") or f"ORDER-{uuid.uuid4().hex[:8]}"
         gateway_resp = client.submit_order(order_req_data)
         opend_status = client.get_connection_status()
-        order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
-        status_str = gateway_resp.get("status", "SUBMITTED")
+        order_id = gateway_resp.get("order_id")
+        status_str = str(gateway_resp.get("status") or "REJECTED").upper()
+
+        if status_str in ("REJECTED", "FAILED", "CANCELLED") or not order_id:
+            err_msg = gateway_resp.get("error") or f"Order {status_str} by OpenD gateway."
+            logger.warning("Approved BUY order for %s failed (fail-closed): %s", symbol, err_msg)
+            return {
+                "success": False,
+                "order_id": order_id,
+                "client_order_id": client_order_id,
+                "symbol": symbol,
+                "quantity": order_req_data["quantity"],
+                "entry_price": order_req_data["entry_price"],
+                "status": status_str,
+                "opend_status": opend_status,
+                "message": err_msg,
+            }
 
         market_price = _resolve_market_price(
             candidate.get("price"),
@@ -2277,17 +2292,21 @@ class AgentPipeline:
 
     @staticmethod
     def _reconcile_phantom_exit_orders(conn: sqlite3.Connection) -> int:
-        """Marks legacy phantom FILLED ORD-EXIT-* rows with zero fill as CANCELLED across all symbols."""
+        """Marks legacy phantom FILLED orders (ORD-EXIT-*, ORD-ORDER-*, or offline exits) with zero fill as CANCELLED across all symbols."""
         cur = conn.execute("""
             UPDATE paper_orders
             SET status = 'CANCELLED'
             WHERE status = 'FILLED'
-              AND order_id LIKE 'ORD-EXIT-%'
               AND (dealt_qty IS NULL OR dealt_qty <= 0)
               AND (dealt_avg_price IS NULL OR dealt_avg_price <= 0.0)
+              AND (
+                  order_id LIKE 'ORD-EXIT-%'
+                  OR order_id LIKE 'ORD-ORDER-%'
+                  OR ((source LIKE 'EXIT_SENTINEL%' OR source = 'AGENT_EARLY_EXIT') AND opend_status != 'CONNECTED')
+              )
         """)
         if cur.rowcount and cur.rowcount > 0:
-            logger.warning("[Reconciliation] Cancelled %d legacy phantom FILLED ORD-EXIT-* row(s).", cur.rowcount)
+            logger.warning("[Reconciliation] Cancelled %d legacy phantom FILLED row(s).", cur.rowcount)
         return cur.rowcount or 0
 
     def _update_chandelier_watermark(self, symbol: str, is_short: bool, current_price: float) -> Tuple[float, float]:
@@ -2813,6 +2832,19 @@ class AgentPipeline:
                             b_time
                         ))
                         imported_count += 1
+
+                if history_orders:
+                    unmatched_phantoms = conn.execute("""
+                        SELECT id, order_id FROM paper_orders
+                        WHERE status = 'FILLED'
+                          AND (dealt_qty IS NULL OR dealt_qty <= 0)
+                          AND (dealt_avg_price IS NULL OR dealt_avg_price <= 0.0)
+                          AND (source LIKE 'EXIT_SENTINEL%' OR source = 'AGENT_EARLY_EXIT' OR order_id LIKE 'ORD-%')
+                    """).fetchall()
+                    for ph in unmatched_phantoms:
+                        if str(ph["order_id"] or "").strip() not in merged_by_id:
+                            conn.execute("UPDATE paper_orders SET status = 'CANCELLED' WHERE id = ?", (ph["id"],))
+                            updated_count += 1
 
                 conn.commit()
 
