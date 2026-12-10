@@ -14,10 +14,12 @@ NY_TZ = ZoneInfo("America/New_York")
 
 
 class MockMoomooClient:
-    def __init__(self, positions=None):
+    def __init__(self, positions=None, submit_status="FILLED"):
         self._positions = positions or []
         self._orders = []
         self._quotes = {}
+        self.submit_status = submit_status
+        self.cancelled_orders = []
         self.trd_env = "SIMULATE"
 
     def is_connected(self):
@@ -39,9 +41,13 @@ class MockMoomooClient:
         order_id = f"MOCK-ORD-{len(self._orders) + 1}"
         record = dict(order_dict)
         record["order_id"] = order_id
-        record["status"] = "FILLED"
+        record["status"] = self.submit_status
         self._orders.append(record)
-        return {"status": "FILLED", "order_id": order_id, "message": "Filled"}
+        return {"status": self.submit_status, "order_id": order_id, "message": self.submit_status.title()}
+
+    def cancel_order(self, order_id):
+        self.cancelled_orders.append(order_id)
+        return {"status": "CANCELLED", "order_id": order_id, "message": "Cancelled"}
 
 
 class TestModeExitEnforcement(unittest.TestCase):
@@ -225,6 +231,224 @@ class TestModeExitEnforcement(unittest.TestCase):
         )
         self.assertEqual(corr_enabled[0]["time_in_force"], "GTC")
         self.assertEqual(corr_enabled[0]["trading_mode"], "SWING")
+
+
+class TestExitSentinelCancelSpam(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.shared_dir = Path(self.tmp_dir.name)
+        self.orig_shared_dir = BridgeConfig.SHARED_DATA_DIR
+        BridgeConfig.SHARED_DATA_DIR = self.shared_dir
+
+        self.config_db = self.shared_dir / "screener_config.sqlite"
+        self.activity_db = self.shared_dir / "agent_activity.sqlite"
+        self.equity_db = self.shared_dir / "equity_baseline.sqlite"
+        conn = sqlite3.connect(str(self.config_db))
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS screener_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                trading_mode TEXT NOT NULL DEFAULT 'DAY',
+                trading_enabled INTEGER NOT NULL DEFAULT 1,
+                mode_exit_enforcement_enabled INTEGER NOT NULL DEFAULT 1
+            )
+        """)
+        conn.execute(
+            "INSERT OR REPLACE INTO screener_config (id, trading_mode, trading_enabled, mode_exit_enforcement_enabled) VALUES (1, 'DAY', 1, 1)"
+        )
+        conn.commit()
+        conn.close()
+
+        self.orig_equity_db = BridgeConfig.EQUITY_BASELINE_DB
+        BridgeConfig.EQUITY_BASELINE_DB = self.equity_db
+        self.client = MockMoomooClient(submit_status="SUBMITTED")
+        self.pipeline = AgentPipeline(
+            db_path=self.activity_db,
+            moomoo_client=self.client,
+        )
+
+    def tearDown(self):
+        BridgeConfig.SHARED_DATA_DIR = self.orig_shared_dir
+        BridgeConfig.EQUITY_BASELINE_DB = self.orig_equity_db
+        self.tmp_dir.cleanup()
+
+    def _set_config(self, trading_mode, enforce_mode_exit):
+        conn = sqlite3.connect(str(self.config_db))
+        conn.execute(
+            "UPDATE screener_config SET trading_mode = ?, mode_exit_enforcement_enabled = ? WHERE id = 1",
+            (trading_mode, 1 if enforce_mode_exit else 0),
+        )
+        conn.commit()
+        conn.close()
+
+    def _insert_entry_order(self, symbol, side="BUY", qty=10, entry_price=100.0, sl=97.0, tp=0.0, trading_mode="DAY"):
+        with self.pipeline._get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO paper_orders (
+                    cycle_id, order_id, client_order_id, symbol, order_side, quantity, entry_price, market_price,
+                    stop_loss_price, take_profit_price, status, opend_status, message,
+                    time_in_force, trading_mode, source, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FILLED', 'FILLED', 'Entry', 'DAY', ?, 'AGENT_PIPELINE', '2026-12-09T10:00:00Z')
+                """,
+                ("cycle-1", f"oid-{symbol}-{side}-{trading_mode}", f"cid-{symbol}-{side}-{trading_mode}", symbol, side, qty, entry_price, entry_price, sl, tp, trading_mode),
+            )
+            conn.commit()
+
+    def _get_exit_orders(self, symbol, side="SELL"):
+        with self.pipeline._get_connection() as conn:
+            return conn.execute(
+                "SELECT order_id, status, quantity, entry_price, message, source FROM paper_orders WHERE symbol = ? AND order_side = ? ORDER BY id ASC",
+                (symbol, side),
+            ).fetchall()
+
+    def test_regression_day_time_exit_skips_identical_submitted_order(self):
+        self._set_config("DAY", True)
+        self.client._positions = [{"code": "US.BOW", "qty": 2, "cost_price": 34.27}]
+        self._insert_entry_order("US.BOW", side="BUY", qty=2, entry_price=34.27, sl=33.00, tp=36.00, trading_mode="DAY")
+
+        exits1 = self.pipeline.evaluate_exit_sentinel(
+            mock_market_prices={"US.BOW": 34.05},
+            atrs={"US.BOW": 1.0},
+            now_ny=datetime(2026, 12, 10, 15, 45, 0, tzinfo=NY_TZ),
+        )
+        exits2 = self.pipeline.evaluate_exit_sentinel(
+            mock_market_prices={"US.BOW": 34.05},
+            atrs={"US.BOW": 1.0},
+            now_ny=datetime(2026, 12, 10, 15, 45, 5, tzinfo=NY_TZ),
+        )
+
+        self.assertEqual(len(exits1), 1)
+        self.assertEqual(exits1[0]["reason"], "EXIT_SENTINEL_DAY_TIME_EXIT")
+        self.assertEqual(exits2, [])
+        self.assertEqual(len(self.client._orders), 1)
+
+        rows = self._get_exit_orders("US.BOW", "SELL")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "SUBMITTED")
+
+    def test_regression_all_exit_sentinel_reasons_and_short_cover_skip_identical_order(self):
+        # 1. STOP_LOSS (LONG)
+        self._set_config("DAY", True)
+        self.client._positions = [{"code": "US.SL", "qty": 10, "cost_price": 100.0}]
+        self._insert_entry_order("US.SL", side="BUY", qty=10, entry_price=100.0, sl=97.0, tp=110.0, trading_mode="DAY")
+        self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.SL": 96.50}, atrs={"US.SL": 2.0}, now_ny=datetime(2026, 12, 10, 11, 0, 0, tzinfo=NY_TZ))
+        self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.SL": 96.50}, atrs={"US.SL": 2.0}, now_ny=datetime(2026, 12, 10, 11, 0, 5, tzinfo=NY_TZ))
+        self.assertEqual(len(self._get_exit_orders("US.SL", "SELL")), 1)
+
+        # 2. TP1 (LONG) via direct execute_position_exit & evaluate_exit_sentinel
+        self.client._positions = [{"code": "US.TP", "qty": 10, "cost_price": 100.0}]
+        self._insert_entry_order("US.TP", side="BUY", qty=10, entry_price=100.0, sl=97.0, tp=105.0, trading_mode="DAY")
+        res_tp1_a = self.pipeline.execute_position_exit(symbol="US.TP", quantity=5, reason="EXIT_SENTINEL_TP1", exit_price=105.50)
+        res_tp1_b = self.pipeline.execute_position_exit(symbol="US.TP", quantity=5, reason="EXIT_SENTINEL_TP1", exit_price=105.50)
+        self.assertTrue(res_tp1_a["success"])
+        self.assertTrue(res_tp1_b.get("skipped"))
+        self.assertEqual(len(self._get_exit_orders("US.TP", "SELL")), 1)
+
+        # 3. CHANDELIER_TRAILING (LONG, post-TP1)
+        self.client._positions = [{"code": "US.TRL", "qty": 5, "cost_price": 100.0}]
+        self._insert_entry_order("US.TRL", side="BUY", qty=10, entry_price=100.0, sl=97.0, tp=105.0, trading_mode="DAY")
+        with self.pipeline._get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO paper_orders (
+                    cycle_id, order_id, client_order_id, symbol, order_side, quantity, entry_price, market_price,
+                    stop_loss_price, take_profit_price, status, opend_status, message,
+                    time_in_force, trading_mode, source, created_at
+                ) VALUES ('cycle-1', 'oid-trl-tp1', 'cid-trl-tp1', 'US.TRL', 'SELL', 5, 105.0, 105.0, 99.0, 110.0, 'FILLED', 'FILLED', 'TP1', 'DAY', 'DAY', 'EXIT_SENTINEL_TP1', '2026-12-09T11:00:00Z')
+                """
+            )
+            conn.commit()
+        self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.TRL": 99.50}, atrs={"US.TRL": 2.0}, now_ny=datetime(2026, 12, 10, 12, 0, 0, tzinfo=NY_TZ))
+        self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.TRL": 99.50}, atrs={"US.TRL": 2.0}, now_ny=datetime(2026, 12, 10, 12, 0, 5, tzinfo=NY_TZ))
+        trl_orders = [r for r in self._get_exit_orders("US.TRL", "SELL") if r["status"] == "SUBMITTED"]
+        self.assertEqual(len(trl_orders), 1)
+
+        # 4. SWING_VOLATILITY_SURGE (SWING)
+        self._set_config("SWING", True)
+        self.client._positions = [{"code": "US.SWG", "qty": 10, "cost_price": 100.0}]
+        self._insert_entry_order("US.SWG", side="BUY", qty=10, entry_price=100.0, sl=90.0, tp=130.0, trading_mode="SWING")
+        self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.SWG": 105.50}, atrs={"US.SWG": 2.0}, now_ny=datetime(2026, 12, 10, 12, 0, 0, tzinfo=NY_TZ))
+        self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.SWG": 105.50}, atrs={"US.SWG": 2.0}, now_ny=datetime(2026, 12, 10, 12, 0, 5, tzinfo=NY_TZ))
+        self.assertEqual(len(self._get_exit_orders("US.SWG", "SELL")), 1)
+
+        # 5. SHORT BUY-to-cover
+        self._set_config("DAY", True)
+        self.client._positions = [{"code": "US.SHRT", "qty": -4, "cost_price": 50.0}]
+        self._insert_entry_order("US.SHRT", side="SELL", qty=4, entry_price=50.0, sl=52.0, tp=45.0, trading_mode="DAY")
+        self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.SHRT": 52.50}, atrs={"US.SHRT": 1.0}, now_ny=datetime(2026, 12, 10, 12, 30, 0, tzinfo=NY_TZ))
+        self.pipeline.evaluate_exit_sentinel(mock_market_prices={"US.SHRT": 52.50}, atrs={"US.SHRT": 1.0}, now_ny=datetime(2026, 12, 10, 12, 30, 5, tzinfo=NY_TZ))
+        self.assertEqual(len(self._get_exit_orders("US.SHRT", "BUY")), 1)
+
+    def test_bva_and_branch_price_qty_change_and_cancel_reason(self):
+        self._set_config("DAY", True)
+        self.client._positions = [{"code": "US.BOW", "qty": 2, "cost_price": 34.27}]
+        self._insert_entry_order("US.BOW", side="BUY", qty=2, entry_price=34.27, sl=33.00, tp=36.00, trading_mode="DAY")
+
+        # Initial exit at $34.05
+        self.pipeline.evaluate_exit_sentinel(
+            mock_market_prices={"US.BOW": 34.05},
+            atrs={"US.BOW": 1.0},
+            now_ny=datetime(2026, 12, 10, 15, 45, 0, tzinfo=NY_TZ),
+        )
+        # Same price to 2 decimals ($34.054 -> 34.05) -> skipped
+        exits_same = self.pipeline.evaluate_exit_sentinel(
+            mock_market_prices={"US.BOW": 34.054},
+            atrs={"US.BOW": 1.0},
+            now_ny=datetime(2026, 12, 10, 15, 45, 5, tzinfo=NY_TZ),
+        )
+        self.assertEqual(exits_same, [])
+
+        # Reprice to $33.90 -> cancels old order with automated reason, places new order
+        exits_reprice = self.pipeline.evaluate_exit_sentinel(
+            mock_market_prices={"US.BOW": 33.90},
+            atrs={"US.BOW": 1.0},
+            now_ny=datetime(2026, 12, 10, 15, 45, 10, tzinfo=NY_TZ),
+        )
+        self.assertEqual(len(exits_reprice), 1)
+        rows = self._get_exit_orders("US.BOW", "SELL")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["status"], "CANCELLED")
+        self.assertIn("Auto-cancelled by position exit (EXIT_SENTINEL_DAY_TIME_EXIT)", rows[0]["message"])
+        self.assertNotIn("Cancelled by user via dashboard", rows[0]["message"])
+        self.assertEqual(rows[1]["status"], "SUBMITTED")
+        self.assertAlmostEqual(rows[1]["entry_price"], 33.90, places=2)
+
+        # Dashboard cancel (cancel_reason=None) still records "Cancelled by user via dashboard"
+        dash_cancel = self.pipeline.cancel_paper_order(rows[1]["order_id"])
+        self.assertTrue(dash_cancel["success"])
+        rows_after = self._get_exit_orders("US.BOW", "SELL")
+        self.assertEqual(rows_after[1]["status"], "CANCELLED")
+        self.assertEqual(rows_after[1]["message"], "Cancelled by user via dashboard")
+
+    def test_e2e_multi_tick_exit_sentinel_sequence(self):
+        self._set_config("DAY", True)
+        self.client._positions = [{"code": "US.BOW", "qty": 2, "cost_price": 34.27}]
+        self._insert_entry_order("US.BOW", side="BUY", qty=2, entry_price=34.27, sl=33.00, tp=36.00, trading_mode="DAY")
+
+        # Ticks 1-3 at $34.05: only 1 SUBMITTED order placed
+        for sec in (0, 5, 10):
+            self.pipeline.evaluate_exit_sentinel(
+                mock_market_prices={"US.BOW": 34.05},
+                atrs={"US.BOW": 1.0},
+                now_ny=datetime(2026, 12, 10, 15, 45, sec, tzinfo=NY_TZ),
+            )
+        rows = self._get_exit_orders("US.BOW", "SELL")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "SUBMITTED")
+
+        # Tick 4 qty changes to 3 shares at $34.05 -> old order auto-cancelled, new 3-share order placed
+        self.client._positions = [{"code": "US.BOW", "qty": 3, "cost_price": 34.27}]
+        self.pipeline.evaluate_exit_sentinel(
+            mock_market_prices={"US.BOW": 34.05},
+            atrs={"US.BOW": 1.0},
+            now_ny=datetime(2026, 12, 10, 15, 45, 15, tzinfo=NY_TZ),
+        )
+        rows = self._get_exit_orders("US.BOW", "SELL")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["status"], "CANCELLED")
+        self.assertIn("Auto-cancelled by position exit", rows[0]["message"])
+        self.assertEqual(rows[1]["status"], "SUBMITTED")
+        self.assertEqual(rows[1]["quantity"], 3)
 
 
 if __name__ == "__main__":
