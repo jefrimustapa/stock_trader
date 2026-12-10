@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from ..security import authenticate_request
 from ..agent_pipeline import get_agent_pipeline
+from ..paperclip_dispatcher import format_agent_tag, format_log_context
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,12 @@ def trigger_pipeline_run(
         )
         return result
     except Exception as e:
-        logger.error("Error dispatching agent pipeline run: %s", e, exc_info=True)
+        logger.error(
+            "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] FAILURE %s error=pipeline_dispatch_error detail=%s",
+            format_log_context(run_id="none", ticker="N/A"),
+            e,
+            exc_info=True,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Agent pipeline dispatch error: {str(e)}"
@@ -149,12 +155,17 @@ def submit_agent_deliberation(
             wake_next=payload.wake_next,
         )
     except ValueError as e:
+        tag = format_agent_tag(payload.agent)
+        corr = format_log_context(run_id=payload.cycle_id, ticker=payload.symbol)
+        logger.warning("%s FAILURE %s error=validation_error detail=%s", tag, corr, e)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
         )
     except Exception as e:
-        logger.error("Error recording agent deliberation: %s", e, exc_info=True)
+        tag = format_agent_tag(payload.agent)
+        corr = format_log_context(run_id=payload.cycle_id, ticker=payload.symbol)
+        logger.error("%s FAILURE %s error=unhandled_deliberation_error detail=%s", tag, corr, e, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to record agent deliberation: {str(e)}"

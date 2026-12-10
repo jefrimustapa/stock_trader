@@ -11,16 +11,24 @@ from .moomoo_client import get_moomoo_client
 from .routes import health, trade, telnet, kline, agents, market, logs
 
 
+class FlushingStreamHandler(logging.StreamHandler):
+    """StreamHandler that flushes immediately on every log record for real-time container logs."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        self.flush()
+
+
 def configure_logging() -> None:
-    """Routes DEBUG/INFO logs to stdout and WARNING/ERROR/CRITICAL logs to stderr."""
+    """Routes DEBUG/INFO logs to stdout and WARNING/ERROR/CRITICAL logs to stderr with immediate flush."""
     fmt = logging.Formatter("[%(asctime)s] [%(levelname)s] [BridgeL4] %(message)s")
 
-    stdout_handler = logging.StreamHandler(sys.stdout)
+    stdout_handler = FlushingStreamHandler(sys.stdout)
     stdout_handler.setLevel(logging.DEBUG)
     stdout_handler.addFilter(lambda record: record.levelno < logging.WARNING)
     stdout_handler.setFormatter(fmt)
 
-    stderr_handler = logging.StreamHandler(sys.stderr)
+    stderr_handler = FlushingStreamHandler(sys.stderr)
     stderr_handler.setLevel(logging.WARNING)
     stderr_handler.setFormatter(fmt)
 
