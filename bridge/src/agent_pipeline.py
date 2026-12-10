@@ -271,6 +271,9 @@ class AgentPipeline:
                     time_in_force TEXT DEFAULT 'DAY',
                     trading_mode TEXT DEFAULT 'DAY',
                     source TEXT DEFAULT 'AGENT_PIPELINE',
+                    dealt_qty INTEGER DEFAULT 0,
+                    dealt_avg_price REAL DEFAULT 0.0,
+                    acc_id TEXT,
                     created_at TEXT NOT NULL
                 )
             """)
@@ -284,6 +287,12 @@ class AgentPipeline:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN source TEXT DEFAULT 'AGENT_PIPELINE'")
             if "market_price" not in paper_cols:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN market_price REAL")
+            if "dealt_qty" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN dealt_qty INTEGER DEFAULT 0")
+            if "dealt_avg_price" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN dealt_avg_price REAL DEFAULT 0.0")
+            if "acc_id" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN acc_id TEXT")
 
             # Cleanup synthetic POSITION_RECONCILED rows (HOM-648)
             conn.execute("""
@@ -2269,6 +2278,10 @@ class AgentPipeline:
             logger.info("[L4 Exit Sentinel] Trading is disabled (trading_enabled=False). Skipping exit sentinel evaluation.")
             return []
         enforce_mode_exit = BridgeConfig.get_mode_exit_enforcement_enabled()
+        include_broker_import = bool(
+            getattr(self, "include_broker_import_in_exit_sentinel", False)
+            or BridgeConfig.get_exit_sentinel_include_broker_import()
+        )
         current_ny = now_ny or datetime.now(NY_TZ)
         if current_ny.tzinfo is None:
             current_ny = current_ny.replace(tzinfo=NY_TZ)
@@ -2282,12 +2295,14 @@ class AgentPipeline:
 
         if not positions:
             # Also check local filled positions without matching closing orders (Long BUY & Short SELL)
+            broker_filter_sql = "" if include_broker_import else "AND p1.source != 'BROKER_IMPORT'"
             with self._get_connection() as conn:
-                unclosed = conn.execute("""
+                unclosed = conn.execute(f"""
                     SELECT DISTINCT p1.symbol, p1.order_side, p1.quantity, p1.entry_price, p1.stop_loss_price, p1.take_profit_price
                     FROM paper_orders p1
                     WHERE p1.order_side IN ('BUY', 'SELL') AND p1.status = 'FILLED'
                     AND p1.source NOT LIKE 'EXIT_SENTINEL%' AND p1.source != 'AGENT_EARLY_EXIT'
+                    {broker_filter_sql}
                     AND NOT EXISTS (
                         SELECT 1 FROM paper_orders p2
                         WHERE p2.symbol = p1.symbol
@@ -2327,10 +2342,10 @@ class AgentPipeline:
                 except Exception:
                     pass
 
-            # Fetch structural SL, TP, and trading_mode from paper_orders matching the position's entry side
+            # Fetch structural SL, TP, trading_mode, and source from paper_orders matching the position's entry side
             with self._get_connection() as conn:
                 entry_row = conn.execute("""
-                    SELECT stop_loss_price, take_profit_price, entry_price, trading_mode
+                    SELECT stop_loss_price, take_profit_price, entry_price, trading_mode, source
                     FROM paper_orders
                     WHERE symbol = ? AND order_side = ? AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
                     ORDER BY id DESC LIMIT 1
@@ -2341,6 +2356,15 @@ class AgentPipeline:
                     WHERE symbol = ? AND order_side = ? AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
                     LIMIT 1
                 """, (symbol, exit_side)).fetchone()
+
+            if (
+                not include_broker_import
+                and entry_row
+                and "source" in entry_row.keys()
+                and str(entry_row["source"] or "").strip().upper() == "BROKER_IMPORT"
+            ):
+                logger.info("[L4 Exit Sentinel] Skipping BROKER_IMPORT position %s (excluded by default).", symbol)
+                continue
 
             pos_mode = default_mode
             if enforce_mode_exit and entry_row and "trading_mode" in entry_row.keys() and entry_row["trading_mode"]:
@@ -2507,11 +2531,38 @@ class AgentPipeline:
     # =========================================================================
     # Query & Broker Synchronization Helpers
     # =========================================================================
-    def sync_broker_orders(self) -> Dict[str, Any]:
+    @staticmethod
+    def _normalize_opend_timestamp(raw_ts: Optional[str]) -> str:
+        """Converts naive OpenD YYYY-MM-DD HH:MM:SS timestamps from America/New_York to timezone-aware ISO-8601."""
+        s = str(raw_ts or "").strip()
+        if not s:
+            return datetime.now(timezone.utc).isoformat()
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=NY_TZ)
+            return dt.isoformat()
+        except ValueError:
+            pass
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+            try:
+                dt = datetime.strptime(s, fmt).replace(tzinfo=NY_TZ)
+                return dt.isoformat()
+            except ValueError:
+                continue
+        return s
+
+    def sync_broker_orders(
+        self,
+        include_history: bool = True,
+        history_days_back: int = 7,
+        force_history: bool = False,
+    ) -> Dict[str, Any]:
         """
         Two-way reconciliation between OpenD broker paper trading orders and local SQLite DB.
-        Queries active orders from OpenD (TrdEnv.SIMULATE) and updates paper_orders records.
-        Imports unmatched broker orders as BROKER_IMPORT.
+        Queries active and historical orders across all SIMULATE sub-accounts, updates paper_orders
+        fill metrics (status, dealt_qty, dealt_avg_price, entry_price), and imports unmatched orders
+        as BROKER_IMPORT.
         """
         client = self.moomoo_client or get_moomoo_client()
         mode = getattr(self, "trading_mode", BridgeConfig.TRADING_MODE).upper()
@@ -2519,7 +2570,36 @@ class AgentPipeline:
             return {"synced": False, "reason": "OpenD is not connected", "updated_count": 0, "imported_count": 0}
 
         try:
-            broker_orders = client.query_orders()
+            active_orders = client.query_orders() or []
+            history_orders: List[Dict[str, Any]] = []
+            if include_history and hasattr(client, "query_history_orders"):
+                now_ts = datetime.now(timezone.utc).timestamp()
+                last_hist_ts = getattr(self, "_last_history_orders_sync_ts", 0.0)
+                if force_history or (now_ts - last_hist_ts >= 60.0):
+                    self._last_history_orders_sync_ts = now_ts
+                    history_orders = client.query_history_orders(days_back=history_days_back) or []
+
+            merged_by_id: Dict[str, Dict[str, Any]] = {}
+            for h_ord in history_orders:
+                oid = str(h_ord.get("order_id", "")).strip()
+                if oid:
+                    merged_by_id[oid] = dict(h_ord)
+            for a_ord in active_orders:
+                oid = str(a_ord.get("order_id", "")).strip()
+                if not oid:
+                    continue
+                prev = merged_by_id.get(oid)
+                merged = dict(a_ord)
+                if prev:
+                    if int(merged.get("dealt_qty") or 0) <= 0 and int(prev.get("dealt_qty") or 0) > 0:
+                        merged["dealt_qty"] = prev["dealt_qty"]
+                    if float(merged.get("dealt_avg_price") or 0.0) <= 0.0 and float(prev.get("dealt_avg_price") or 0.0) > 0.0:
+                        merged["dealt_avg_price"] = prev["dealt_avg_price"]
+                    if not merged.get("acc_id") and prev.get("acc_id"):
+                        merged["acc_id"] = prev["acc_id"]
+                merged_by_id[oid] = merged
+
+            broker_orders = list(merged_by_id.values())
             if not broker_orders:
                 return {"synced": True, "updated_count": 0, "imported_count": 0}
 
@@ -2543,16 +2623,38 @@ class AgentPipeline:
                     elif "FAIL" in b_status_raw or "REJECT" in b_status_raw or "DISABLE" in b_status_raw:
                         mapped_status = "REJECTED"
 
+                    b_dealt_qty = int(b_ord.get("dealt_qty") or 0)
+                    b_dealt_avg_price = float(b_ord.get("dealt_avg_price") or 0.0)
+                    b_acc_id = str(b_ord.get("acc_id") or "").strip() or None
+
                     existing = conn.execute(
-                        "SELECT id, status FROM paper_orders WHERE order_id = ?",
+                        "SELECT id, status, dealt_qty, dealt_avg_price, entry_price, acc_id FROM paper_orders WHERE order_id = ?",
                         (b_id,)
                     ).fetchone()
 
                     if existing:
-                        if existing["status"] != mapped_status:
+                        prev_dealt_qty = int(existing["dealt_qty"] or 0)
+                        prev_dealt_avg = float(existing["dealt_avg_price"] or 0.0)
+                        prev_entry = float(existing["entry_price"] or 0.0)
+                        new_entry = (
+                            b_dealt_avg_price
+                            if (b_dealt_avg_price > 0.0 and mapped_status == "FILLED")
+                            else prev_entry
+                        )
+                        new_acc_id = b_acc_id or existing["acc_id"]
+                        needs_update = (
+                            existing["status"] != mapped_status
+                            or prev_dealt_qty != b_dealt_qty
+                            or abs(prev_dealt_avg - b_dealt_avg_price) > 1e-6
+                            or abs(prev_entry - new_entry) > 1e-6
+                            or (new_acc_id != existing["acc_id"])
+                        )
+                        if needs_update:
                             conn.execute(
-                                "UPDATE paper_orders SET status = ?, opend_status = 'CONNECTED' WHERE id = ?",
-                                (mapped_status, existing["id"])
+                                """UPDATE paper_orders
+                                   SET status = ?, dealt_qty = ?, dealt_avg_price = ?, entry_price = ?, acc_id = ?, opend_status = 'CONNECTED'
+                                   WHERE id = ?""",
+                                (mapped_status, b_dealt_qty, b_dealt_avg_price, new_entry, new_acc_id, existing["id"])
                             )
                             updated_count += 1
                     else:
@@ -2561,6 +2663,11 @@ class AgentPipeline:
                         b_side = str(b_ord.get("trd_side", "BUY")).strip().upper()
                         b_qty = int(b_ord.get("qty", 0))
                         b_price = float(b_ord.get("price", 0.0))
+                        b_entry_price = (
+                            b_dealt_avg_price
+                            if (b_dealt_avg_price > 0.0 and mapped_status == "FILLED")
+                            else b_price
+                        )
                         b_quote_price = None
                         if b_ord.get("market_price") is None and b_code and hasattr(client, "get_stock_quote"):
                             try:
@@ -2572,20 +2679,22 @@ class AgentPipeline:
                         b_market_price = _resolve_market_price(
                             b_ord.get("market_price"),
                             b_quote_price,
-                            b_ord.get("dealt_avg_price"),
+                            b_dealt_avg_price if b_dealt_avg_price > 0 else None,
                             b_price,
                         )
-                        b_time = str(b_ord.get("create_time", "")) or datetime.now(timezone.utc).isoformat()
+                        b_time = self._normalize_opend_timestamp(b_ord.get("create_time"))
                         
                         # Anti-Stop-Hunt: Use 1.5x ATR buffer instead of fixed 5% fallback
-                        b_atr = max(0.10, round(b_price * 0.03, 2))
-                        b_sl = round(max(0.01, b_price - (1.5 * b_atr)), 2)
+                        ref_price = b_entry_price if b_entry_price > 0 else b_price
+                        b_atr = max(0.10, round(ref_price * 0.03, 2))
+                        b_sl = round(max(0.01, ref_price - (1.5 * b_atr)), 2)
                         conn.execute("""
                             INSERT INTO paper_orders (
                                 client_order_id, order_id, cycle_id, symbol, order_side,
                                 quantity, entry_price, market_price, stop_loss_price, take_profit_price,
-                                status, opend_status, message, time_in_force, trading_mode, source, created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                status, opend_status, message, time_in_force, trading_mode, source,
+                                dealt_qty, dealt_avg_price, acc_id, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             f"BROKER-{b_id}",
                             b_id,
@@ -2593,16 +2702,19 @@ class AgentPipeline:
                             b_code,
                             b_side,
                             b_qty,
-                            b_price,
+                            b_entry_price,
                             b_market_price,
                             b_sl,
-                            round(b_price * 1.15, 2),
+                            round(ref_price * 1.15, 2),
                             mapped_status,
                             "CONNECTED",
                             f"Imported from OpenD broker order {b_id}",
                             "DAY",
                             mode,
                             "BROKER_IMPORT",
+                            b_dealt_qty,
+                            b_dealt_avg_price,
+                            b_acc_id,
                             b_time
                         ))
                         imported_count += 1
@@ -2899,7 +3011,8 @@ class AgentPipeline:
         all_cur = conn.execute("""
             SELECT id, client_order_id, order_id, cycle_id, symbol, order_side,
                    quantity, entry_price, market_price, stop_loss_price, take_profit_price,
-                   status, opend_status, message, time_in_force, trading_mode, source, created_at
+                   status, opend_status, message, time_in_force, trading_mode, source,
+                   dealt_qty, dealt_avg_price, acc_id, created_at
             FROM paper_orders
             ORDER BY created_at ASC, id ASC
         """)

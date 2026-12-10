@@ -164,6 +164,14 @@ class BridgeConfig:
         return os.getenv("MODE_EXIT_ENFORCEMENT_ENABLED", "false").lower() in ("true", "1", "yes")
 
     @classmethod
+    def get_exit_sentinel_include_broker_import(cls) -> bool:
+        """
+        Whether L4 Exit Sentinel should manage BROKER_IMPORT manual orders.
+        Defaults to False so automated exits do not liquidate manual paper trades.
+        """
+        return os.getenv("EXIT_SENTINEL_INCLUDE_BROKER_IMPORT", "false").lower() in ("true", "1", "yes")
+
+    @classmethod
     def get_agent_dispatch_interval_seconds(cls) -> int:
         """
         Dynamically reads agent_dispatch_interval_seconds from screener_config.sqlite.
