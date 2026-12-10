@@ -108,6 +108,33 @@ const getDanialDisplayState = (danial) => {
   };
 };
 
+const formatOrderTimestamp = (rawTs) => {
+  if (!rawTs) return '-';
+  const s = String(rawTs).trim();
+  if (!s) return '-';
+  const naiveMatch = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/);
+  let d;
+  if (naiveMatch) {
+    const utcGuess = new Date(`${naiveMatch[1]}T${naiveMatch[2]}Z`);
+    if (!Number.isNaN(utcGuess.getTime())) {
+      const nyParts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        timeZoneName: 'shortOffset',
+      }).formatToParts(utcGuess);
+      const tzPart = nyParts.find((p) => p.type === 'timeZoneName')?.value || 'GMT-5';
+      const offMatch = tzPart.match(/GMT([+-]\d{1,2})(?::?(\d{2}))?/);
+      const sign = offMatch ? offMatch[1].slice(0, 1) : '-';
+      const hrs = offMatch ? offMatch[1].slice(1).padStart(2, '0') : '05';
+      const mins = offMatch && offMatch[2] ? offMatch[2] : '00';
+      d = new Date(`${naiveMatch[1]}T${naiveMatch[2]}${sign}${hrs}:${mins}`);
+    }
+  } else {
+    d = new Date(s);
+  }
+  if (!d || Number.isNaN(d.getTime())) return s;
+  return d.toLocaleString();
+};
+
 export function AgentsPage({ screenerConfig }) {
   const formatCurrency = (val) => {
     return new Intl.NumberFormat('en-US', {
@@ -1787,13 +1814,26 @@ export function AgentsPage({ screenerConfig }) {
                               }}
                             />
                           </TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>{ord.quantity} shares</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+                              <span>{ord.quantity} shares</span>
+                              {Number(ord.dealt_qty || 0) > 0 && (
+                                <Typography
+                                  variant="caption"
+                                  data-testid="order-dealt-qty"
+                                  sx={{ fontSize: '0.7rem', color: 'success.main', fontWeight: 600 }}
+                                >
+                                  Filled: {ord.dealt_qty} / {ord.quantity}
+                                </Typography>
+                              )}
+                            </Box>
+                          </TableCell>
                           {/* ORDER PRICE (with Cost Price & Buy Ref for SELL orders) */}
                           <TableCell sx={{ minWidth: 150 }}>
                             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
                               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                                 <Chip
-                                  label={`${isSell ? 'SELL LIMIT' : 'BUY LIMIT'}: $${Number(ord.entry_price || ord.price || 0).toFixed(2)}`}
+                                  label={`${isSell ? 'SELL LIMIT' : 'BUY LIMIT'}: $${Number(ord.entry_price || ord.dealt_avg_price || ord.price || 0).toFixed(2)}`}
                                   size="small"
                                   variant="outlined"
                                   sx={{
@@ -1804,6 +1844,15 @@ export function AgentsPage({ screenerConfig }) {
                                   }}
                                 />
                               </Box>
+                              {Number(ord.dealt_avg_price || 0) > 0 && (
+                                <Typography
+                                  variant="caption"
+                                  data-testid="order-exec-price"
+                                  sx={{ fontSize: '0.72rem', color: 'text.secondary', fontWeight: 600 }}
+                                >
+                                  Exec: ${Number(ord.dealt_avg_price).toFixed(2)}
+                                </Typography>
+                              )}
                               {isSell && (
                                 <Box sx={{ fontSize: '0.72rem', color: 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25 }}>
                                   <span>Cost: {ord.cost_price ? `$${Number(ord.cost_price).toFixed(2)}` : 'N/A'}</span>
@@ -1913,7 +1962,7 @@ export function AgentsPage({ screenerConfig }) {
                             />
                           </TableCell>
                           <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary' }}>
-                            {ord.created_at ? new Date(ord.created_at).toLocaleString() : '-'}
+                            {formatOrderTimestamp(ord.created_at)}
                           </TableCell>
                           <TableCell sx={{ textAlign: 'center' }}>
                             {isCancellable ? (
@@ -2247,7 +2296,7 @@ export function AgentsPage({ screenerConfig }) {
                     {thesisModalOrder.hold_duration && thesisModalOrder.hold_duration !== 'N/A' && (
                       <div>Holding Duration: <strong>{thesisModalOrder.hold_duration}</strong></div>
                     )}
-                    <div>Executed At: {thesisModalOrder.created_at ? new Date(thesisModalOrder.created_at).toLocaleString() : '-'}</div>
+                    <div>Executed At: {formatOrderTimestamp(thesisModalOrder.created_at)}</div>
                   </Box>
                 </AccordionDetails>
               </Accordion>

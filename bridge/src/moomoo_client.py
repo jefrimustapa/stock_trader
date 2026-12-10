@@ -5,8 +5,9 @@ import random
 import socket
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -1512,8 +1513,118 @@ class MoomooClient:
                 self._positions_inflight = False
                 self._positions_cond.notify_all()
 
+    def get_simulate_account_ids(self) -> List[int]:
+        """Returns all unique SIMULATE account IDs discovered from get_acc_list() (never REAL)."""
+        if self.trd_env != "SIMULATE":
+            raise SimulateOnlySecurityError("FATAL: Live trading account enumeration prohibited.")
+        acc_ids: List[int] = []
+        seen = set()
+        for acc in getattr(self, "_available_accounts", []) or []:
+            env = str(acc.get("trd_env", "")).strip().upper()
+            if env != "SIMULATE":
+                continue
+            acc_str = str(acc.get("account_id", "")).strip()
+            if acc_str.isdigit():
+                acc_num = int(acc_str)
+                if acc_num not in seen:
+                    seen.add(acc_num)
+                    acc_ids.append(acc_num)
+        if not acc_ids:
+            fallback = int(self._account_id) if self._account_id and str(self._account_id).isdigit() else 0
+            acc_ids.append(fallback)
+        return acc_ids
+
+    @staticmethod
+    def _safe_int(val: Any, default: int = 0) -> int:
+        try:
+            if val is None or (isinstance(val, float) and math.isnan(val)):
+                return default
+            return int(float(val))
+        except (ValueError, TypeError):
+            return default
+
+    @staticmethod
+    def _safe_float(val: Any, default: float = 0.0) -> float:
+        try:
+            if val is None:
+                return default
+            f = float(val)
+            return default if math.isnan(f) else f
+        except (ValueError, TypeError):
+            return default
+
+    def _parse_order_dataframe(self, df_orders: Any, acc_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Normalizes OpenD order DataFrame rows into uniform order dicts."""
+        orders: List[Dict[str, Any]] = []
+        if df_orders is None or getattr(df_orders, "empty", True):
+            return orders
+        for _, row in df_orders.iterrows():
+            order_id = str(row.get("order_id", "") or "").strip()
+            if not order_id:
+                continue
+            row_acc = str(acc_id or row.get("acc_id", "") or self._account_id or "").strip()
+            orders.append({
+                "order_id": order_id,
+                "acc_id": row_acc,
+                "code": str(row.get("code", "") or "").strip(),
+                "stock_name": str(row.get("stock_name", "") or "").strip(),
+                "trd_side": str(row.get("trd_side", "") or "").strip(),
+                "order_type": str(row.get("order_type", "") or "").strip(),
+                "order_status": str(row.get("order_status", "") or "").strip(),
+                "qty": self._safe_int(row.get("qty", 0)),
+                "price": self._safe_float(row.get("price", 0.0)),
+                "dealt_qty": self._safe_int(row.get("dealt_qty", 0)),
+                "dealt_avg_price": self._safe_float(row.get("dealt_avg_price", 0.0)),
+                "create_time": str(row.get("create_time", "") or "").strip(),
+                "updated_time": str(row.get("updated_time", "") or "").strip(),
+            })
+        return orders
+
+    def _enrich_orders_from_deals(
+        self,
+        ctx: Any,
+        orders: List[Dict[str, Any]],
+        acc_num: int,
+        start_str: str,
+        end_str: str,
+    ) -> None:
+        """Backfills dealt_qty and dealt_avg_price from history_deal_list_query when order rows lack fill metrics."""
+        needs_fill = [
+            o for o in orders
+            if "FILLED" in str(o.get("order_status", "")).upper()
+            and (int(o.get("dealt_qty", 0)) <= 0 or float(o.get("dealt_avg_price", 0.0)) <= 0.0)
+        ]
+        if not needs_fill or not hasattr(ctx, "history_deal_list_query"):
+            return
+        try:
+            ret_deal, df_deals = ctx.history_deal_list_query(
+                start=start_str,
+                end=end_str,
+                trd_env=TrdEnv.SIMULATE if TrdEnv else "SIMULATE",
+                acc_id=acc_num,
+            )
+            if ret_deal != RET_OK or df_deals is None or getattr(df_deals, "empty", True):
+                return
+            deals_by_order: Dict[str, Tuple[int, float]] = {}
+            for _, d_row in df_deals.iterrows():
+                oid = str(d_row.get("order_id", "") or "").strip()
+                if not oid:
+                    continue
+                d_qty = self._safe_int(d_row.get("qty", 0))
+                d_price = self._safe_float(d_row.get("price", 0.0))
+                if d_qty > 0 and d_price > 0:
+                    prev_qty, prev_val = deals_by_order.get(oid, (0, 0.0))
+                    deals_by_order[oid] = (prev_qty + d_qty, prev_val + (d_qty * d_price))
+            for o in needs_fill:
+                agg = deals_by_order.get(o["order_id"])
+                if agg and agg[0] > 0:
+                    o["dealt_qty"] = agg[0]
+                    o["dealt_avg_price"] = round(agg[1] / agg[0], 6)
+        except Exception as deal_err:
+            logger.warning("Error enriching orders via history_deal_list_query (acc=%s): %s", acc_num, deal_err)
+
     def query_orders(self) -> List[Dict[str, Any]]:
-        """Queries pending and active orders from Moomoo OpenD Paper Trading."""
+        """Queries pending and active orders across all SIMULATE sub-accounts from Moomoo OpenD Paper Trading."""
         if not self._connected:
             return []
         if self.trd_env != "SIMULATE":
@@ -1522,33 +1633,51 @@ class MoomooClient:
         if ctx is None:
             return []
         try:
-            acc_num = int(self._account_id) if self._account_id and str(self._account_id).isdigit() else 0
-            ret_code, df_orders = ctx.order_list_query(
-                trd_env=TrdEnv.SIMULATE if TrdEnv else "SIMULATE",
-                acc_id=acc_num,
-                refresh_cache=True
-            )
-            if ret_code == RET_OK and df_orders is not None and not df_orders.empty:
-                orders = []
-                for _, row in df_orders.iterrows():
-                    orders.append({
-                        "order_id": str(row.get("order_id", "")),
-                        "code": str(row.get("code", "")),
-                        "stock_name": str(row.get("stock_name", "")),
-                        "trd_side": str(row.get("trd_side", "")),
-                        "order_type": str(row.get("order_type", "")),
-                        "order_status": str(row.get("order_status", "")),
-                        "qty": int(row.get("qty", 0)),
-                        "price": float(row.get("price", 0.0)),
-                        "dealt_qty": int(row.get("dealt_qty", 0)),
-                        "dealt_avg_price": float(row.get("dealt_avg_price", 0.0)),
-                        "create_time": str(row.get("create_time", "")),
-                        "updated_time": str(row.get("updated_time", ""))
-                    })
-                return orders
-            return []
+            orders_by_id: Dict[str, Dict[str, Any]] = {}
+            for acc_num in self.get_simulate_account_ids():
+                ret_code, df_orders = ctx.order_list_query(
+                    trd_env=TrdEnv.SIMULATE if TrdEnv else "SIMULATE",
+                    acc_id=acc_num,
+                    refresh_cache=True
+                )
+                if ret_code == RET_OK and df_orders is not None and not df_orders.empty:
+                    for parsed in self._parse_order_dataframe(df_orders, acc_id=str(acc_num)):
+                        orders_by_id[parsed["order_id"]] = parsed
+            return list(orders_by_id.values())
         except Exception as e:
             logger.error("Error querying orders from OpenD: %s", e)
+            return []
+
+    def query_history_orders(self, days_back: int = 7) -> List[Dict[str, Any]]:
+        """Queries historical orders across all SIMULATE sub-accounts within a bounded lookback window."""
+        if not self._connected:
+            return []
+        if self.trd_env != "SIMULATE":
+            raise SimulateOnlySecurityError("FATAL: Live trading query prohibited.")
+        ctx = self.get_trade_context()
+        if ctx is None or not hasattr(ctx, "history_order_list_query"):
+            return []
+        try:
+            bounded_days = max(1, min(int(days_back), 90))
+            now_ny = datetime.now(ZoneInfo("America/New_York"))
+            start_str = (now_ny - timedelta(days=bounded_days)).strftime("%Y-%m-%d 00:00:00")
+            end_str = now_ny.strftime("%Y-%m-%d %H:%M:%S")
+            orders_by_id: Dict[str, Dict[str, Any]] = {}
+            for acc_num in self.get_simulate_account_ids():
+                ret_code, df_hist = ctx.history_order_list_query(
+                    start=start_str,
+                    end=end_str,
+                    trd_env=TrdEnv.SIMULATE if TrdEnv else "SIMULATE",
+                    acc_id=acc_num,
+                )
+                if ret_code == RET_OK and df_hist is not None and not df_hist.empty:
+                    parsed_orders = self._parse_order_dataframe(df_hist, acc_id=str(acc_num))
+                    self._enrich_orders_from_deals(ctx, parsed_orders, acc_num, start_str, end_str)
+                    for parsed in parsed_orders:
+                        orders_by_id[parsed["order_id"]] = parsed
+            return list(orders_by_id.values())
+        except Exception as e:
+            logger.error("Error querying historical orders from OpenD: %s", e)
             return []
 
     def submit_order(self, order_dict: Dict[str, Any]) -> Dict[str, Any]:
