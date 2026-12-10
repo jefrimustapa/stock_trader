@@ -8,7 +8,7 @@ const fs = require('fs');
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors'],
   });
 
-  const targetUrl = process.env.TARGET_URL || 'https://hom-408-stock-trader-beta.julietmike.net/#/logs';
+  const targetUrl = process.env.TARGET_URL || 'https://hom-665-stock-trader-beta.julietmike.net/#/logs';
 
   // ==========================================
   // PART 1: Desktop Viewport Test (1400 x 900)
@@ -41,17 +41,38 @@ const fs = require('fs');
   }
   console.log('✓ All 4 service container selectors present');
 
-  // 3. Verify Agent Tier Legend is displayed
-  if (!bodyText.includes('AGENT TIERS:') || !bodyText.includes('L0: ScreenerDaemon') || !bodyText.includes('Exit Sentinel')) {
-    throw new Error('Agent Tier Legend chips not found on page');
+  // 3. Verify Interactive Agent Filter Bar is displayed with All + 7 agent chips
+  const expectedChips = [
+    { testId: 'agent-filter-chip-all', label: 'All' },
+    { testId: 'agent-filter-chip-dispatcher', label: 'L1: Dispatcher' },
+    { testId: 'agent-filter-chip-tariq', label: 'L1: Tariq' },
+    { testId: 'agent-filter-chip-nawwar', label: 'L1: Nawwar' },
+    { testId: 'agent-filter-chip-haziq', label: 'L2: Haziq' },
+    { testId: 'agent-filter-chip-danial', label: 'L3: Danial' },
+    { testId: 'agent-filter-chip-bridge_order', label: 'L4: Bridge / Order' },
+    { testId: 'agent-filter-chip-exit_sentinel', label: 'Exit Sentinel' },
+  ];
+  for (const chip of expectedChips) {
+    const loc = desktopPage.getByTestId(chip.testId);
+    if ((await loc.count()) === 0) {
+      throw new Error(`Expected agent filter chip '${chip.testId}' not found on page`);
+    }
+    const txt = await loc.textContent();
+    if (!txt || !txt.includes(chip.label)) {
+      throw new Error(`Expected chip '${chip.testId}' to contain '${chip.label}', got '${txt}'`);
+    }
   }
-  console.log('✓ Agent Tier Legend verified');
+  const allPressed = await desktopPage.getByTestId('agent-filter-chip-all').getAttribute('aria-pressed');
+  if (allPressed !== 'true') {
+    throw new Error(`Expected 'All' chip to be active by default, got aria-pressed=${allPressed}`);
+  }
+  console.log('✓ Interactive Agent Filter Bar (All + 7 agent chips) verified');
 
   // 4. Verify log viewer console rendered lines with separation and tier color coding
   const logRows = desktopPage.locator('.log-row, [data-testid="log-row"]');
-  const rowCount = await logRows.count();
-  console.log(`Log rows detected: ${rowCount}`);
-  if (rowCount === 0) {
+  const initialRowCount = await logRows.count();
+  console.log(`Log rows detected: ${initialRowCount}`);
+  if (initialRowCount === 0) {
     throw new Error('No separated .log-row elements found');
   }
 
@@ -64,7 +85,40 @@ const fs = require('fs');
   }
   console.log('✓ Horizontal line separation verified on log rows');
 
-  // 5. Test Switching Container (click Daemon L0)
+  // 4b. Test Multi-select Agent Filtering (L1: Tariq + L2: Haziq + L4: Bridge / Order)
+  console.log('Testing multi-select agent filtering (L1: Tariq + L2: Haziq + L4: Bridge / Order)...');
+  await desktopPage.getByTestId('agent-filter-chip-tariq').click();
+  await desktopPage.getByTestId('agent-filter-chip-haziq').click();
+  await desktopPage.getByTestId('agent-filter-chip-bridge_order').click();
+  await desktopPage.waitForTimeout(300);
+
+  const tariqPressed = await desktopPage.getByTestId('agent-filter-chip-tariq').getAttribute('aria-pressed');
+  const haziqPressed = await desktopPage.getByTestId('agent-filter-chip-haziq').getAttribute('aria-pressed');
+  const bridgePressed = await desktopPage.getByTestId('agent-filter-chip-bridge_order').getAttribute('aria-pressed');
+  if (tariqPressed !== 'true' || haziqPressed !== 'true' || bridgePressed !== 'true') {
+    throw new Error(`Expected Tariq, Haziq, and Bridge/Order chips pressed=true, got tariq=${tariqPressed}, haziq=${haziqPressed}, bridge=${bridgePressed}`);
+  }
+
+  const clearBtn = desktopPage.getByTestId('clear-filters-btn');
+  if ((await clearBtn.count()) === 0) {
+    throw new Error('Expected Clear Filters button to appear when agent filters are active');
+  }
+
+  const filteredRowCount = await logRows.count();
+  const counterText = await desktopPage.getByTestId('logs-counter-header').textContent();
+  console.log(`Filtered rows: ${filteredRowCount}, Counter header: "${counterText}"`);
+  if (!counterText || !counterText.includes(`${filteredRowCount} of`)) {
+    throw new Error(`Counter header '${counterText}' does not reflect filtered row count ${filteredRowCount}`);
+  }
+  for (let i = 0; i < Math.min(filteredRowCount, 10); i++) {
+    const rowMsg = await logRows.nth(i).locator('.log-message-content').textContent();
+    if (!/(\[(?:tariq|haziq|bridgel4|bridge|order)\]|order placed)/i.test(rowMsg || '')) {
+      throw new Error(`Filtered row ${i} does not match Tariq, Haziq, or Bridge/Order: ${rowMsg}`);
+    }
+  }
+  console.log('✓ Multi-select agent filtering and counter update verified');
+
+  // 5. Test Switching Container (click Daemon L0) -> agent chips must disable/dim
   console.log('Testing container switch to Daemon (L0)...');
   await desktopPage.click('text=Daemon (L0)');
   await desktopPage.waitForTimeout(2000);
@@ -72,19 +126,31 @@ const fs = require('fs');
   if (!daemonBody.includes('stock_screener_daemon')) {
     throw new Error('Container switch failed: stock_screener_daemon not active');
   }
-  console.log('✓ Successfully switched container to stock_screener_daemon');
+  const tariqDisabled = await desktopPage.getByTestId('agent-filter-chip-tariq').getAttribute('aria-disabled');
+  if (tariqDisabled !== 'true') {
+    throw new Error(`Expected agent filter chip to be disabled on non-Bridge container, got aria-disabled=${tariqDisabled}`);
+  }
+  console.log('✓ Successfully switched to stock_screener_daemon and verified agent chips disabled');
 
-  // 6. Test Keyword Search Filter
+  // 6. Test Keyword Search Filter + Clear Filters
   console.log('Testing keyword search filter...');
   const searchInput = desktopPage.locator('input[placeholder*="Filter by keyword"]');
   await searchInput.fill('screener');
   await desktopPage.waitForTimeout(1000);
   console.log('✓ Search input filled with "screener"');
 
-  // Clear search and switch back to Bridge
-  await searchInput.fill('');
+  // Switch back to Bridge and click Clear Filters
   await desktopPage.click('text=Bridge (L1-L4)');
   await desktopPage.waitForTimeout(2000);
+  await desktopPage.getByTestId('clear-filters-btn').click();
+  await desktopPage.waitForTimeout(300);
+
+  const allPressedAfterClear = await desktopPage.getByTestId('agent-filter-chip-all').getAttribute('aria-pressed');
+  const searchAfterClear = await searchInput.inputValue();
+  if (allPressedAfterClear !== 'true' || searchAfterClear !== '') {
+    throw new Error(`Clear Filters failed: allPressed=${allPressedAfterClear}, search="${searchAfterClear}"`);
+  }
+  console.log('✓ Clear Filters reset all agent, level, and keyword filters');
 
   // Capture Desktop Screenshot
   const desktopScreenshotPath = '/work/hom415_desktop_logs_verified.png';
