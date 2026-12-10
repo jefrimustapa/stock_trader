@@ -2242,6 +2242,38 @@ class AgentPipeline:
     # =========================================================================
     # Position Exit Execution & L4 Exit Sentinel Daemon
     # =========================================================================
+    def _find_matching_open_exit_order(
+        self,
+        symbol: str,
+        exit_side: str,
+        quantity: int,
+        price: float,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Returns an existing SUBMITTED/PENDING order matching symbol, side, quantity,
+        and 2-decimal rounded price so Exit Sentinel does not cancel and resend identical orders.
+        """
+        if not symbol or not exit_side or quantity <= 0 or price is None:
+            return None
+        target_price = round(float(price), 2)
+        target_qty = int(quantity)
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT order_id, client_order_id, symbol, order_side, quantity, entry_price, status, source
+                FROM paper_orders
+                WHERE symbol = ? AND order_side = ? AND status IN ('SUBMITTED', 'PENDING')
+                ORDER BY id DESC
+                """,
+                (symbol, exit_side),
+            ).fetchall()
+        for row in rows:
+            row_price = row["entry_price"]
+            row_qty = int(row["quantity"] or 0)
+            if row_price is not None and row_qty == target_qty and round(float(row_price), 2) == target_price:
+                return dict(row)
+        return None
+
     def execute_position_exit(
         self,
         symbol: str,
@@ -2319,6 +2351,35 @@ class AgentPipeline:
 
         market_price = _resolve_market_price(quote_price, nominal_price, exit_price)
 
+        existing_match = self._find_matching_open_exit_order(symbol, exit_side, exit_qty, current_price)
+        if existing_match:
+            logger.info(
+                "[AgentPipeline] Skipping %s for %s (%s %d @ $%.2f): matching %s order %s already open.",
+                reason,
+                symbol,
+                exit_side,
+                exit_qty,
+                current_price,
+                existing_match.get("status"),
+                existing_match.get("order_id") or existing_match.get("client_order_id"),
+            )
+            return {
+                "success": True,
+                "skipped": True,
+                "order_id": existing_match.get("order_id"),
+                "client_order_id": existing_match.get("client_order_id"),
+                "symbol": symbol,
+                "order_side": exit_side,
+                "quantity": exit_qty,
+                "exit_price": current_price,
+                "reason": reason,
+                "status": existing_match.get("status"),
+                "message": (
+                    f"Existing {existing_match.get('status')} {exit_side} order "
+                    f"{existing_match.get('order_id')} already matches {exit_qty} shares of {symbol} at ${current_price:.2f}."
+                ),
+            }
+
         client_order_id = f"EXIT-{uuid.uuid4().hex[:8]}"
         exit_sl_price = round(current_price * (1.05 if is_short else 0.95), 2)
         exit_tp_price = round(max(0.01, current_price * (0.90 if is_short else 1.10)), 2)
@@ -2342,7 +2403,10 @@ class AgentPipeline:
                     WHERE symbol = ? AND status IN ('SUBMITTED', 'PENDING')
                 """, (symbol,)).fetchall()
                 for o in open_orders:
-                    self.cancel_paper_order(o["order_id"] or o["client_order_id"])
+                    self.cancel_paper_order(
+                        o["order_id"] or o["client_order_id"],
+                        cancel_reason=f"Auto-cancelled by position exit ({reason})",
+                    )
         except Exception as c_err:
             logger.warning("Error cancelling pending orders for %s: %s", symbol, c_err)
 
@@ -2609,6 +2673,8 @@ class AgentPipeline:
 
             # 0. Mode-specific DAY EOD Time-Exit (15:45 America/New_York) when enforcement is enabled
             if enforce_mode_exit and pos_mode == "DAY" and current_ny.time() >= time(15, 45, 0):
+                if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
+                    continue
                 logger.warning(
                     "EXIT SENTINEL DAY TIME-EXIT (15:45 NY): %s (%s) at %s NY. Executing mandatory EOD %s.",
                     symbol, "SHORT" if is_short else "LONG", current_ny.strftime("%H:%M:%S"), exit_side
@@ -2652,6 +2718,8 @@ class AgentPipeline:
                     trailing_triggered = current_price <= trailing_stop
 
                 if trailing_triggered:
+                    if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
+                        continue
                     logger.warning(
                         "EXIT SENTINEL TRIGGERED: %s (%s) price $%.2f hit Trailing/Break-Even Stop $%.2f. Executing trailing %s.",
                         symbol, "SHORT" if is_short else "LONG", current_price, trailing_stop, exit_side
@@ -2667,6 +2735,8 @@ class AgentPipeline:
 
             # 2. Stop Loss Hit (Pre-TP1) -> 100% full exit
             elif (current_price >= sl_price) if is_short else (current_price <= sl_price):
+                if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
+                    continue
                 logger.warning(
                     "EXIT SENTINEL TRIGGERED: %s (%s) price $%.2f hit Stop Loss $%.2f. Executing full %s.",
                     symbol, "SHORT" if is_short else "LONG", current_price, sl_price, exit_side
@@ -2713,6 +2783,9 @@ class AgentPipeline:
                     )
                     continue
 
+                if self._find_matching_open_exit_order(symbol, exit_side, tp_qty, current_price):
+                    continue
+
                 logger.info(
                     "EXIT SENTINEL TRIGGERED: %s (%s) price $%.2f hit TP1 $%.2f. Executing 50%% TP %s (qty=%d, gross=$%.2f, fee=$%.2f).",
                     symbol, "SHORT" if is_short else "LONG", current_price, tp1_price, exit_side, tp_qty, gross_pnl, rt_fee_actual
@@ -2741,6 +2814,8 @@ class AgentPipeline:
 
             # 4. SWING Mode Volatility Surge (> 2.5x ATR) when enforcement is enabled
             elif enforce_mode_exit and pos_mode == "SWING" and atr > 0 and abs(current_price - cost_price) > (2.5 * atr):
+                if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
+                    continue
                 logger.warning(
                     "EXIT SENTINEL SWING VOLATILITY SURGE (>2.5x ATR): %s (%s) price $%.2f vs cost $%.2f (delta=$%.2f, ATR=$%.2f). Executing %s.",
                     symbol, "SHORT" if is_short else "LONG", current_price, cost_price,
@@ -4151,7 +4226,7 @@ class AgentPipeline:
             },
         }
 
-    def cancel_paper_order(self, order_id_or_client_id: str) -> Dict[str, Any]:
+    def cancel_paper_order(self, order_id_or_client_id: str, cancel_reason: Optional[str] = None) -> Dict[str, Any]:
         """
         Cancels an active paper trading order (SUBMITTED/PENDING) and updates status in SQLite DB.
         """
@@ -4185,7 +4260,8 @@ class AgentPipeline:
                     logger.warning("Broker cancel error for %s: %s", order_id, e)
                     broker_msg = str(e)
 
-            cancel_msg = f"Cancelled by user via dashboard ({broker_msg})" if broker_msg else "Cancelled by user via dashboard"
+            base_reason = cancel_reason.strip() if (cancel_reason and cancel_reason.strip()) else "Cancelled by user via dashboard"
+            cancel_msg = f"{base_reason} ({broker_msg})" if broker_msg else base_reason
             conn.execute(
                 "UPDATE paper_orders SET status = 'CANCELLED', message = ? WHERE id = ?",
                 (cancel_msg, row["id"])
