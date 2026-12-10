@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Box,
   Typography,
@@ -30,6 +30,12 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import { sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
+import {
+  AGENT_FILTER_OPTIONS,
+  toggleAgentSelection,
+  filterLogsByAgents,
+  hasActiveFilters,
+} from '../utils/logAgentFilter';
 
 const CONTAINERS = [
   { id: 'bridge', name: 'stock_mcp_bridge', label: 'Bridge (L1-L4)', desc: 'Agent Pipeline & Sentinel' },
@@ -123,6 +129,7 @@ export function detectAgentTier(message) {
 
 export function LogsPage() {
   const [selectedContainer, setSelectedContainer] = useState('bridge');
+  const [selectedAgents, setSelectedAgents] = useState([]);
   const [tailLimit, setTailLimit] = useState(100);
   const [logLevel, setLogLevel] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
@@ -210,15 +217,39 @@ export function LogsPage() {
     return () => clearInterval(interval);
   }, [autoRefreshInterval, fetchLogs]);
 
+  const filteredLogs = useMemo(
+    () => filterLogsByAgents(logs, selectedAgents, selectedContainer),
+    [logs, selectedAgents, selectedContainer]
+  );
+
+  const isBridgeContainer = selectedContainer === 'bridge';
+  const filtersActive = hasActiveFilters({
+    selectedAgents,
+    logLevel,
+    searchTerm,
+    selectedContainer,
+  });
+
+  const handleToggleAgent = (agentId) => {
+    if (!isBridgeContainer) return;
+    setSelectedAgents((prev) => toggleAgentSelection(prev, agentId));
+  };
+
+  const handleClearFilters = () => {
+    setSelectedAgents([]);
+    setLogLevel('ALL');
+    setSearchTerm('');
+  };
+
   // Auto-scroll to bottom
   useEffect(() => {
     if (autoScroll && consoleEndRef.current) {
       consoleEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [logs, autoScroll]);
+  }, [filteredLogs, autoScroll]);
 
   const handleCopyLogs = () => {
-    const text = logs
+    const text = filteredLogs
       .map((l) => `${l.timestamp || ''} [${l.level}] ${l.message}`)
       .join('\n');
     navigator.clipboard.writeText(text);
@@ -521,83 +552,82 @@ export function LogsPage() {
         </Alert>
       )}
 
-      {/* Agent Tier Legend */}
-      <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+      {/* Interactive Agent Tier Filter Bar */}
+      <Box
+        data-testid="agent-filter-bar"
+        sx={{ mb: 2, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}
+      >
         <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', mr: 0.5 }}>
           AGENT TIERS:
         </Typography>
         <Chip
           size="small"
-          label="L0: ScreenerDaemon"
+          label="All"
+          clickable={isBridgeContainer}
+          disabled={!isBridgeContainer}
+          data-testid="agent-filter-chip-all"
+          aria-disabled={!isBridgeContainer ? 'true' : undefined}
+          aria-pressed={isBridgeContainer && selectedAgents.length === 0}
+          onClick={() => handleToggleAgent('all')}
           sx={{
-            fontSize: '0.7rem',
+            fontSize: '0.72rem',
             fontWeight: 700,
-            color: AGENT_COMPONENT_TIERS.L0.text,
-            backgroundColor: AGENT_COMPONENT_TIERS.L0.bg,
-            border: `1px solid ${AGENT_COMPONENT_TIERS.L0.border}`,
-            height: 22,
+            height: 24,
+            color: selectedAgents.length === 0 ? '#FFFFFF' : '#A1ACB8',
+            backgroundColor: selectedAgents.length === 0 ? sneatTokens.primary.main : 'rgba(161, 172, 184, 0.1)',
+            border: `1px solid ${selectedAgents.length === 0 ? sneatTokens.primary.main : 'rgba(161, 172, 184, 0.3)'}`,
+            opacity: isBridgeContainer ? 1 : 0.45,
+            transition: 'all 0.15s ease',
           }}
         />
-        <Chip
-          size="small"
-          label="L1: Dispatcher / Tariq / Nawwar"
-          sx={{
-            fontSize: '0.7rem',
-            fontWeight: 700,
-            color: AGENT_COMPONENT_TIERS.L1.text,
-            backgroundColor: AGENT_COMPONENT_TIERS.L1.bg,
-            border: `1px solid ${AGENT_COMPONENT_TIERS.L1.border}`,
-            height: 22,
-          }}
-        />
-        <Chip
-          size="small"
-          label="L2: Haziq"
-          sx={{
-            fontSize: '0.7rem',
-            fontWeight: 700,
-            color: AGENT_COMPONENT_TIERS.L2.text,
-            backgroundColor: AGENT_COMPONENT_TIERS.L2.bg,
-            border: `1px solid ${AGENT_COMPONENT_TIERS.L2.border}`,
-            height: 22,
-          }}
-        />
-        <Chip
-          size="small"
-          label="L3: Danial"
-          sx={{
-            fontSize: '0.7rem',
-            fontWeight: 700,
-            color: AGENT_COMPONENT_TIERS.L3.text,
-            backgroundColor: AGENT_COMPONENT_TIERS.L3.bg,
-            border: `1px solid ${AGENT_COMPONENT_TIERS.L3.border}`,
-            height: 22,
-          }}
-        />
-        <Chip
-          size="small"
-          label="L4: Bridge / Order"
-          sx={{
-            fontSize: '0.7rem',
-            fontWeight: 700,
-            color: AGENT_COMPONENT_TIERS.L4.text,
-            backgroundColor: AGENT_COMPONENT_TIERS.L4.bg,
-            border: `1px solid ${AGENT_COMPONENT_TIERS.L4.border}`,
-            height: 22,
-          }}
-        />
-        <Chip
-          size="small"
-          label="Exit Sentinel"
-          sx={{
-            fontSize: '0.7rem',
-            fontWeight: 700,
-            color: AGENT_COMPONENT_TIERS.EXIT_SENTINEL.text,
-            backgroundColor: AGENT_COMPONENT_TIERS.EXIT_SENTINEL.bg,
-            border: `1px solid ${AGENT_COMPONENT_TIERS.EXIT_SENTINEL.border}`,
-            height: 22,
-          }}
-        />
+        {AGENT_FILTER_OPTIONS.map((opt) => {
+          const isSelected = selectedAgents.includes(opt.id);
+          return (
+            <Chip
+              key={opt.id}
+              size="small"
+              label={opt.label}
+              clickable={isBridgeContainer}
+              disabled={!isBridgeContainer}
+              data-testid={`agent-filter-chip-${opt.id}`}
+              aria-disabled={!isBridgeContainer ? 'true' : undefined}
+              aria-pressed={isBridgeContainer && isSelected}
+              onClick={() => handleToggleAgent(opt.id)}
+              sx={{
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                height: 24,
+                color: isSelected ? '#0D1117' : opt.text,
+                backgroundColor: isSelected ? opt.text : opt.bg,
+                border: `1px solid ${isSelected ? opt.text : opt.border}`,
+                opacity: isBridgeContainer ? 1 : 0.45,
+                boxShadow: isSelected && isBridgeContainer ? `0 0 0 1px ${opt.text}` : 'none',
+                transition: 'all 0.15s ease',
+              }}
+            />
+          );
+        })}
+        {filtersActive && (
+          <Button
+            size="small"
+            variant="outlined"
+            color="warning"
+            startIcon={<ClearIcon sx={{ fontSize: 14 }} />}
+            onClick={handleClearFilters}
+            data-testid="clear-filters-btn"
+            sx={{
+              ml: 'auto',
+              height: 24,
+              fontSize: '0.72rem',
+              fontWeight: 600,
+              textTransform: 'none',
+              py: 0,
+              px: 1.25,
+            }}
+          >
+            Clear Filters
+          </Button>
+        )}
       </Box>
 
       {/* Terminal Console View */}
@@ -620,8 +650,8 @@ export function LogsPage() {
               <FiberManualRecordIcon sx={{ fontSize: 12, color: '#FFBD2E' }} />
               <FiberManualRecordIcon sx={{ fontSize: 12, color: '#27C93F' }} />
             </Box>
-            <Typography variant="caption" sx={{ color: '#A1ACB8', fontFamily: 'monospace', fontWeight: 600, ml: 1 }}>
-              {CONTAINERS.find((c) => c.id === selectedContainer)?.name || selectedContainer} &bull; {returnedLines} of {totalLines} lines displayed
+            <Typography variant="caption" data-testid="logs-counter-header" sx={{ color: '#A1ACB8', fontFamily: 'monospace', fontWeight: 600, ml: 1 }}>
+              {CONTAINERS.find((c) => c.id === selectedContainer)?.name || selectedContainer} &bull; {filteredLogs.length} of {totalLines} lines displayed
             </Typography>
           </Box>
 
@@ -677,14 +707,14 @@ export function LogsPage() {
                 Streaming logs from {selectedContainer}...
               </Typography>
             </Box>
-          ) : logs.length === 0 ? (
+          ) : filteredLogs.length === 0 ? (
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 400 }}>
               <Typography variant="body2" sx={{ color: '#8B949E' }}>
                 No log entries matched your filter criteria.
               </Typography>
             </Box>
           ) : (
-            logs.map((item, index) => {
+            filteredLogs.map((item, index) => {
               const levelColor = getLevelColor(item.level);
               const rowTier = detectAgentTier(item.message);
               const borderLeftColor = rowTier ? rowTier.text : '#388bfd';
