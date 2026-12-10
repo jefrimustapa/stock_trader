@@ -14,6 +14,7 @@ import math
 import re
 import sqlite3
 import threading
+import time as time_mod
 import urllib.error
 import urllib.request
 import uuid
@@ -27,7 +28,12 @@ from .config import BridgeConfig
 from .fee_model import MoomooFeeModel
 from .hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price as _resolve_market_price
 from .moomoo_client import get_moomoo_client
-from .paperclip_dispatcher import get_dispatcher, PaperclipDispatcher
+from .paperclip_dispatcher import (
+    get_dispatcher,
+    PaperclipDispatcher,
+    format_agent_tag,
+    format_log_context,
+)
 
 logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
@@ -1629,6 +1635,12 @@ class AgentPipeline:
             monitored_positions_count = len([c for c in cycle_candidates if c.get("flow_type") == "SELL"]) or len(held_positions_dict)
 
         if not cycle_candidates:
+            logger.info(
+                "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] SKIPPED_NO_CANDIDATES %s is_buying_paused=%s watchlist_count=%d",
+                format_log_context(run_id=cycle_id, ticker="N/A"),
+                is_buying_paused,
+                watchlist_candidates_count,
+            )
             return {
                 "cycle_id": cycle_id,
                 "created_at": now_utc.isoformat(),
@@ -1676,6 +1688,14 @@ class AgentPipeline:
             conn.commit()
 
         dispatch_res: Dict[str, Any] = {"skipped": True}
+        ticker_label = ",".join(str(c.get("symbol", "")).strip() for c in cycle_candidates if c.get("symbol")) or "N/A"
+        if is_buying_paused:
+            logger.info(
+                "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] SKIPPED_PAUSE_BUYING %s watchlist_skipped=%d monitored_positions=%d",
+                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                watchlist_candidates_count,
+                monitored_positions_count,
+            )
         if wake_agents and getattr(self, "dispatcher", None):
             try:
                 dispatch_res = self.dispatcher.dispatch_l1_agents(
@@ -1684,8 +1704,18 @@ class AgentPipeline:
                     flow_type=flow_type,
                 )
             except Exception as e:
-                logger.warning("[Dispatcher] Failed to dispatch L1 Paperclip agents: %s", e)
+                logger.error(
+                    "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] FAILURE %s action=dispatch_l1_agents error=%s",
+                    format_log_context(run_id=cycle_id, ticker=ticker_label),
+                    e,
+                )
                 dispatch_res = {"error": str(e)}
+        else:
+            logger.info(
+                "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] SKIPPED_WAKE_DISABLED %s wake_agents=%s",
+                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                wake_agents,
+            )
 
         return {
             "cycle_id": cycle_id,
@@ -1800,6 +1830,16 @@ class AgentPipeline:
             ))
             conn.commit()
 
+        duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
+        logger.info(
+            "%s COMPLETION %s flow_type=%s stage=%s decision=%s",
+            tag,
+            format_log_context(run_id=cycle_id, ticker=ticker_label, duration_ms=duration_ms),
+            flow_type,
+            stage_reached,
+            final_decision,
+        )
+
         return {
             "order_id": order_id,
             "client_order_id": client_order_id,
@@ -1825,29 +1865,72 @@ class AgentPipeline:
         Records a real Paperclip agent's deliberation (Tariq, Nawwar, Haziq, or Danial)
         for a given cycle_id and symbol, and dispatches the next pipeline stage.
         """
-        agent_key = agent.strip().lower()
+        agent_key = str(agent or "").strip().lower()
         if agent_key not in ("tariq", "nawwar", "haziq", "danial"):
             raise ValueError(f"Unsupported agent '{agent}'. Must be one of: tariq, nawwar, haziq, danial.")
 
+        start_ns = time_mod.monotonic_ns()
+        tag = format_agent_tag(agent_key)
         now_utc = datetime.now(timezone.utc)
-        sym = symbol.strip().upper()
-        if not sym.startswith("US.") and "." not in sym:
+        sym = str(symbol or "").strip().upper()
+        if sym and not sym.startswith("US.") and "." not in sym:
             sym = f"US.{sym}"
+        ticker_label = sym or "N/A"
+        corr = format_log_context(run_id=cycle_id, ticker=ticker_label)
+
+        logger.info("%s TRIGGER %s source=deliberation_api", tag, corr)
 
         if getattr(self, "dispatcher", None) and hasattr(self.dispatcher, "update_agent_state"):
             self.dispatcher.update_agent_state(
                 agent_key,
                 status="completed",
-                reason=f"Deliberation submitted for {sym}",
+                reason=f"Deliberation submitted for {ticker_label}",
                 cycle_id=cycle_id,
             )
 
+        try:
+            return self._record_agent_deliberation_body(
+                cycle_id=cycle_id,
+                sym=sym,
+                ticker_label=ticker_label,
+                agent_key=agent_key,
+                tag=tag,
+                analysis=analysis,
+                wake_next=wake_next,
+                now_utc=now_utc,
+                start_ns=start_ns,
+            )
+        except Exception as e:
+            duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
+            logger.error(
+                "%s FAILURE %s error=%s",
+                tag,
+                format_log_context(run_id=cycle_id, ticker=ticker_label, duration_ms=duration_ms),
+                e,
+            )
+            raise
+
+    def _record_agent_deliberation_body(
+        self,
+        cycle_id: str,
+        sym: str,
+        ticker_label: str,
+        agent_key: str,
+        tag: str,
+        analysis: Dict[str, Any],
+        wake_next: bool,
+        now_utc: datetime,
+        start_ns: int,
+    ) -> Dict[str, Any]:
         with self._get_connection() as conn:
             cand_row = conn.execute(
                 "SELECT flow_type, candidate_json FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
                 (cycle_id, sym),
             ).fetchone()
-            candidate = json.loads(cand_row["candidate_json"]) if cand_row else {"symbol": sym}
+            try:
+                candidate = json.loads(cand_row["candidate_json"]) if cand_row else {"symbol": sym}
+            except (ValueError, TypeError) as e:
+                raise ValueError(f"Malformed candidate_json for {ticker_label}: {e}") from e
             flow_type = cand_row["flow_type"] if cand_row else ("SELL" if candidate.get("is_held") and not candidate.get("allow_scale_in") else "BUY")
             mode = str(candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
 
@@ -1866,10 +1949,13 @@ class AgentPipeline:
                 order_id = None
                 client_order_id = f"ORDER-{uuid.uuid4().hex[:8]}"
             else:
-                tariq_data = json.loads(delib_row["tariq_analysis"])
-                nawwar_data = json.loads(delib_row["nawwar_analysis"])
-                haziq_data = json.loads(delib_row["haziq_synthesis"])
-                danial_data = json.loads(delib_row["danial_audit"])
+                try:
+                    tariq_data = json.loads(delib_row["tariq_analysis"])
+                    nawwar_data = json.loads(delib_row["nawwar_analysis"])
+                    haziq_data = json.loads(delib_row["haziq_synthesis"])
+                    danial_data = json.loads(delib_row["danial_audit"])
+                except (ValueError, TypeError) as e:
+                    raise ValueError(f"Malformed deliberation JSON for {ticker_label}: {e}") from e
                 stage_reached = delib_row["stage_reached"]
                 final_decision = delib_row["final_decision"]
                 order_id = delib_row["order_id"]
@@ -1899,6 +1985,11 @@ class AgentPipeline:
                                 cycle_id=cycle_id,
                                 flow_type="SELL",
                             )
+                        else:
+                            logger.info(
+                                "[Haziq] [L2] SKIPPED_HANDOFF %s reason=wake_next_disabled flow_type=SELL",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            )
                     elif l1_passed:
                         stage_reached = "L1_PASSED"
                         final_decision = "PENDING_L2_HAZIQ"
@@ -1912,6 +2003,11 @@ class AgentPipeline:
                                 cycle_id=cycle_id,
                                 flow_type="BUY",
                             )
+                        else:
+                            logger.info(
+                                "[Haziq] [L2] SKIPPED_HANDOFF %s reason=wake_next_disabled flow_type=BUY",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            )
                     else:
                         if not tariq_data.get("passed"):
                             stage_reached = "L1_TECHNICAL"
@@ -1923,6 +2019,11 @@ class AgentPipeline:
                                 if nawwar_data.get("buyout_hard_block")
                                 else "REJECTED_NAWWAR_SENTIMENT_GATE"
                             )
+                        logger.warning(
+                            "[Haziq] [L2] SKIPPED_HANDOFF %s reason=%s",
+                            format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            final_decision,
+                        )
                 else:
                     stage_reached = f"L1_{agent_key.upper()}_RECEIVED"
 
@@ -1964,9 +2065,19 @@ class AgentPipeline:
                                 {"symbol": sym, "candidate": candidate, "haziq": analysis},
                                 cycle_id=cycle_id,
                             )
+                        else:
+                            logger.info(
+                                "[Danial] [L3] SKIPPED_HANDOFF %s reason=wake_next_disabled",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            )
                     else:
                         stage_reached = "L2_STRATEGY"
                         final_decision = "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
+                        logger.warning(
+                            "[Danial] [L3] SKIPPED_HANDOFF %s reason=%s",
+                            format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            final_decision,
+                        )
 
             elif agent_key == "danial":
                 if not analysis.get("passed"):
@@ -1976,6 +2087,11 @@ class AgentPipeline:
                 elif self.get_pause_buying_status():
                     stage_reached = "L4_PAUSE_ABORT"
                     final_decision = "ABORTED_L4_PAUSE_BUYING_ACTIVE"
+                    logger.warning(
+                        "[Danial] [L3] SKIPPED_PAUSE_BUYING %s decision=%s",
+                        format_log_context(run_id=cycle_id, ticker=ticker_label),
+                        final_decision,
+                    )
                 else:
                     conn.execute(
                         "UPDATE simulation_cycles SET passed_l3 = passed_l3 + 1 WHERE cycle_id = ?",
@@ -2070,6 +2186,16 @@ class AgentPipeline:
                         (cycle_id,),
                     )
             conn.commit()
+
+        duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
+        logger.info(
+            "%s COMPLETION %s flow_type=%s stage=%s decision=%s",
+            tag,
+            format_log_context(run_id=cycle_id, ticker=ticker_label, duration_ms=duration_ms),
+            flow_type,
+            stage_reached,
+            final_decision,
+        )
 
         return {
             "status": "OK",
@@ -2248,6 +2374,16 @@ class AgentPipeline:
                 now_utc.isoformat()
             ))
             conn.commit()
+
+        duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
+        logger.info(
+            "%s COMPLETION %s flow_type=%s stage=%s decision=%s",
+            tag,
+            format_log_context(run_id=cycle_id, ticker=ticker_label, duration_ms=duration_ms),
+            flow_type,
+            stage_reached,
+            final_decision,
+        )
 
         return {
             "success": True,

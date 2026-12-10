@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import threading
+import time
 import urllib.request
 import urllib.error
 from contextlib import contextmanager
@@ -36,7 +37,49 @@ AGENT_REGISTRY: Dict[str, Dict[str, str]] = {
     "danial": {"agent_id": DANIAL_AGENT_ID, "name": "Danial", "role": "L3 Risk Gatekeeper"},
 }
 AGENT_ID_TO_KEY: Dict[str, str] = {v["agent_id"]: k for k, v in AGENT_REGISTRY.items()}
+AGENT_LOG_TAGS: Dict[str, str] = {
+    "tariq": "[Tariq] [L1]",
+    "nawwar": "[Nawwar] [L1]",
+    "haziq": "[Haziq] [L2]",
+    "danial": "[Danial] [L3]",
+}
 ACTIVE_REMOTE_STATUSES = {"running", "queued"}
+
+
+def format_agent_tag(agent_key_or_id: Optional[str]) -> str:
+    """Maps an agent key or UUID to its dashboard-compatible bracketed log tag."""
+    raw = str(agent_key_or_id or "").strip()
+    key = AGENT_ID_TO_KEY.get(raw, raw.lower())
+    return AGENT_LOG_TAGS.get(key, "[Dispatcher]")
+
+
+def format_log_context(
+    run_id: Optional[str] = None,
+    ticker: Optional[str] = None,
+    duration_ms: Optional[float] = None,
+) -> str:
+    """Formats standardized run_id, ticker, and optional duration_ms correlation fields."""
+    clean_run_id = str(run_id or "").strip() or "none"
+    clean_ticker = str(ticker or "").strip() or "N/A"
+    parts = [f"run_id={clean_run_id}", f"ticker={clean_ticker}"]
+    if duration_ms is not None:
+        parts.append(f"duration_ms={duration_ms:.2f}")
+    return " ".join(parts)
+
+
+def _extract_ticker_from_context(context: Optional[Dict[str, Any]], ticker: Optional[str] = None) -> str:
+    """Extracts a concise ticker label from explicit ticker or dispatcher context."""
+    if ticker and str(ticker).strip():
+        return str(ticker).strip()
+    if isinstance(context, dict):
+        if context.get("symbol"):
+            return str(context["symbol"]).strip() or "N/A"
+        symbols = context.get("symbols")
+        if isinstance(symbols, list) and symbols:
+            joined = ",".join(str(s).strip() for s in symbols if str(s).strip())
+            if joined:
+                return joined
+    return "N/A"
 
 
 def _extract_http_error_detail(err_body: str, max_len: int = 200) -> str:
@@ -142,8 +185,16 @@ class PaperclipDispatcher:
             if paperclip_status is not None:
                 entry["paperclip_status"] = paperclip_status
 
-    def get_agent_status(self, agent_id: str, timeout: float = 4.0) -> Dict[str, Any]:
+    def get_agent_status(
+        self,
+        agent_id: str,
+        timeout: float = 4.0,
+        cycle_id: Optional[str] = None,
+        ticker: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Queries Paperclip GET /api/agents/:agentId for live agent run state."""
+        tag = format_agent_tag(agent_id)
+        corr = format_log_context(run_id=cycle_id or self.run_id, ticker=ticker)
         if not self.api_key:
             return {"status": "unknown", "agent_id": agent_id, "reason": "No API key"}
         url = f"{self.api_url}/api/agents/{agent_id}"
@@ -165,8 +216,32 @@ class PaperclipDispatcher:
                     "name": data.get("name"),
                     "last_heartbeat_at": data.get("lastHeartbeatAt"),
                 }
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")
+            detail = _extract_http_error_detail(err_body)
+            logger.warning(
+                "[Dispatcher] %s FAILURE %s action=status_check http_status=%s detail=%s",
+                tag,
+                corr,
+                e.code,
+                detail or e.reason,
+            )
+            return {"status": "unknown", "agent_id": agent_id, "error": f"HTTP {e.code}"}
+        except (ValueError, TypeError) as e:
+            logger.warning(
+                "[Dispatcher] %s FAILURE %s action=status_check error=malformed_json detail=%s",
+                tag,
+                corr,
+                e,
+            )
+            return {"status": "unknown", "agent_id": agent_id, "error": str(e)}
         except Exception as e:
-            logger.warning("[Dispatcher] Failed to query Paperclip status for agent %s: %s", agent_id, e)
+            logger.warning(
+                "[Dispatcher] %s FAILURE %s action=status_check error=%s",
+                tag,
+                corr,
+                e,
+            )
             return {"status": "unknown", "agent_id": agent_id, "error": str(e)}
 
     def get_agent_states(self, refresh_remote: bool = False) -> Dict[str, Dict[str, Any]]:
@@ -188,15 +263,22 @@ class PaperclipDispatcher:
         with self._lock:
             return {k: dict(v) for k, v in self._agent_states.items()}
 
-    def _skip_if_remote_active(self, agent_id: str, cycle_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def _skip_if_remote_active(
+        self,
+        agent_id: str,
+        cycle_id: Optional[str] = None,
+        ticker: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Checks Paperclip remote status and returns SKIPPED_RUNNING dict if agent is running or queued."""
         if not self.api_key:
             return None
-        remote_info = self.get_agent_status(agent_id)
+        tag = format_agent_tag(agent_id)
+        corr = format_log_context(run_id=cycle_id or self.run_id, ticker=ticker)
+        remote_info = self.get_agent_status(agent_id, cycle_id=cycle_id, ticker=ticker)
         remote_status = remote_info.get("status", "unknown")
         if remote_status in ACTIVE_REMOTE_STATUSES:
             msg = f"Skipped: Paperclip agent is currently {remote_status}"
-            logger.info("[Dispatcher] Agent %s is %s on Paperclip; skipping wake.", agent_id, remote_status)
+            logger.info("[Dispatcher] %s SKIPPED_RUNNING %s remote_status=%s", tag, corr, remote_status)
             self.update_agent_state(
                 agent_id,
                 status="skipped_running",
@@ -263,15 +345,26 @@ class PaperclipDispatcher:
         cycle_id: Optional[str] = None,
         priority: str = "medium",
         timeout: float = 10.0,
+        ticker: Optional[str] = None,
+        emit_trigger: bool = True,
     ) -> Dict[str, Any]:
         """
         Creates a Paperclip issue assigned to `agent_id` with status='todo'.
         Paperclip automatically wakes the assignee with PAPERCLIP_TASK_ID and
         PAPERCLIP_WAKE_REASON=issue_assigned so the agent receives actionable task context.
         """
+        tag = format_agent_tag(agent_id)
+        effective_run_id = cycle_id or self.run_id or "none"
+        corr = format_log_context(run_id=effective_run_id, ticker=ticker)
+
+        if emit_trigger:
+            logger.info("[Dispatcher] %s TRIGGER %s source=create_agent_task", tag, corr)
+
         if not self.api_key:
+            logger.warning("[Dispatcher] %s SKIPPED_NO_API_KEY %s reason=PAPERCLIP_API_KEY_missing", tag, corr)
             return {"status": "SKIPPED", "agent_id": agent_id, "reason": "No API key"}
         if not self.company_id:
+            logger.error("[Dispatcher] %s FAILURE %s error=no_company_id", tag, corr)
             return {"status": "ERROR", "agent_id": agent_id, "reason": "No PAPERCLIP_COMPANY_ID configured"}
 
         url = f"{self.api_url}/api/companies/{self.company_id}/issues"
@@ -294,19 +387,21 @@ class PaperclipDispatcher:
 
         payload = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        start_ns = time.monotonic_ns()
 
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8") if getattr(resp, "length", None) != 0 else ""
                 resp_data = json.loads(raw) if raw else {}
+                duration_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
                 issue_id = resp_data.get("id")
                 identifier = resp_data.get("identifier")
                 logger.info(
-                    "Created Paperclip task %s (%s) for agent %s (cycle=%s)",
+                    "[Dispatcher] %s COMPLETION %s status=SUCCESS issue=%s title=%s",
+                    tag,
+                    format_log_context(run_id=effective_run_id, ticker=ticker, duration_ms=duration_ms),
                     identifier or issue_id or "unknown",
                     title,
-                    agent_id,
-                    cycle_id or "adhoc",
                 )
                 self.update_agent_state(
                     agent_id,
@@ -323,17 +418,40 @@ class PaperclipDispatcher:
                     "response": resp_data,
                 }
         except urllib.error.HTTPError as e:
+            duration_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
             err_body = e.read().decode("utf-8", errors="replace")
             detail = _extract_http_error_detail(err_body)
             reason = f"HTTP {e.code}: {detail}" if detail else f"HTTP {e.code}"
-            logger.error("HTTP error creating task for agent %s: %s %s", agent_id, e.code, err_body)
+            logger.error(
+                "[Dispatcher] %s FAILURE %s action=create_agent_task http_status=%s reason=%s",
+                tag,
+                format_log_context(run_id=effective_run_id, ticker=ticker, duration_ms=duration_ms),
+                e.code,
+                reason,
+            )
             self.update_agent_state(agent_id, status="error", reason=reason, cycle_id=cycle_id)
             result: Dict[str, Any] = {"status": "ERROR", "agent_id": agent_id, "code": e.code, "reason": reason}
             if detail:
                 result["detail"] = detail
             return result
+        except (ValueError, TypeError) as e:
+            duration_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+            logger.error(
+                "[Dispatcher] %s FAILURE %s action=create_agent_task error=malformed_json detail=%s",
+                tag,
+                format_log_context(run_id=effective_run_id, ticker=ticker, duration_ms=duration_ms),
+                e,
+            )
+            self.update_agent_state(agent_id, status="error", reason=f"Malformed JSON: {e}", cycle_id=cycle_id)
+            return {"status": "ERROR", "agent_id": agent_id, "error": f"Malformed JSON: {e}"}
         except Exception as e:
-            logger.error("Failed to create Paperclip task for agent %s: %s", agent_id, e)
+            duration_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+            logger.error(
+                "[Dispatcher] %s FAILURE %s action=create_agent_task error=%s",
+                tag,
+                format_log_context(run_id=effective_run_id, ticker=ticker, duration_ms=duration_ms),
+                e,
+            )
             self.update_agent_state(agent_id, status="error", reason=str(e), cycle_id=cycle_id)
             return {"status": "ERROR", "agent_id": agent_id, "error": str(e)}
 
@@ -347,6 +465,7 @@ class PaperclipDispatcher:
         task_title: Optional[str] = None,
         task_description: Optional[str] = None,
         task_priority: str = "medium",
+        ticker: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Wakes the specified Paperclip agent.
@@ -355,10 +474,17 @@ class PaperclipDispatcher:
         instead of a contextless ctx:none heartbeat. Otherwise calls heartbeat/invoke.
         """
         cycle_id = (context or {}).get("cycle_id")
+        effective_run_id = cycle_id or self.run_id or "none"
+        effective_ticker = _extract_ticker_from_context(context, ticker=ticker)
+        tag = format_agent_tag(agent_id)
+        corr = format_log_context(run_id=effective_run_id, ticker=effective_ticker)
+
+        logger.info("[Dispatcher] %s TRIGGER %s source=%s", tag, corr, reason)
+
         if check_in_flight:
             with self._lock:
                 if agent_id in self._in_flight_agents:
-                    logger.info("[Dispatcher] Agent %s is already in-flight; skipping duplicate trigger.", agent_id)
+                    logger.warning("[Dispatcher] %s SKIPPED_IN_FLIGHT %s reason=already_in_flight", tag, corr)
                     return {
                         "status": "IN_PROGRESS_SKIPPED",
                         "agent_id": agent_id,
@@ -371,15 +497,15 @@ class PaperclipDispatcher:
 
         try:
             if not self.api_key:
-                logger.warning("PAPERCLIP_API_KEY not configured; skipping remote agent wake for %s", agent_id)
+                logger.warning("[Dispatcher] %s SKIPPED_NO_API_KEY %s reason=PAPERCLIP_API_KEY_missing", tag, corr)
                 return {"status": "SKIPPED", "agent_id": agent_id, "reason": "No API key"}
 
             if check_remote_status:
-                remote_info = self.get_agent_status(agent_id)
+                remote_info = self.get_agent_status(agent_id, cycle_id=cycle_id, ticker=effective_ticker)
                 remote_status = remote_info.get("status", "unknown")
                 if remote_status in ACTIVE_REMOTE_STATUSES:
                     msg = f"Skipped: Paperclip agent is currently {remote_status}"
-                    logger.info("[Dispatcher] Agent %s is %s on Paperclip; skipping wake.", agent_id, remote_status)
+                    logger.info("[Dispatcher] %s SKIPPED_RUNNING %s remote_status=%s", tag, corr, remote_status)
                     self.update_agent_state(
                         agent_id,
                         status="skipped_running",
@@ -401,6 +527,8 @@ class PaperclipDispatcher:
                     description=task_description,
                     cycle_id=cycle_id,
                     priority=task_priority,
+                    ticker=effective_ticker,
+                    emit_trigger=False,
                 )
 
             url = f"{self.api_url}/api/agents/{agent_id}/heartbeat/invoke"
@@ -416,11 +544,19 @@ class PaperclipDispatcher:
                 body["context"] = context
             payload = json.dumps(body).encode("utf-8")
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+            start_ns = time.monotonic_ns()
 
             try:
                 with urllib.request.urlopen(req, timeout=10.0) as resp:
-                    resp_data = json.loads(resp.read().decode("utf-8")) if resp.length else {}
-                    logger.info("Successfully invoked agent heartbeat for %s: %s", agent_id, resp.status)
+                    raw = resp.read().decode("utf-8") if getattr(resp, "length", None) != 0 else ""
+                    resp_data = json.loads(raw) if raw else {}
+                    duration_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+                    logger.info(
+                        "[Dispatcher] %s COMPLETION %s status=SUCCESS http_status=%s",
+                        tag,
+                        format_log_context(run_id=effective_run_id, ticker=effective_ticker, duration_ms=duration_ms),
+                        resp.status,
+                    )
                     self.update_agent_state(
                         agent_id,
                         status="triggered",
@@ -430,10 +566,17 @@ class PaperclipDispatcher:
                     )
                     return {"status": "SUCCESS", "agent_id": agent_id, "response": resp_data}
             except urllib.error.HTTPError as e:
+                duration_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
                 err_body = e.read().decode("utf-8", errors="replace")
                 detail = _extract_http_error_detail(err_body)
                 reason = f"HTTP {e.code}: {detail}" if detail else f"HTTP {e.code}"
-                logger.error("HTTP error invoking heartbeat for agent %s: %s %s", agent_id, e.code, err_body)
+                logger.error(
+                    "[Dispatcher] %s FAILURE %s action=heartbeat_invoke http_status=%s reason=%s",
+                    tag,
+                    format_log_context(run_id=effective_run_id, ticker=effective_ticker, duration_ms=duration_ms),
+                    e.code,
+                    reason,
+                )
                 self.update_agent_state(
                     agent_id,
                     status="error",
@@ -449,8 +592,29 @@ class PaperclipDispatcher:
                 if detail:
                     result["detail"] = detail
                 return result
+            except (ValueError, TypeError) as e:
+                duration_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+                logger.error(
+                    "[Dispatcher] %s FAILURE %s action=heartbeat_invoke error=malformed_json detail=%s",
+                    tag,
+                    format_log_context(run_id=effective_run_id, ticker=effective_ticker, duration_ms=duration_ms),
+                    e,
+                )
+                self.update_agent_state(
+                    agent_id,
+                    status="error",
+                    reason=f"Malformed JSON: {e}",
+                    cycle_id=cycle_id,
+                )
+                return {"status": "ERROR", "agent_id": agent_id, "error": f"Malformed JSON: {e}"}
             except Exception as e:
-                logger.error("Failed to invoke agent heartbeat for %s: %s", agent_id, e)
+                duration_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+                logger.error(
+                    "[Dispatcher] %s FAILURE %s action=heartbeat_invoke error=%s",
+                    tag,
+                    format_log_context(run_id=effective_run_id, ticker=effective_ticker, duration_ms=duration_ms),
+                    e,
+                )
                 self.update_agent_state(
                     agent_id,
                     status="error",
@@ -608,10 +772,23 @@ class PaperclipDispatcher:
         """
         Wakes L1 Tariq and L1 Nawwar in parallel to evaluate candidates (Buying or Selling) on-demand.
         """
-        symbols = [c.get("symbol") for c in candidates if c.get("symbol")]
+        symbols = [str(c.get("symbol")).strip() for c in candidates if c.get("symbol")]
+        ticker_label = ",".join(symbols) if symbols else "N/A"
+        effective_run_id = cycle_id or self.run_id or "none"
+        corr = format_log_context(run_id=effective_run_id, ticker=ticker_label)
+
+        if not candidates:
+            logger.warning(
+                "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] SKIPPED_EMPTY_CANDIDATES %s flow_type=%s",
+                corr,
+                flow_type,
+            )
+
         logger.info(
-            "[Dispatcher] Dispatching on-demand L1 %s analysis for %d candidates (cycle=%s) to Tariq & Nawwar...",
-            flow_type, len(candidates), cycle_id or "adhoc"
+            "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] Dispatching L1 %s analysis for %d candidates %s",
+            flow_type,
+            len(candidates),
+            corr,
         )
         ctx = {
             "cycle_id": cycle_id,
@@ -619,18 +796,25 @@ class PaperclipDispatcher:
             "symbols": symbols,
         } if cycle_id else None
 
-        tariq_kwargs: Dict[str, Any] = {"context": ctx} if ctx else {}
-        nawwar_kwargs: Dict[str, Any] = {"context": ctx} if ctx else {}
+        tariq_kwargs: Dict[str, Any] = {"ticker": ticker_label}
+        nawwar_kwargs: Dict[str, Any] = {"ticker": ticker_label}
+        if ctx:
+            tariq_kwargs["context"] = ctx
+            nawwar_kwargs["context"] = ctx
         if cycle_id:
             t_title, t_desc = self._build_l1_task_spec("tariq", cycle_id, flow_type, symbols)
             n_title, n_desc = self._build_l1_task_spec("nawwar", cycle_id, flow_type, symbols)
             tariq_kwargs.update({"task_title": t_title, "task_description": t_desc})
             nawwar_kwargs.update({"task_title": n_title, "task_description": n_desc})
 
-        res_tariq = self._skip_if_remote_active(TARIQ_AGENT_ID, cycle_id=cycle_id) or self.invoke_agent_heartbeat(
+        res_tariq = self._skip_if_remote_active(
+            TARIQ_AGENT_ID, cycle_id=cycle_id, ticker=ticker_label
+        ) or self.invoke_agent_heartbeat(
             TARIQ_AGENT_ID, reason="l1_technical_analysis", **tariq_kwargs
         )
-        res_nawwar = self._skip_if_remote_active(NAWWAR_AGENT_ID, cycle_id=cycle_id) or self.invoke_agent_heartbeat(
+        res_nawwar = self._skip_if_remote_active(
+            NAWWAR_AGENT_ID, cycle_id=cycle_id, ticker=ticker_label
+        ) or self.invoke_agent_heartbeat(
             NAWWAR_AGENT_ID, reason="l1_sentiment_analysis", **nawwar_kwargs
         )
         return {
@@ -650,21 +834,31 @@ class PaperclipDispatcher:
         Called when L1 technical (Tariq) and sentiment (Nawwar) analyses are complete.
         Aggregates candidate evaluations into a single batch and wakes L2 Haziq (Portfolio Lead / Trader).
         """
-        symbols = [e.get("symbol") for e in l1_evaluations if e.get("symbol")]
+        symbols = [str(e.get("symbol")).strip() for e in l1_evaluations if e.get("symbol")]
+        ticker_label = ",".join(symbols) if symbols else "N/A"
+        effective_run_id = cycle_id or self.run_id or "none"
+        corr = format_log_context(run_id=effective_run_id, ticker=ticker_label)
+
         logger.info(
-            "[Dispatcher] Aggregating %d L1 %s evaluations (cycle=%s) and waking L2 Haziq in batch...",
-            len(l1_evaluations), flow_type, cycle_id or "adhoc"
+            "[Dispatcher] [Haziq] [L2] Aggregating %d L1 %s evaluations and waking L2 Haziq %s",
+            len(l1_evaluations),
+            flow_type,
+            corr,
         )
         ctx = {
             "cycle_id": cycle_id,
             "flow_type": flow_type,
             "symbols": symbols,
         } if cycle_id else None
-        kwargs: Dict[str, Any] = {"context": ctx} if ctx else {}
+        kwargs: Dict[str, Any] = {"ticker": ticker_label}
+        if ctx:
+            kwargs["context"] = ctx
         if cycle_id:
             h_title, h_desc = self._build_l2_task_spec(cycle_id, flow_type, symbols, l1_evaluations)
             kwargs.update({"task_title": h_title, "task_description": h_desc})
-        res_haziq = self._skip_if_remote_active(HAZIQ_AGENT_ID, cycle_id=cycle_id) or self.invoke_agent_heartbeat(
+        res_haziq = self._skip_if_remote_active(
+            HAZIQ_AGENT_ID, cycle_id=cycle_id, ticker=ticker_label
+        ) or self.invoke_agent_heartbeat(
             HAZIQ_AGENT_ID, reason="l2_portfolio_synthesis", **kwargs
         )
         return {
@@ -683,14 +877,23 @@ class PaperclipDispatcher:
         Called by Haziq once BUY trade decision (candidate selection, position sizing, SL/TP)
         is finalized. Hands off order proposal to L3 Danial for hard-rules compliance audit.
         """
-        symbol = order_proposal.get("symbol", "UNKNOWN")
-        logger.info("[Haziq -> Danial] Handoff order proposal for %s (cycle=%s) to Danial for Hard Rules audit...", symbol, cycle_id or "adhoc")
+        symbol = str(order_proposal.get("symbol") or "").strip() or "UNKNOWN"
+        effective_run_id = cycle_id or self.run_id or "none"
+        corr = format_log_context(run_id=effective_run_id, ticker=symbol)
+        logger.info(
+            "[Dispatcher] [Haziq] [L2] [Danial] [L3] Handoff order proposal to Danial %s",
+            corr,
+        )
         ctx = {"cycle_id": cycle_id, "symbol": symbol, "flow_type": "BUY"} if cycle_id else None
-        kwargs: Dict[str, Any] = {"context": ctx} if ctx else {}
+        kwargs: Dict[str, Any] = {"ticker": symbol}
+        if ctx:
+            kwargs["context"] = ctx
         if cycle_id:
             d_title, d_desc = self._build_l3_task_spec(cycle_id, symbol, order_proposal)
             kwargs.update({"task_title": d_title, "task_description": d_desc})
-        res_danial = self._skip_if_remote_active(DANIAL_AGENT_ID, cycle_id=cycle_id) or self.invoke_agent_heartbeat(
+        res_danial = self._skip_if_remote_active(
+            DANIAL_AGENT_ID, cycle_id=cycle_id, ticker=symbol
+        ) or self.invoke_agent_heartbeat(
             DANIAL_AGENT_ID, reason="l3_risk_compliance_audit", **kwargs
         )
         return {
