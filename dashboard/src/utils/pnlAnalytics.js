@@ -1,0 +1,459 @@
+/**
+ * pnlAnalytics.js
+ * Pure calculation, filtering, aggregation, sorting, and CSV export helpers
+ * for the Profit & Loss (P/L) Analytics page (HOM-661 / HOM-662).
+ */
+
+const NY_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function toNyDateString(input) {
+  if (!input) return null;
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return null;
+  return NY_DATE_FORMATTER.format(d); // YYYY-MM-DD
+}
+
+export function normalizeSymbol(symbol) {
+  const s = String(symbol || '').trim().toUpperCase();
+  if (!s) return '';
+  return s.includes('.') ? s : `US.${s}`;
+}
+
+export function getTradeNetPnl(trade) {
+  const val = Number(trade?.net_realized_pnl_usd ?? trade?.realized_pnl_usd ?? 0);
+  return Number.isFinite(val) ? val : 0;
+}
+
+export function getTradeNetPnlPct(trade) {
+  const val = Number(trade?.net_realized_pnl_pct ?? trade?.realized_pnl_pct ?? 0);
+  return Number.isFinite(val) ? val : 0;
+}
+
+export function getTradeEntryPrice(trade) {
+  const side = String(trade?.side || 'LONG').toUpperCase();
+  const raw = side === 'SHORT' ? trade?.sell_price : trade?.buy_price;
+  const val = Number(raw ?? 0);
+  return Number.isFinite(val) ? val : 0;
+}
+
+export function getTradeExitPrice(trade) {
+  const side = String(trade?.side || 'LONG').toUpperCase();
+  const raw = side === 'SHORT' ? trade?.buy_price : trade?.sell_price;
+  const val = Number(raw ?? 0);
+  return Number.isFinite(val) ? val : 0;
+}
+
+export function getTradeMode(trade) {
+  const raw = String(trade?.trading_mode || 'DAY').trim().toUpperCase();
+  return raw === 'SWING' ? 'SWING' : 'DAY';
+}
+
+export function getTradeSourceCategory(trade) {
+  if (trade?.source_category) {
+    const cat = String(trade.source_category).trim().toUpperCase();
+    if (cat === 'MANUAL' || cat === 'AUTOMATED') return cat;
+  }
+  const src = String(trade?.source || '').toUpperCase();
+  return src.includes('MANUAL') || src.includes('MOOMOO_SYNC') ? 'MANUAL' : 'AUTOMATED';
+}
+
+export function getTradeExitTrigger(trade) {
+  if (trade?.exit_trigger) return String(trade.exit_trigger);
+  const src = String(trade?.source || '').toUpperCase();
+  const msg = String(trade?.message || '').toUpperCase();
+  if (src.includes('CHANDELIER') || msg.includes('CHANDELIER') || src.includes('TRAILING') || msg.includes('TRAILING')) {
+    return 'Chandelier Trailing Stop';
+  }
+  if (src.includes('TAKE_PROFIT') || msg.includes('TAKE PROFIT') || msg.includes('TP1') || msg.includes('TP2')) {
+    return 'Take Profit';
+  }
+  if (src.includes('STOP_LOSS') || msg.includes('STOP LOSS')) {
+    return 'Stop Loss';
+  }
+  if (src.includes('EARLY_EXIT') || msg.includes('EARLY THREAT')) {
+    return 'Early Threat Exit';
+  }
+  if (src.includes('MANUAL') || msg.includes('MANUAL')) {
+    return 'Manual Exit';
+  }
+  if (src.includes('RECONCILED')) {
+    return 'Broker Reconciled';
+  }
+  return 'Agent Exit';
+}
+
+export function getDateRangeBounds(preset = 'ALL', customStart = '', customEnd = '', now = new Date()) {
+  const normalizedPreset = String(preset || 'ALL').trim().toUpperCase();
+  const todayStr = toNyDateString(now);
+
+  if (normalizedPreset === 'ALL' || !todayStr) {
+    return { start: null, end: null, invalid: false };
+  }
+
+  if (normalizedPreset === 'TODAY') {
+    return { start: todayStr, end: todayStr, invalid: false };
+  }
+
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const baseUtc = new Date(Date.UTC(y, m - 1, d));
+
+  if (normalizedPreset === '7D') {
+    const startDt = new Date(baseUtc);
+    startDt.setUTCDate(startDt.getUTCDate() - 6);
+    return { start: startDt.toISOString().slice(0, 10), end: todayStr, invalid: false };
+  }
+
+  if (normalizedPreset === '30D') {
+    const startDt = new Date(baseUtc);
+    startDt.setUTCDate(startDt.getUTCDate() - 29);
+    return { start: startDt.toISOString().slice(0, 10), end: todayStr, invalid: false };
+  }
+
+  if (normalizedPreset === 'MTD') {
+    return { start: `${todayStr.slice(0, 7)}-01`, end: todayStr, invalid: false };
+  }
+
+  if (normalizedPreset === 'YTD') {
+    return { start: `${todayStr.slice(0, 4)}-01-01`, end: todayStr, invalid: false };
+  }
+
+  if (normalizedPreset === 'CUSTOM') {
+    const s = customStart ? String(customStart).trim().slice(0, 10) : null;
+    const e = customEnd ? String(customEnd).trim().slice(0, 10) : null;
+    if (s && e && s > e) {
+      return { start: s, end: e, invalid: true };
+    }
+    return { start: s, end: e, invalid: false };
+  }
+
+  return { start: null, end: null, invalid: false };
+}
+
+export function filterTrades(trades = [], filters = {}, now = new Date()) {
+  if (!Array.isArray(trades) || trades.length === 0) return [];
+
+  const {
+    datePreset = 'ALL',
+    customStart = '',
+    customEnd = '',
+    symbols = [],
+    mode = 'ALL',
+    source = 'ALL',
+    outcome = 'ALL',
+  } = filters;
+
+  const bounds = getDateRangeBounds(datePreset, customStart, customEnd, now);
+  if (bounds.invalid) return [];
+
+  const symbolSet = new Set(
+    (Array.isArray(symbols) ? symbols : [])
+      .map((s) => normalizeSymbol(s))
+      .filter(Boolean)
+  );
+  const modeFilter = String(mode || 'ALL').trim().toUpperCase();
+  const sourceFilter = String(source || 'ALL').trim().toUpperCase();
+  const outcomeFilter = String(outcome || 'ALL').trim().toUpperCase();
+
+  return trades.filter((t) => {
+    // 1. Date range filter (by NY exit date)
+    if (bounds.start || bounds.end) {
+      const exitNy = toNyDateString(t?.exit_date || t?.entry_date);
+      if (!exitNy) return false;
+      if (bounds.start && exitNy < bounds.start) return false;
+      if (bounds.end && exitNy > bounds.end) return false;
+    }
+
+    // 2. Symbol multi-select filter
+    if (symbolSet.size > 0) {
+      const tradeSym = normalizeSymbol(t?.symbol);
+      if (!symbolSet.has(tradeSym)) return false;
+    }
+
+    // 3. Mode filter (DAY / SWING)
+    if (modeFilter !== 'ALL') {
+      if (getTradeMode(t) !== modeFilter) return false;
+    }
+
+    // 4. Source filter (AUTOMATED / MANUAL)
+    if (sourceFilter !== 'ALL') {
+      if (getTradeSourceCategory(t) !== sourceFilter) return false;
+    }
+
+    // 5. Outcome filter (WINNERS / LOSERS)
+    if (outcomeFilter === 'WINNERS' || outcomeFilter === 'WIN') {
+      if (getTradeNetPnl(t) <= 0) return false;
+    } else if (outcomeFilter === 'LOSERS' || outcomeFilter === 'LOSS') {
+      if (getTradeNetPnl(t) >= 0) return false;
+    }
+
+    return true;
+  });
+}
+
+export function computeKpis(trades = [], unrealizedData = {}) {
+  const list = Array.isArray(trades) ? trades : [];
+  let netRealizedPnl = 0;
+  let totalCostBasis = 0;
+  let totalFees = 0;
+  let grossProfit = 0;
+  let grossLoss = 0;
+  let winnersCount = 0;
+  let losersCount = 0;
+  let evenCount = 0;
+
+  for (const t of list) {
+    const net = getTradeNetPnl(t);
+    const cost = Number(t?.total_cost || 0);
+    const fees = Number(t?.fees_usd || 0);
+    netRealizedPnl += net;
+    if (Number.isFinite(cost) && cost > 0) totalCostBasis += cost;
+    if (Number.isFinite(fees) && fees > 0) totalFees += fees;
+
+    if (net > 0) {
+      winnersCount += 1;
+      grossProfit += net;
+    } else if (net < 0) {
+      losersCount += 1;
+      grossLoss += Math.abs(net);
+    } else {
+      evenCount += 1;
+    }
+  }
+
+  const totalTrades = list.length;
+  const netRealizedPnlPct = totalCostBasis > 0 ? (netRealizedPnl / totalCostBasis) * 100 : 0;
+  const winRate = totalTrades > 0 ? (winnersCount / totalTrades) * 100 : 0;
+  const profitFactor =
+    grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? Infinity : 0;
+  const avgWin = winnersCount > 0 ? grossProfit / winnersCount : 0;
+  const avgLoss = losersCount > 0 ? grossLoss / losersCount : 0;
+  const riskRewardRatio =
+    avgLoss > 0 ? avgWin / avgLoss : avgWin > 0 ? Infinity : 0;
+
+  const unrealizedPnl = Number(
+    unrealizedData?.total_net_pl ?? unrealizedData?.total_unrealized_pl ?? 0
+  );
+  const unrealizedPnlPct = Number(
+    unrealizedData?.total_net_pl_pct ?? unrealizedData?.total_pl_pct ?? 0
+  );
+  const openPositionsCount = Number(unrealizedData?.position_count ?? 0);
+
+  return {
+    netRealizedPnl: Number(netRealizedPnl.toFixed(2)),
+    netRealizedPnlPct: Number(netRealizedPnlPct.toFixed(2)),
+    unrealizedPnl: Number.isFinite(unrealizedPnl) ? Number(unrealizedPnl.toFixed(2)) : 0,
+    unrealizedPnlPct: Number.isFinite(unrealizedPnlPct) ? Number(unrealizedPnlPct.toFixed(2)) : 0,
+    openPositionsCount: Number.isFinite(openPositionsCount) ? openPositionsCount : 0,
+    winRate: Number(winRate.toFixed(1)),
+    profitFactor: Number.isFinite(profitFactor) ? Number(profitFactor.toFixed(2)) : profitFactor,
+    avgWin: Number(avgWin.toFixed(2)),
+    avgLoss: Number(avgLoss.toFixed(2)),
+    riskRewardRatio: Number.isFinite(riskRewardRatio) ? Number(riskRewardRatio.toFixed(2)) : riskRewardRatio,
+    totalTrades,
+    winnersCount,
+    losersCount,
+    evenCount,
+    grossProfit: Number(grossProfit.toFixed(2)),
+    grossLoss: Number(grossLoss.toFixed(2)),
+    totalFees: Number(totalFees.toFixed(2)),
+  };
+}
+
+export function buildEquityCurve(trades = []) {
+  if (!Array.isArray(trades) || trades.length === 0) return [];
+
+  const sorted = [...trades].sort((a, b) => {
+    const ta = new Date(a?.exit_date || a?.entry_date || 0).getTime();
+    const tb = new Date(b?.exit_date || b?.entry_date || 0).getTime();
+    if (ta !== tb) return ta - tb;
+    return String(a?.id || '').localeCompare(String(b?.id || ''));
+  });
+
+  let cumulative = 0;
+  let lastTs = 0;
+  return sorted.map((t, idx) => {
+    const net = getTradeNetPnl(t);
+    cumulative = Number((cumulative + net).toFixed(2));
+    const rawMs = new Date(t?.exit_date || t?.entry_date || 0).getTime();
+    let tsSec = Number.isFinite(rawMs) && rawMs > 0 ? Math.floor(rawMs / 1000) : 1700000000 + idx;
+    if (tsSec <= lastTs) {
+      tsSec = lastTs + 1;
+    }
+    lastTs = tsSec;
+
+    return {
+      time: tsSec,
+      value: cumulative,
+      tradePnl: Number(net.toFixed(2)),
+      symbol: t?.symbol || '',
+      dateLabel: toNyDateString(t?.exit_date || t?.entry_date) || '',
+    };
+  });
+}
+
+export function buildPeriodPnlSeries(trades = [], granularity = 'daily') {
+  if (!Array.isArray(trades) || trades.length === 0) return [];
+  const isMonthly = String(granularity).toLowerCase() === 'monthly';
+  const map = new Map();
+
+  for (const t of trades) {
+    const nyDate = toNyDateString(t?.exit_date || t?.entry_date);
+    if (!nyDate) continue;
+    const key = isMonthly ? nyDate.slice(0, 7) : nyDate;
+    const net = getTradeNetPnl(t);
+    const cur = map.get(key) || { period: key, pnl: 0, tradesCount: 0, wins: 0, losses: 0 };
+    cur.pnl = Number((cur.pnl + net).toFixed(2));
+    cur.tradesCount += 1;
+    if (net > 0) cur.wins += 1;
+    else if (net < 0) cur.losses += 1;
+    map.set(key, cur);
+  }
+
+  return Array.from(map.values()).sort((a, b) => a.period.localeCompare(b.period));
+}
+
+export function buildSymbolPnlRanking(trades = []) {
+  if (!Array.isArray(trades) || trades.length === 0) return [];
+  const map = new Map();
+
+  for (const t of trades) {
+    const sym = normalizeSymbol(t?.symbol) || 'UNKNOWN';
+    const net = getTradeNetPnl(t);
+    const cur = map.get(sym) || { symbol: sym, pnl: 0, tradesCount: 0, wins: 0 };
+    cur.pnl = Number((cur.pnl + net).toFixed(2));
+    cur.tradesCount += 1;
+    if (net > 0) cur.wins += 1;
+    map.set(sym, cur);
+  }
+
+  return Array.from(map.values()).sort((a, b) => b.pnl - a.pnl);
+}
+
+export function buildExitTriggerBreakdown(trades = []) {
+  if (!Array.isArray(trades) || trades.length === 0) return [];
+  const map = new Map();
+
+  for (const t of trades) {
+    const trigger = getTradeExitTrigger(t);
+    const net = getTradeNetPnl(t);
+    const cur = map.get(trigger) || { trigger, count: 0, pnl: 0, wins: 0, losses: 0 };
+    cur.count += 1;
+    cur.pnl = Number((cur.pnl + net).toFixed(2));
+    if (net > 0) cur.wins += 1;
+    else if (net < 0) cur.losses += 1;
+    map.set(trigger, cur);
+  }
+
+  return Array.from(map.values()).sort((a, b) => b.count - a.count);
+}
+
+export function parseHoldDurationSeconds(durationStr) {
+  if (!durationStr || typeof durationStr !== 'string') return 0;
+  let total = 0;
+  const dMatch = durationStr.match(/(\d+)\s*d/i);
+  const hMatch = durationStr.match(/(\d+)\s*h/i);
+  const mMatch = durationStr.match(/(\d+)\s*m/i);
+  const sMatch = durationStr.match(/(\d+)\s*s/i);
+  if (dMatch) total += Number(dMatch[1]) * 86400;
+  if (hMatch) total += Number(hMatch[1]) * 3600;
+  if (mMatch) total += Number(mMatch[1]) * 60;
+  if (sMatch) total += Number(sMatch[1]);
+  return total;
+}
+
+export function sortTrades(trades = [], sortBy = 'exit_date', sortDir = 'desc') {
+  if (!Array.isArray(trades)) return [];
+  const dir = String(sortDir).toLowerCase() === 'asc' ? 1 : -1;
+
+  return [...trades].sort((a, b) => {
+    let va;
+    let vb;
+    switch (sortBy) {
+      case 'symbol':
+        va = String(a?.symbol || '');
+        vb = String(b?.symbol || '');
+        return va.localeCompare(vb) * dir;
+      case 'trading_mode':
+        va = getTradeMode(a);
+        vb = getTradeMode(b);
+        return va.localeCompare(vb) * dir;
+      case 'source':
+        va = String(a?.source || '');
+        vb = String(b?.source || '');
+        return va.localeCompare(vb) * dir;
+      case 'entry_price':
+        return (getTradeEntryPrice(a) - getTradeEntryPrice(b)) * dir;
+      case 'exit_price':
+        return (getTradeExitPrice(a) - getTradeExitPrice(b)) * dir;
+      case 'quantity':
+        return (Number(a?.quantity || 0) - Number(b?.quantity || 0)) * dir;
+      case 'hold_duration':
+        return (parseHoldDurationSeconds(a?.hold_duration) - parseHoldDurationSeconds(b?.hold_duration)) * dir;
+      case 'net_realized_pnl_usd':
+        return (getTradeNetPnl(a) - getTradeNetPnl(b)) * dir;
+      case 'net_realized_pnl_pct':
+        return (getTradeNetPnlPct(a) - getTradeNetPnlPct(b)) * dir;
+      case 'exit_trigger':
+        va = getTradeExitTrigger(a);
+        vb = getTradeExitTrigger(b);
+        return va.localeCompare(vb) * dir;
+      case 'exit_date':
+      default: {
+        const ta = new Date(a?.exit_date || a?.entry_date || 0).getTime();
+        const tb = new Date(b?.exit_date || b?.entry_date || 0).getTime();
+        return (ta - tb) * dir;
+      }
+    }
+  });
+}
+
+function escapeCsvCell(value) {
+  const str = value === null || value === undefined ? '' : String(value);
+  if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function tradesToCsv(trades = []) {
+  const headers = [
+    'Date/Time',
+    'Symbol',
+    'Side',
+    'Mode',
+    'Source',
+    'Entry Price',
+    'Exit Price',
+    'Qty',
+    'Hold Duration',
+    'Fees ($)',
+    'Net P/L ($)',
+    'Net P/L (%)',
+    'Exit Trigger',
+  ];
+
+  const rows = (Array.isArray(trades) ? trades : []).map((t) => [
+    t?.exit_date || t?.entry_date || '',
+    t?.symbol || '',
+    t?.side || 'LONG',
+    getTradeMode(t),
+    getTradeSourceCategory(t) === 'MANUAL' ? 'Manual Moomoo' : (t?.source || 'Automated'),
+    getTradeEntryPrice(t).toFixed(2),
+    getTradeExitPrice(t).toFixed(2),
+    Number(t?.quantity || 0),
+    t?.hold_duration || '-',
+    Number(t?.fees_usd || 0).toFixed(2),
+    getTradeNetPnl(t).toFixed(2),
+    getTradeNetPnlPct(t).toFixed(2),
+    getTradeExitTrigger(t),
+  ]);
+
+  return [headers, ...rows]
+    .map((row) => row.map(escapeCsvCell).join(','))
+    .join('\n');
+}

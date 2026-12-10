@@ -1400,6 +1400,86 @@ app.get(['/api/agents/closed-trades', '/api/v1/agents/closed-trades'], authentic
     }
 });
 
+app.get('/api/analytics/pnl', authenticateDashboard, async (req, res) => {
+    try {
+        if (!BRIDGE_SERVICE_TOKEN) {
+            return res.status(500).json({ error: 'Bridge service token is not configured' });
+        }
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/agents/closed-trades`, {
+            params: { page: 1, limit: 10000 },
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+
+        const data = bridgeRes.data || {};
+        const trades = Array.isArray(data.trades) ? data.trades : [];
+        const summary = data.summary || {};
+
+        let unrealized = {
+            total_unrealized_pl: 0,
+            total_net_pl: 0,
+            total_pl_pct: 0,
+            total_net_pl_pct: 0,
+            total_cost_basis: 0,
+            position_count: 0,
+            positions: []
+        };
+
+        const cachedPortfolio = portfolioCache?.payload || lastKnownPortfolio;
+        if (cachedPortfolio && cachedPortfolio.summary) {
+            unrealized = {
+                total_unrealized_pl: Number(cachedPortfolio.summary.total_unrealized_pl || 0),
+                total_net_pl: Number(cachedPortfolio.summary.total_net_pl ?? cachedPortfolio.summary.total_unrealized_pl ?? 0),
+                total_pl_pct: Number(cachedPortfolio.summary.total_pl_pct || 0),
+                total_net_pl_pct: Number(cachedPortfolio.summary.total_net_pl_pct ?? cachedPortfolio.summary.total_pl_pct ?? 0),
+                total_cost_basis: Number(cachedPortfolio.summary.total_cost_basis || 0),
+                position_count: Number(cachedPortfolio.summary.position_count || 0),
+                positions: Array.isArray(cachedPortfolio.positions) ? cachedPortfolio.positions : []
+            };
+        } else {
+            try {
+                const portRes = await fetchPortfolioFromBridge(targetUrl);
+                const rawPos = Array.isArray(portRes?.rawPositions) ? portRes.rawPositions : [];
+                const activePos = rawPos.filter(p => (Number(p.qty) || 0) !== 0);
+                let totalPl = 0;
+                let totalCost = 0;
+                for (const p of activePos) {
+                    const qty = Number(p.qty) || 0;
+                    const costP = Number(p.cost_price) || 0;
+                    const mktP = Number(p.nominal_price || p.market_price || costP) || 0;
+                    const plVal = p.pl_val !== undefined && p.pl_val !== null ? Number(p.pl_val) : (mktP - costP) * qty;
+                    totalPl += plVal;
+                    totalCost += Math.abs(qty) * costP;
+                }
+                unrealized = {
+                    total_unrealized_pl: Number(totalPl.toFixed(2)),
+                    total_net_pl: Number(totalPl.toFixed(2)),
+                    total_pl_pct: totalCost > 0 ? Number(((totalPl / totalCost) * 100).toFixed(2)) : 0,
+                    total_net_pl_pct: totalCost > 0 ? Number(((totalPl / totalCost) * 100).toFixed(2)) : 0,
+                    total_cost_basis: Number(totalCost.toFixed(2)),
+                    position_count: activePos.length,
+                    positions: activePos
+                };
+            } catch (portErr) {
+                console.warn('[Dashboard] Analytics unrealized P/L fallback:', portErr.message);
+            }
+        }
+
+        return res.json({
+            trades,
+            total: data.total ?? trades.length,
+            summary,
+            unrealized_pnl: unrealized
+        });
+    } catch (err) {
+        console.error('[Dashboard] Error fetching P/L analytics:', err.message);
+        return res.status(err.response?.status || 502).json({
+            error: 'Failed to fetch P/L analytics: ' + (err.response?.data?.detail || err.message)
+        });
+    }
+});
+
 app.post('/api/agents/simulate-run', authenticateDashboard, async (req, res) => {
     try {
         if (!BRIDGE_SERVICE_TOKEN) {
