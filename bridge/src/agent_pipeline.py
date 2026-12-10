@@ -2628,7 +2628,7 @@ class AgentPipeline:
                     b_acc_id = str(b_ord.get("acc_id") or "").strip() or None
 
                     existing = conn.execute(
-                        "SELECT id, status, dealt_qty, dealt_avg_price, entry_price, acc_id FROM paper_orders WHERE order_id = ?",
+                        "SELECT id, status, dealt_qty, dealt_avg_price, entry_price, acc_id, created_at FROM paper_orders WHERE order_id = ?",
                         (b_id,)
                     ).fetchone()
 
@@ -2636,6 +2636,12 @@ class AgentPipeline:
                         prev_dealt_qty = int(existing["dealt_qty"] or 0)
                         prev_dealt_avg = float(existing["dealt_avg_price"] or 0.0)
                         prev_entry = float(existing["entry_price"] or 0.0)
+                        prev_created_at = str(existing["created_at"] or "").strip()
+                        norm_created_at = (
+                            self._normalize_opend_timestamp(b_ord.get("create_time") or prev_created_at)
+                            if (not prev_created_at or ("T" not in prev_created_at and "+" not in prev_created_at and not prev_created_at.endswith("Z")))
+                            else prev_created_at
+                        )
                         new_entry = (
                             b_dealt_avg_price
                             if (b_dealt_avg_price > 0.0 and mapped_status == "FILLED")
@@ -2648,13 +2654,14 @@ class AgentPipeline:
                             or abs(prev_dealt_avg - b_dealt_avg_price) > 1e-6
                             or abs(prev_entry - new_entry) > 1e-6
                             or (new_acc_id != existing["acc_id"])
+                            or (norm_created_at != prev_created_at)
                         )
                         if needs_update:
                             conn.execute(
                                 """UPDATE paper_orders
-                                   SET status = ?, dealt_qty = ?, dealt_avg_price = ?, entry_price = ?, acc_id = ?, opend_status = 'CONNECTED'
+                                   SET status = ?, dealt_qty = ?, dealt_avg_price = ?, entry_price = ?, acc_id = ?, created_at = ?, opend_status = 'CONNECTED'
                                    WHERE id = ?""",
-                                (mapped_status, b_dealt_qty, b_dealt_avg_price, new_entry, new_acc_id, existing["id"])
+                                (mapped_status, b_dealt_qty, b_dealt_avg_price, new_entry, new_acc_id, norm_created_at, existing["id"])
                             )
                             updated_count += 1
                     else:
