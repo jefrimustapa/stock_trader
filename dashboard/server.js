@@ -1954,12 +1954,29 @@ app.get('/api/system/logs', authenticateDashboard, async (req, res) => {
             return res.status(500).json({ error: 'Bridge service token is not configured' });
         }
         const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
-        const { container = 'bridge', tail = 100, level = 'ALL', search = '' } = req.query;
+        const {
+            container = 'bridge',
+            start_time,
+            end_time,
+            all_time,
+            limit = 300,
+            before,
+            level = 'ALL',
+            search = '',
+            agent_tier = '',
+        } = req.query;
+
+        const params = { container, limit, level, search };
+        if (start_time) params.start_time = start_time;
+        if (end_time) params.end_time = end_time;
+        if (all_time !== undefined) params.all_time = all_time;
+        if (before) params.before = before;
+        if (agent_tier) params.agent_tier = agent_tier;
 
         const bridgeRes = await axios.get(`${targetUrl}/api/v1/system/logs`, {
-            params: { container, tail, level, search },
+            params,
             headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
-            timeout: 10000
+            timeout: 30000
         });
         return res.json(bridgeRes.data);
     } catch (err) {
