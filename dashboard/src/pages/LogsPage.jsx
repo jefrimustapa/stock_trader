@@ -175,6 +175,11 @@ export function LogsPage() {
   // Scroll anchoring refs
   const pendingScrollActionRef = useRef(null); // 'bottom' | { type: 'prepend', prevScrollHeight: number }
   const loadingMoreRef = useRef(false);
+  const autoScrollRef = useRef(autoScroll);
+
+  useEffect(() => {
+    autoScrollRef.current = autoScroll;
+  }, [autoScroll]);
 
   const activeRangeLabel = useMemo(() => {
     if (timePreset === 'custom') return 'Custom Range';
@@ -276,7 +281,7 @@ export function LogsPage() {
             return [...prev, ...newerEntries];
           });
           setTotalMatching(data.total_matching ?? data.total_lines ?? incoming.length);
-          if (autoScroll) {
+          if (autoScrollRef.current) {
             pendingScrollActionRef.current = 'bottom';
           }
         } else {
@@ -294,7 +299,7 @@ export function LogsPage() {
         if (!isSilent) setLoading(false);
       }
     },
-    [buildQueryParams, autoScroll]
+    [buildQueryParams]
   );
 
   // Fetch older chunk upward using `before` cursor
