@@ -1939,11 +1939,15 @@ export function AgentsPage({ screenerConfig }) {
                               </Tooltip>
                             </Box>
                           </TableCell>
-                          <TableCell sx={{ color: 'error.main', fontWeight: 600 }}>
-                            ${Number(ord.stop_loss_price || 0).toFixed(2)}
+                          <TableCell sx={{ color: (ord.order_side === 'SELL' || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-') || Number(ord.stop_loss_price || 0) <= 0) ? 'text.secondary' : 'error.main', fontWeight: 600 }}>
+                            {(ord.order_side === 'SELL' || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-') || Number(ord.stop_loss_price || 0) <= 0)
+                              ? '—'
+                              : `$${Number(ord.stop_loss_price).toFixed(2)}`}
                           </TableCell>
-                          <TableCell sx={{ color: 'success.main', fontWeight: 600 }}>
-                            ${Number(ord.take_profit_price || 0).toFixed(2)}
+                          <TableCell sx={{ color: (ord.order_side === 'SELL' || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-') || Number(ord.take_profit_price || 0) <= 0) ? 'text.secondary' : 'success.main', fontWeight: 600 }}>
+                            {(ord.order_side === 'SELL' || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-') || Number(ord.take_profit_price || 0) <= 0)
+                              ? '—'
+                              : `$${Number(ord.take_profit_price).toFixed(2)}`}
                           </TableCell>
                           <TableCell>
                             <Chip
