@@ -1088,6 +1088,39 @@ class MoomooClient:
     def set_opend_manager(self, manager: Any) -> None:
         self._opend_manager = manager
 
+    @staticmethod
+    def _is_auth_pending_error(err_msg: str) -> bool:
+        """Return True when an OpenD SDK error indicates broker login is pending."""
+        msg = str(err_msg or "").lower()
+        return any(
+            token in msg
+            for token in (
+                "not logged in",
+                "not login",
+                "wait_login",
+                "wait login",
+                "need login",
+                "unauthenticated",
+                "login pending",
+            )
+        )
+
+    def _wait_for_context_ready(self, ctx: Any, timeout_sec: float = 2.0, poll_interval_sec: float = 0.1) -> bool:
+        """Wait briefly for OpenSecTradeContext._status to settle to READY."""
+        if ctx is None or not hasattr(ctx, "_status") or ContextStatus is None:
+            return False
+        deadline = time.monotonic() + max(0.0, timeout_sec)
+        closed_status = getattr(ContextStatus, "CLOSED", None)
+        while True:
+            status = getattr(ctx, "_status", None)
+            if status == ContextStatus.READY:
+                return True
+            if closed_status is not None and status == closed_status:
+                return False
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll_interval_sec)
+
     def _get_opend_manager(self) -> Any:
         if self._opend_manager is None:
             try:
@@ -1151,11 +1184,17 @@ class MoomooClient:
                     self._clear_account_state("CONNECT_ERROR", str(conn_err))
                     return False
 
-                is_ready = False
-                if ctx is not None and hasattr(ctx, "_status") and ContextStatus is not None:
-                    is_ready = (ctx._status == ContextStatus.READY)
+                is_ready = self._wait_for_context_ready(ctx)
 
-                if is_ready:
+                # Probe get_acc_list() even if _status did not report READY yet, unless ctx is explicitly closed
+                ctx_closed = (
+                    ctx is not None
+                    and ContextStatus is not None
+                    and hasattr(ctx, "_status")
+                    and getattr(ContextStatus, "CLOSED", None) is not None
+                    and ctx._status == ContextStatus.CLOSED
+                )
+                if ctx is not None and not ctx_closed:
                     ret_code, df_acc = ctx.get_acc_list()
                     if ret_code == RET_OK and df_acc is not None and not df_acc.empty:
                         # Extract and cache available accounts
@@ -1222,13 +1261,19 @@ class MoomooClient:
                                 return False
                     else:
                         err_msg = str(df_acc) if ret_code != RET_OK else "No trading accounts returned from get_acc_list"
-                        self._clear_account_state("CONNECT_ERROR", err_msg)
-                        logger.error("OpenD get_acc_list failed (ret=%s): %s", ret_code, self._last_error)
+                        if self._is_auth_pending_error(err_msg):
+                            self._clear_account_state("WAIT_LOGIN", err_msg)
+                            logger.warning("OpenD reachable at %s:%d but broker authentication is pending (status: WAIT_LOGIN): %s", self.host, self.port, err_msg)
+                        else:
+                            self._clear_account_state("CONNECT_ERROR", err_msg)
+                            logger.error("OpenD get_acc_list failed (ret=%s): %s", ret_code, self._last_error)
                         return False
 
-                # If trade context was not ready:
-                self._clear_account_state("WAIT_LOGIN")
-                logger.warning("OpenD reachable at %s:%d but broker authentication is pending (status: WAIT_LOGIN).", self.host, self.port)
+                # Trade context was closed or unavailable after InitConnect
+                ctx_state = getattr(ctx, "_status", None) if ctx is not None else None
+                err_msg = f"OpenD trade context not ready (status={ctx_state}, is_ready={is_ready})"
+                self._clear_account_state("CONNECT_ERROR", err_msg)
+                logger.error("OpenD reachable at %s:%d but trade context failed InitConnect: %s", self.host, self.port, err_msg)
                 return False
             except Exception as e:
                 logger.warning("OpenD trade context connection error at %s:%d: %s", self.host, self.port, e)
@@ -1250,7 +1295,7 @@ class MoomooClient:
             self.connect()
         return self._connected
 
-    def get_connection_status(self) -> str:
+    def get_connection_status(self, probe: bool = True) -> str:
         if self._connected:
             return "CONNECTED"
 
@@ -1258,30 +1303,30 @@ class MoomooClient:
         if manager is not None and hasattr(manager, "is_idle_mode") and manager.is_idle_mode():
             return "IDLE"
 
-        # Check if socket reachable
-        socket_reachable = (self._last_status in ["WAIT_LOGIN", "WAIT_OTP", "CONNECT_ERROR"])
-        if not socket_reachable:
-            try:
-                with socket.create_connection((self.host, self.port), timeout=0.5):
-                    socket_reachable = True
-            except Exception:
-                socket_reachable = False
+        # Always verify TCP socket reachability so stale WAIT_LOGIN/CONNECT_ERROR never masks a down daemon
+        try:
+            with socket.create_connection((self.host, self.port), timeout=0.5):
+                socket_reachable = True
+        except Exception:
+            socket_reachable = False
 
         if not socket_reachable:
+            self._clear_account_state("DISCONNECTED")
             return "DISCONNECTED"
 
-        if self._last_status == "CONNECT_ERROR" and (time.time() - getattr(self, "_last_connect_attempt_ts", 0.0)) < 5.0:
-            return "CONNECT_ERROR"
-
-        # Socket is reachable; try to connect session
-        if self.connect():
-            return "CONNECTED"
-
-        if manager is not None and hasattr(manager, "is_waiting_otp") and manager.is_waiting_otp():
-            return "WAIT_OTP"
+        if probe:
+            within_error_cooldown = (
+                self._last_status == "CONNECT_ERROR"
+                and (time.time() - getattr(self, "_last_connect_attempt_ts", 0.0)) < 5.0
+            )
+            if not within_error_cooldown and self.connect():
+                return "CONNECTED"
 
         if self._last_status == "CONNECT_ERROR":
             return "CONNECT_ERROR"
+
+        if manager is not None and hasattr(manager, "is_waiting_otp") and manager.is_waiting_otp():
+            return "WAIT_OTP"
 
         return "WAIT_LOGIN"
 
@@ -1365,10 +1410,10 @@ class MoomooClient:
 
         return False, f"Failed switching to account {clean_id}"
 
-    def get_account_info(self) -> Dict[str, Any]:
+    def get_account_info(self, probe: bool = True) -> Dict[str, Any]:
         """Returns structured account data for Bridge status and Dashboard display."""
         info = {
-            "status": self.get_connection_status(),
+            "status": self.get_connection_status(probe=probe),
             "env": self.trd_env,
             "account_id": self._account_id if self._connected and self._account_id else "N/A",
             "cash_balance": round(self._cash_balance, 2) if self._connected and self._cash_balance is not None else None,

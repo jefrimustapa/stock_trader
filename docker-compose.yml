@@ -1,3 +1,5 @@
+name: stock_trader
+
 services:
   moomoo-opend:
     image: stock-trader-opend:latest
@@ -137,4 +139,6 @@ networks:
 
 volumes:
   opend_session_data:
+    name: stock_trader_opend_session_data
   shared_trading_data:
+    name: stock_trader_shared_trading_data

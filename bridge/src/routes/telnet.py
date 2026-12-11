@@ -52,8 +52,8 @@ async def relay_otp(payload: OTPRequest, caller: str = Depends(authenticate_requ
     client = get_moomoo_client()
     import asyncio
     await asyncio.sleep(1.0)
-    connected = client.connect()
-    curr_status = client.get_connection_status()
+    connected = client.connect(force=True)
+    curr_status = client.get_connection_status(probe=False)
 
     return {
         "status": "SUCCESS" if connected or curr_status == "CONNECTED" else "WAIT_CONFIRMATION",
@@ -175,8 +175,18 @@ async def sign_in_session(payload: SignInRequest, caller: str = Depends(authenti
             detail=f"OpenD communication error: {login_msg}"
         )
 
+    final_status = login_status
+    if login_status == "CONNECTED":
+        import asyncio
+        for attempt in range(3):
+            if client.connect(force=True):
+                break
+            if attempt < 2:
+                await asyncio.sleep(0.5)
+        final_status = client.get_connection_status(probe=False)
+
     return {
-        "status": login_status,
+        "status": final_status,
         "login_account": payload.login_account,
         "container_restart": restart_msg,
         "message": login_msg

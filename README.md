@@ -68,10 +68,13 @@ The system enforces strict isolation between Production and Beta environments:
 ## 3. Running Services (Docker Compose)
 
 ### Run Production Environment:
+> [!CAUTION]
+> **Mandatory `-p stock_trader` Project Flag (HOM-712):** Never run `docker compose up` from a git worktree (e.g. `scratch/worktrees/prod-main`) without `-p stock_trader`. Omitting `-p` causes Docker Compose to create separate `<worktree>_opend_session_data` and `<worktree>_shared_trading_data` volumes, breaking the OpenD RSA handshake (`rsa_key.pem` mismatch) and isolating SQLite state.
+
 > [!WARNING]
 > **Agent Shell `PAPERCLIP_API_KEY` Trap (HOM-550):** Paperclip agent heartbeats export a short-lived agent JWT as `PAPERCLIP_API_KEY` in the shell, which overrides `.env` in `docker-compose.yml` and causes `HTTP 403: Agent can only invoke itself` when `mcp-bridge` wakes L1–L3 agents. Always unset `PAPERCLIP_API_KEY` when starting or recreating `mcp-bridge`:
 ```bash
-env -u PAPERCLIP_API_KEY docker compose up -d moomoo-opend screener-daemon mcp-bridge trading-dashboard
+env -u PAPERCLIP_API_KEY docker compose -p stock_trader up -d moomoo-opend screener-daemon mcp-bridge trading-dashboard
 ```
 
 ### Run Beta Environment for Testing:
@@ -131,7 +134,28 @@ Because `docker-compose.yml` passes `- PAPERCLIP_API_KEY=${PAPERCLIP_API_KEY:-}`
 
 1. **Always Unset `PAPERCLIP_API_KEY` Before Starting/Recreating `mcp-bridge`**:
    ```bash
-   env -u PAPERCLIP_API_KEY docker compose up -d --force-recreate mcp-bridge
+   env -u PAPERCLIP_API_KEY docker compose -p stock_trader up -d --force-recreate mcp-bridge
    ```
 2. **Verify Container Key After Rollout**:
    - Confirm `stock_mcp_bridge` loaded the `pcp_board_...` key from `.env` (never an `eyJ...` agent JWT) and that L1–L3 dispatch wakes succeed without `HTTP 403`.
+
+### 6.3 Mandatory Compose Project & Volume Isolation Rule (`-p stock_trader`, HOM-712)
+**Mandate Authority:** Requester Directive (Jefri, 2026-12-11 — HOM-712)
+
+Deploying from a worktree directory (such as `scratch/worktrees/prod-main`) without `-p stock_trader` causes Docker Compose to derive a different project prefix, creating fresh empty volumes (`prod-main_opend_session_data`, `prod-main_shared_trading_data`). This breaks the RSA key handshake (`rsa_key.pem` mismatch) between `stock_mcp_bridge` and `stock_moomoo_opend` and detaches `stock_trading_dashboard` from live SQLite state.
+
+1. **Always Deploy Production with `-p stock_trader` (and from the main checkout whenever possible)**:
+   ```bash
+   env -u PAPERCLIP_API_KEY docker compose -p stock_trader up -d --build <service>
+   ```
+2. **Do Not Remove Pinned Names in `docker-compose.yml`**:
+   - `docker-compose.yml` pins `name: stock_trader` and explicit volume names (`stock_trader_opend_session_data`, `stock_trader_shared_trading_data`). Keep these pinned in all branches.
+3. **Mandatory Post-Deploy Volume Verification**:
+   Run after every production container recreation and confirm all services share `stock_trader_*` volumes:
+   ```bash
+   for c in stock_moomoo_opend stock_mcp_bridge stock_trading_dashboard stock_screener_daemon; do
+     echo "$c ->" $(docker inspect "$c" --format '{{index .Config.Labels "com.docker.compose.project"}} {{range .Mounts}}{{.Name}} {{end}}')
+   done
+   ```
+   - `stock_moomoo_opend` and `stock_mcp_bridge` **must** both mount `stock_trader_opend_session_data`.
+   - `stock_mcp_bridge`, `stock_trading_dashboard`, and `stock_screener_daemon` **must** all mount `stock_trader_shared_trading_data`.
