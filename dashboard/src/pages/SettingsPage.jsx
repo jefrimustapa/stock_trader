@@ -17,6 +17,10 @@ import {
   Paper,
   Switch,
   FormControlLabel,
+  IconButton,
+  Select,
+  MenuItem,
+  FormControl,
 } from '@mui/material';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -76,6 +80,7 @@ export function SettingsPage({
   };
 
   const [activeTab, setActiveTab] = useState(getInitialTab);
+  const [showSubtitle, setShowSubtitle] = useState(false);
 
   useEffect(() => {
     const checkHashTab = () => {
@@ -541,34 +546,66 @@ export function SettingsPage({
     <Box id="page-settings" sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
       {/* Page Header */}
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
-        <Box>
-          <Typography
-            variant="h5"
-            sx={{
-              fontWeight: 700,
-              fontSize: { xs: '1.2rem', sm: '1.4rem' },
-              display: 'flex',
-              alignItems: 'center',
-              gap: 1.25,
-            }}
-          >
-            <Box
+        <Box sx={{ width: { xs: '100%', sm: 'auto' } }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+            <Typography
+              variant="h5"
               sx={{
-                width: 36,
-                height: 36,
-                borderRadius: '8px',
-                backgroundColor: sneatTokens.primary.soft,
+                fontWeight: 700,
+                fontSize: { xs: '1.05rem', sm: '1.4rem' },
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'center',
-                color: sneatTokens.primary.main,
+                gap: 1.25,
+                minWidth: 0,
               }}
             >
-              <TuneIcon sx={{ fontSize: 22 }} />
-            </Box>
-            System Settings &amp; Gateway Management
-          </Typography>
-          <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5, fontSize: { xs: '0.8rem', sm: '0.875rem' } }}>
+              <Box
+                sx={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: '8px',
+                  backgroundColor: sneatTokens.primary.soft,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: sneatTokens.primary.main,
+                  flexShrink: 0,
+                }}
+              >
+                <TuneIcon sx={{ fontSize: 22 }} />
+              </Box>
+              <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                System Settings &amp; Gateway Management
+              </Box>
+              <Box component="span" sx={{ display: { xs: 'inline', sm: 'none' } }}>
+                System Settings
+              </Box>
+            </Typography>
+            <IconButton
+              id="btn-settings-subtitle-info"
+              size="small"
+              aria-label="Toggle settings description"
+              onClick={() => setShowSubtitle((prev) => !prev)}
+              sx={{
+                display: { xs: 'inline-flex', sm: 'none' },
+                minWidth: 44,
+                minHeight: 44,
+                color: showSubtitle ? sneatTokens.primary.main : 'text.secondary',
+              }}
+            >
+              <InfoOutlinedIcon fontSize="small" />
+            </IconButton>
+          </Box>
+          <Typography
+            id="text-settings-subtitle"
+            variant="body2"
+            sx={{
+              display: { xs: showSubtitle ? 'block' : 'none', sm: 'block' },
+              color: 'text.secondary',
+              mt: 0.5,
+              fontSize: { xs: '0.8rem', sm: '0.875rem' },
+            }}
+          >
             Configure L0 stock screening parameters, capital &amp; risk ceiling, and OpenD gateway session.
           </Typography>
         </Box>
@@ -612,13 +649,13 @@ export function SettingsPage({
           backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.04)' : 'rgba(133, 146, 163, 0.06)',
         }}
       >
-        <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        <CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1.5 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 1.5 }, minWidth: 0 }}>
               <Box
                 sx={{
-                  width: 44,
-                  height: 44,
+                  width: { xs: 36, sm: 44 },
+                  height: { xs: 36, sm: 44 },
                   borderRadius: '10px',
                   backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.16)' : 'rgba(133, 146, 163, 0.18)',
                   color: tradingEnabled ? '#28c76f' : '#8592a3',
@@ -628,34 +665,27 @@ export function SettingsPage({
                   flexShrink: 0,
                 }}
               >
-                <PowerSettingsNewIcon sx={{ fontSize: 24 }} />
+                <PowerSettingsNewIcon sx={{ fontSize: { xs: 20, sm: 24 } }} />
               </Box>
-              <Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
-                    Master Trading Switch (L0–L4)
-                  </Typography>
-                  <Chip
-                    id="chip-trading-enabled-status"
-                    size="small"
-                    label={tradingEnabled ? 'TRADING: ON (ACTIVE)' : 'TRADING: OFF (DISABLED)'}
-                    sx={{
-                      fontWeight: 700,
-                      fontSize: '0.75rem',
-                      backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.18)' : 'rgba(133, 146, 163, 0.22)',
-                      color: tradingEnabled ? '#1f9d57' : '#5f6b7a',
-                    }}
-                  />
-                </Box>
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500, display: 'block', mt: 0.25 }}>
-                  {tradingEnabled
-                    ? 'Green (ON): L0 screener, L1–L4 agent pipeline, buy orders, and sell/exit orders are running normally.'
-                    : 'Gray (OFF): All L0–L4 screening, buy, sell, and automated trading activities are halted.'}
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', minWidth: 0 }}>
+                <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2, fontSize: { xs: '0.92rem', sm: '1rem' } }}>
+                  Master Trading Switch (L0–L4)
                 </Typography>
+                <Chip
+                  id="chip-trading-enabled-status"
+                  size="small"
+                  label={tradingEnabled ? 'TRADING: ON (ACTIVE)' : 'TRADING: OFF (DISABLED)'}
+                  sx={{
+                    fontWeight: 700,
+                    fontSize: { xs: '0.7rem', sm: '0.75rem' },
+                    backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.18)' : 'rgba(133, 146, 163, 0.22)',
+                    color: tradingEnabled ? '#1f9d57' : '#5f6b7a',
+                  }}
+                />
               </Box>
             </Box>
 
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 1.5 }, flexShrink: 0 }}>
               <Typography
                 variant="body2"
                 sx={{
@@ -703,6 +733,21 @@ export function SettingsPage({
             </Box>
           </Box>
 
+          <Typography
+            variant="caption"
+            sx={{
+              color: tradingEnabled ? 'success.main' : 'text.secondary',
+              fontWeight: 500,
+              display: 'block',
+              mt: 1,
+              width: '100%',
+            }}
+          >
+            {tradingEnabled
+              ? 'Green (ON): L0 screener, L1–L4 agent pipeline, buy orders, and sell/exit orders are running normally.'
+              : 'Gray (OFF): All L0–L4 screening, buy, sell, and automated trading activities are halted.'}
+          </Typography>
+
           {!tradingEnabled && (
             <Alert id="alert-trading-disabled" severity="warning" sx={{ mt: 2, borderRadius: 2 }}>
               Trading is currently OFF. L0 market scans, L1–L4 agent deliberations, buy orders, and sell/exit orders are all disabled until switched back ON.
@@ -711,8 +756,28 @@ export function SettingsPage({
         </CardContent>
       </Card>
 
-      {/* Navigation Tabs between Screener Config, Capital & Risk, and OpenD Gateway */}
-      <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
+      {/* Mobile Section Selector (< 768px) */}
+      <FormControl fullWidth size="small" sx={{ display: { xs: 'block', md: 'none' } }}>
+        <Select
+          id="select-settings-section"
+          value={activeTab}
+          onChange={(e) => handleTabChange(e, Number(e.target.value))}
+          inputProps={{ 'aria-label': 'Settings Section' }}
+          sx={{
+            fontWeight: 700,
+            borderRadius: 2,
+            backgroundColor: 'background.paper',
+          }}
+        >
+          <MenuItem value={0}>L0 Screener Parameters</MenuItem>
+          <MenuItem value={1}>Capital &amp; Risk Management</MenuItem>
+          <MenuItem value={2}>OpenD Gateway Management</MenuItem>
+          <MenuItem value={3}>Agent Activity Display</MenuItem>
+        </Select>
+      </FormControl>
+
+      {/* Navigation Tabs between Screener Config, Capital & Risk, and OpenD Gateway (Desktop >= 768px) */}
+      <Box sx={{ borderBottom: 1, borderColor: 'divider', display: { xs: 'none', md: 'block' } }}>
         <Tabs
           value={activeTab}
           onChange={handleTabChange}
@@ -1680,7 +1745,7 @@ export function SettingsPage({
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1.5, flexWrap: 'wrap' }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
                         Quick Presets:
                       </Typography>
@@ -1758,7 +1823,7 @@ export function SettingsPage({
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1.5, flexWrap: 'wrap' }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
                         Cap Presets:
                       </Typography>
@@ -1835,7 +1900,7 @@ export function SettingsPage({
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1.5, flexWrap: 'wrap' }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
                         Volume Presets:
                       </Typography>
@@ -2009,7 +2074,7 @@ export function SettingsPage({
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1.5, flexWrap: 'wrap' }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
                         Lane Presets:
                       </Typography>
@@ -2033,8 +2098,21 @@ export function SettingsPage({
                 </Card>
 
                 {/* Form Action Controls Card */}
-                <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, backgroundColor: 'background.paper' }}>
-                  <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
+                <Card
+                  id="card-screener-actions"
+                  sx={{
+                    position: { xs: 'sticky', md: 'static' },
+                    bottom: 0,
+                    zIndex: 1050,
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    borderRadius: 2.5,
+                    backgroundColor: 'background.paper',
+                    boxShadow: { xs: '0 -4px 16px rgba(0, 0, 0, 0.14)', md: 'none' },
+                    pb: { xs: 'env(safe-area-inset-bottom, 8px)', md: 0 },
+                  }}
+                >
+                  <CardContent sx={{ p: { xs: 1.5, sm: 2 }, '&:last-child': { pb: { xs: 1.5, sm: 2 } } }}>
                     <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
                       <Button
                         id="btnSaveConfig"
@@ -2045,10 +2123,11 @@ export function SettingsPage({
                         disabled={saving}
                         startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveIcon />}
                         sx={{
-                          flex: { xs: '1 1 100%', sm: 'none' },
-                          px: 3.5,
+                          flex: { xs: '1 1 auto', sm: 'none' },
+                          px: { xs: 2, sm: 3.5 },
                           py: 1.1,
                           fontWeight: 700,
+                          fontSize: { xs: '0.8rem', sm: '0.875rem' },
                           borderRadius: 2,
                           boxShadow: '0 4px 12px 0 rgba(105, 108, 255, 0.4)',
                           '&:hover': {
@@ -2067,10 +2146,11 @@ export function SettingsPage({
                         startIcon={<RestartAltIcon />}
                         onClick={handleResetScreenerDefaults}
                         sx={{
-                          flex: { xs: '1 1 100%', sm: 'none' },
-                          px: 2.5,
+                          flex: { xs: '1 1 auto', sm: 'none' },
+                          px: { xs: 1.5, sm: 2.5 },
                           py: 1.1,
                           fontWeight: 600,
+                          fontSize: { xs: '0.8rem', sm: '0.875rem' },
                           borderRadius: 2,
                         }}
                       >
