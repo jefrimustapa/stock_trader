@@ -757,13 +757,14 @@ export function SettingsPage({
       </Card>
 
       {/* Mobile Section Selector (< 768px) */}
-      <FormControl fullWidth size="small" sx={{ display: { xs: 'block', md: 'none' } }}>
+      <FormControl fullWidth size="small" sx={{ display: { xs: 'flex', md: 'none' } }}>
         <Select
           id="select-settings-section"
           value={activeTab}
           onChange={(e) => handleTabChange(e, Number(e.target.value))}
           inputProps={{ 'aria-label': 'Settings Section' }}
           sx={{
+            width: '100%',
             fontWeight: 700,
             borderRadius: 2,
             backgroundColor: 'background.paper',

@@ -80,8 +80,17 @@ function boxesOverlap(a, b) {
         assert(cBox.y >= btnMenu.y + btnMenu.height - 2, `${vp.name}: ${cLabel} not on second header row`);
       }
 
-      // 3. Mobile Select visible, Desktop Tabs hidden
-      assert(await page.locator('#select-settings-section').isVisible(), `${vp.name}: #select-settings-section should be visible`);
+      // 3. Mobile Select visible and full-width, Desktop Tabs hidden
+      const selectEl = page.locator('#select-settings-section');
+      assert(await selectEl.isVisible(), `${vp.name}: #select-settings-section should be visible`);
+      const selectBox = await selectEl.boundingBox();
+      const formControlBox = await selectEl.locator('xpath=ancestor::div[contains(@class,"MuiFormControl-root")]').boundingBox();
+      assert(selectBox && formControlBox, `${vp.name}: #select-settings-section or FormControl bounding box missing`);
+      console.log(`#select-settings-section width=${Math.round(selectBox.width)}, FormControl width=${Math.round(formControlBox.width)}`);
+      assert(
+        Math.abs(formControlBox.width - selectBox.width) <= 8,
+        `${vp.name}: #select-settings-section width (${Math.round(selectBox.width)}px) does not span full FormControl width (${Math.round(formControlBox.width)}px)`
+      );
       assert(!(await page.locator('#tab-screener-config').isVisible()), `${vp.name}: #tab-screener-config should be hidden`);
 
       // 4. Sticky Save/Reset bar stays within viewport on scroll
