@@ -17,6 +17,10 @@ import {
   Paper,
   Switch,
   FormControlLabel,
+  IconButton,
+  Select,
+  MenuItem,
+  FormControl,
 } from '@mui/material';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -56,6 +60,49 @@ const DEFAULT_CONFIG = {
   mode_exit_enforcement_enabled: false,
 };
 
+// Standardized typography, button, chip, and action bar styles (HOM-709)
+const CARD_TITLE_SX = {
+  fontSize: { xs: '16px', sm: '18px' },
+  fontWeight: 600,
+  lineHeight: 1.3,
+};
+
+const SUBHEADER_SX = {
+  fontSize: '13px',
+  fontWeight: 600,
+};
+
+const HELPER_LABEL_SX = {
+  fontSize: '13px',
+};
+
+const ACTION_BUTTON_SX = {
+  height: '44px',
+  minHeight: '44px',
+  px: 2.5,
+  py: 0,
+  fontSize: '14px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  borderRadius: 2,
+  textTransform: 'none',
+};
+
+const PRESET_GROUP_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  flexWrap: 'wrap',
+};
+
+const PRESET_CHIP_SX = {
+  height: '38px',
+  fontSize: '13px',
+  fontWeight: 600,
+  borderRadius: 2,
+  '& .MuiChip-label': { px: 1.5 },
+};
+
 export function SettingsPage({
   statusData,
   screenerConfig,
@@ -76,6 +123,7 @@ export function SettingsPage({
   };
 
   const [activeTab, setActiveTab] = useState(getInitialTab);
+  const [showSubtitle, setShowSubtitle] = useState(false);
 
   useEffect(() => {
     const checkHashTab = () => {
@@ -541,34 +589,66 @@ export function SettingsPage({
     <Box id="page-settings" sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
       {/* Page Header */}
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
-        <Box>
-          <Typography
-            variant="h5"
-            sx={{
-              fontWeight: 700,
-              fontSize: { xs: '1.2rem', sm: '1.4rem' },
-              display: 'flex',
-              alignItems: 'center',
-              gap: 1.25,
-            }}
-          >
-            <Box
+        <Box sx={{ width: { xs: '100%', sm: 'auto' } }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+            <Typography
+              variant="h5"
               sx={{
-                width: 36,
-                height: 36,
-                borderRadius: '8px',
-                backgroundColor: sneatTokens.primary.soft,
+                fontWeight: 700,
+                fontSize: { xs: '1.05rem', sm: '1.4rem' },
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'center',
-                color: sneatTokens.primary.main,
+                gap: 1.25,
+                minWidth: 0,
               }}
             >
-              <TuneIcon sx={{ fontSize: 22 }} />
-            </Box>
-            System Settings &amp; Gateway Management
-          </Typography>
-          <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5, fontSize: { xs: '0.8rem', sm: '0.875rem' } }}>
+              <Box
+                sx={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: '8px',
+                  backgroundColor: sneatTokens.primary.soft,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: sneatTokens.primary.main,
+                  flexShrink: 0,
+                }}
+              >
+                <TuneIcon sx={{ fontSize: 22 }} />
+              </Box>
+              <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                System Settings &amp; Gateway Management
+              </Box>
+              <Box component="span" sx={{ display: { xs: 'inline', sm: 'none' } }}>
+                System Settings
+              </Box>
+            </Typography>
+            <IconButton
+              id="btn-settings-subtitle-info"
+              size="small"
+              aria-label="Toggle settings description"
+              onClick={() => setShowSubtitle((prev) => !prev)}
+              sx={{
+                display: { xs: 'inline-flex', sm: 'none' },
+                minWidth: 44,
+                minHeight: 44,
+                color: showSubtitle ? sneatTokens.primary.main : 'text.secondary',
+              }}
+            >
+              <InfoOutlinedIcon fontSize="small" />
+            </IconButton>
+          </Box>
+          <Typography
+            id="text-settings-subtitle"
+            variant="body2"
+            sx={{
+              display: { xs: showSubtitle ? 'block' : 'none', sm: 'block' },
+              color: 'text.secondary',
+              mt: 0.5,
+              fontSize: { xs: '0.8rem', sm: '0.875rem' },
+            }}
+          >
             Configure L0 stock screening parameters, capital &amp; risk ceiling, and OpenD gateway session.
           </Typography>
         </Box>
@@ -612,13 +692,13 @@ export function SettingsPage({
           backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.04)' : 'rgba(133, 146, 163, 0.06)',
         }}
       >
-        <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        <CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1.5 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 1.5 }, minWidth: 0 }}>
               <Box
                 sx={{
-                  width: 44,
-                  height: 44,
+                  width: { xs: 36, sm: 44 },
+                  height: { xs: 36, sm: 44 },
                   borderRadius: '10px',
                   backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.16)' : 'rgba(133, 146, 163, 0.18)',
                   color: tradingEnabled ? '#28c76f' : '#8592a3',
@@ -628,34 +708,27 @@ export function SettingsPage({
                   flexShrink: 0,
                 }}
               >
-                <PowerSettingsNewIcon sx={{ fontSize: 24 }} />
+                <PowerSettingsNewIcon sx={{ fontSize: { xs: 20, sm: 24 } }} />
               </Box>
-              <Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
-                    Master Trading Switch (L0–L4)
-                  </Typography>
-                  <Chip
-                    id="chip-trading-enabled-status"
-                    size="small"
-                    label={tradingEnabled ? 'TRADING: ON (ACTIVE)' : 'TRADING: OFF (DISABLED)'}
-                    sx={{
-                      fontWeight: 700,
-                      fontSize: '0.75rem',
-                      backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.18)' : 'rgba(133, 146, 163, 0.22)',
-                      color: tradingEnabled ? '#1f9d57' : '#5f6b7a',
-                    }}
-                  />
-                </Box>
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500, display: 'block', mt: 0.25 }}>
-                  {tradingEnabled
-                    ? 'Green (ON): L0 screener, L1–L4 agent pipeline, buy orders, and sell/exit orders are running normally.'
-                    : 'Gray (OFF): All L0–L4 screening, buy, sell, and automated trading activities are halted.'}
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', minWidth: 0 }}>
+                <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, lineHeight: 1.2 }}>
+                  Master Trading Switch (L0–L4)
                 </Typography>
+                <Chip
+                  id="chip-trading-enabled-status"
+                  size="small"
+                  label={tradingEnabled ? 'TRADING: ON (ACTIVE)' : 'TRADING: OFF (DISABLED)'}
+                  sx={{
+                    fontWeight: 700,
+                    fontSize: { xs: '0.7rem', sm: '0.75rem' },
+                    backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.18)' : 'rgba(133, 146, 163, 0.22)',
+                    color: tradingEnabled ? '#1f9d57' : '#5f6b7a',
+                  }}
+                />
               </Box>
             </Box>
 
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 1.5 }, flexShrink: 0 }}>
               <Typography
                 variant="body2"
                 sx={{
@@ -703,6 +776,22 @@ export function SettingsPage({
             </Box>
           </Box>
 
+          <Typography
+            variant="caption"
+            sx={{
+              ...HELPER_LABEL_SX,
+              color: tradingEnabled ? 'success.main' : 'text.secondary',
+              fontWeight: 500,
+              display: 'block',
+              mt: 1,
+              width: '100%',
+            }}
+          >
+            {tradingEnabled
+              ? 'Green (ON): L0 screener, L1–L4 agent pipeline, buy orders, and sell/exit orders are running normally.'
+              : 'Gray (OFF): All L0–L4 screening, buy, sell, and automated trading activities are halted.'}
+          </Typography>
+
           {!tradingEnabled && (
             <Alert id="alert-trading-disabled" severity="warning" sx={{ mt: 2, borderRadius: 2 }}>
               Trading is currently OFF. L0 market scans, L1–L4 agent deliberations, buy orders, and sell/exit orders are all disabled until switched back ON.
@@ -711,8 +800,29 @@ export function SettingsPage({
         </CardContent>
       </Card>
 
-      {/* Navigation Tabs between Screener Config, Capital & Risk, and OpenD Gateway */}
-      <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
+      {/* Mobile Section Selector (< 768px) */}
+      <FormControl fullWidth size="small" sx={{ display: { xs: 'flex', md: 'none' } }}>
+        <Select
+          id="select-settings-section"
+          value={activeTab}
+          onChange={(e) => handleTabChange(e, Number(e.target.value))}
+          inputProps={{ 'aria-label': 'Settings Section' }}
+          sx={{
+            width: '100%',
+            fontWeight: 700,
+            borderRadius: 2,
+            backgroundColor: 'background.paper',
+          }}
+        >
+          <MenuItem value={0}>L0 Screener Parameters</MenuItem>
+          <MenuItem value={1}>Capital &amp; Risk Management</MenuItem>
+          <MenuItem value={2}>OpenD Gateway Management</MenuItem>
+          <MenuItem value={3}>Agent Activity Display</MenuItem>
+        </Select>
+      </FormControl>
+
+      {/* Navigation Tabs between Screener Config, Capital & Risk, and OpenD Gateway (Desktop >= 768px) */}
+      <Box sx={{ borderBottom: 1, borderColor: 'divider', display: { xs: 'none', md: 'block' } }}>
         <Tabs
           value={activeTab}
           onChange={handleTabChange}
@@ -800,10 +910,10 @@ export function SettingsPage({
                       <ViewListIcon sx={{ fontSize: 24 }} />
                     </Box>
                     <Box>
-                      <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                      <Typography variant="h6" sx={CARD_TITLE_SX}>
                         Agent Activity Table Pagination Configuration
                       </Typography>
-                      <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                      <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
                         Set default row count for the order transaction table in Agent Team Activity page.
                       </Typography>
                     </Box>
@@ -811,11 +921,11 @@ export function SettingsPage({
 
                   <Divider sx={{ my: 2 }} />
 
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1.5 }}>
+                  <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, mb: 1.5 }}>
                     Entries Per Page (Options: 5, 10, 25, 50):
                   </Typography>
 
-                  <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', mb: 3 }}>
+                  <Box sx={{ ...PRESET_GROUP_SX, mb: 3 }}>
                     {[5, 10, 25, 50].map((pageSize) => {
                       const isSelected = Number(config.agent_orders_per_page || 10) === pageSize;
                       return (
@@ -826,11 +936,7 @@ export function SettingsPage({
                           clickable
                           onClick={() => setConfig({ ...config, agent_orders_per_page: pageSize })}
                           sx={{
-                            fontWeight: 700,
-                            fontSize: '0.85rem',
-                            py: 2.2,
-                            px: 1.5,
-                            borderRadius: 2,
+                            ...PRESET_CHIP_SX,
                             backgroundColor: isSelected ? sneatTokens.primary.main : 'action.hover',
                             color: isSelected ? '#FFFFFF' : 'text.primary',
                             border: isSelected ? 'none' : '1px solid',
@@ -844,8 +950,8 @@ export function SettingsPage({
                     })}
                   </Box>
 
-                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 4 }}>
-                    <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1.5, mt: 4 }}>
+                    <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
                       Current value: <strong id="displayAgentOrdersPerPage">{config.agent_orders_per_page || 10}</strong> rows per page
                     </Typography>
 
@@ -884,10 +990,8 @@ export function SettingsPage({
                         }
                       }}
                       sx={{
-                        borderRadius: 2,
-                        px: 3,
+                        ...ACTION_BUTTON_SX,
                         fontWeight: 700,
-                        textTransform: 'none',
                       }}
                     >
                       Save Pagination Settings
@@ -902,10 +1006,10 @@ export function SettingsPage({
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2 }}>
                     <TuneIcon sx={{ color: sneatTokens.primary.main }} />
                     <Box>
-                      <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                      <Typography variant="h6" sx={CARD_TITLE_SX}>
                         Agent Pipeline Dispatch Interval
                       </Typography>
-                      <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                      <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
                         Configure how often the Paperclip agent pipeline loop checks and dispatches L1–L4 cycles (10–3600 seconds). Takes effect live without container restart.
                       </Typography>
                     </Box>
@@ -913,11 +1017,11 @@ export function SettingsPage({
 
                   <Divider sx={{ my: 2 }} />
 
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1.5 }}>
+                  <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, mb: 1.5 }}>
                     Quick Presets:
                   </Typography>
 
-                  <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', mb: 2.5 }}>
+                  <Box sx={{ ...PRESET_GROUP_SX, mb: 2.5 }}>
                     {[15, 30, 60, 120, 300].map((sec) => {
                       const isSelected = Number(config.agent_dispatch_interval_seconds ?? 60) === sec;
                       return (
@@ -928,11 +1032,7 @@ export function SettingsPage({
                           clickable
                           onClick={() => setConfig({ ...config, agent_dispatch_interval_seconds: sec })}
                           sx={{
-                            fontWeight: 700,
-                            fontSize: '0.85rem',
-                            py: 2,
-                            px: 1.5,
-                            borderRadius: 2,
+                            ...PRESET_CHIP_SX,
                             backgroundColor: isSelected ? sneatTokens.primary.main : 'action.hover',
                             color: isSelected ? '#FFFFFF' : 'text.primary',
                             border: isSelected ? 'none' : '1px solid',
@@ -956,11 +1056,12 @@ export function SettingsPage({
                     onChange={(e) => setConfig({ ...config, agent_dispatch_interval_seconds: e.target.value })}
                     inputProps={{ min: 10, max: 3600, step: 1 }}
                     helperText="Allowed range: 10 to 3600 seconds (default: 60s)"
+                    FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                     sx={{ maxWidth: 320 }}
                   />
 
-                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 3 }}>
-                    <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1.5, mt: 3 }}>
+                    <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
                       Current value: <strong id="displayAgentDispatchInterval">{config.agent_dispatch_interval_seconds ?? 60}</strong>s
                     </Typography>
 
@@ -1004,10 +1105,8 @@ export function SettingsPage({
                         }
                       }}
                       sx={{
-                        borderRadius: 2,
-                        px: 3,
+                        ...ACTION_BUTTON_SX,
                         fontWeight: 700,
-                        textTransform: 'none',
                       }}
                     >
                       Save Dispatch Interval
@@ -1020,10 +1119,10 @@ export function SettingsPage({
             <Grid item xs={12} md={4}>
               <Card sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
                 <CardContent sx={{ p: 2.5 }}>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
+                  <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, mb: 1 }}>
                     Agent Pagination Guidance
                   </Typography>
-                  <Typography variant="body2" sx={{ color: 'text.secondary', lineHeight: 1.6 }}>
+                  <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', lineHeight: 1.6 }}>
                     This configuration syncs to SQLite database <code>screener_config.sqlite</code>. It serves as default rows in the table for <strong>L1 -&gt; L4: Agent Team Activity</strong>.
                   </Typography>
                 </CardContent>
@@ -1102,10 +1201,10 @@ export function SettingsPage({
                           <SpeedIcon sx={{ fontSize: 24 }} />
                         </Box>
                         <Box>
-                          <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+                          <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, lineHeight: 1.2 }}>
                             Active Trading Mode (TRADING_MODE)
                           </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500 }}>
+                          <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', fontWeight: 500, display: 'block' }}>
                             Instant switch between Intraday (DAY) and Multi-Day (SWING)
                           </Typography>
                         </Box>
@@ -1137,7 +1236,7 @@ export function SettingsPage({
                             backgroundColor: currentTradingMode === 'DAY' ? 'rgba(3, 195, 236, 0.04)' : 'transparent',
                           }}
                         >
-                          <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#03c3ec', mb: 0.5 }}>
+                          <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, color: '#03c3ec', mb: 0.5 }}>
                             DAY Mode (Intraday)
                           </Typography>
                           <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', mb: 0.5 }}>
@@ -1164,7 +1263,7 @@ export function SettingsPage({
                             backgroundColor: currentTradingMode === 'SWING' ? 'rgba(105, 108, 255, 0.04)' : 'transparent',
                           }}
                         >
-                          <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#696cff', mb: 0.5 }}>
+                          <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, color: '#696cff', mb: 0.5 }}>
                             SWING Mode (Multi-Day)
                           </Typography>
                           <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', mb: 0.5 }}>
@@ -1196,12 +1295,12 @@ export function SettingsPage({
                             />
                           }
                           label={
-                            <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                            <Typography variant="body2" sx={SUBHEADER_SX}>
                               Enforce Mode-Specific Exit Rules (DAY / SWING)
                             </Typography>
                           }
                         />
-                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                        <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block', pl: 6.5 }}>
                           {config.mode_exit_enforcement_enabled
                             ? 'Enabled: DAY enforces 15:45 NY EOD close & 1.5x R:R; SWING permits overnight hold, >2.5x ATR surge exit & 3.0x R:R.'
                             : 'Disabled: Exit Sentinel uses legacy mode-agnostic exit behavior (1.5x R:R fallback, no 15:45 NY time-exit).'}
@@ -1214,10 +1313,8 @@ export function SettingsPage({
                         disabled={isTogglingTradingMode || saving}
                         onClick={handleSettingsToggleTradingMode}
                         sx={{
+                          ...ACTION_BUTTON_SX,
                           fontWeight: 700,
-                          borderRadius: 2,
-                          px: 3,
-                          py: 1,
                           backgroundColor: currentTradingMode === 'SWING' ? '#03c3ec' : '#696cff',
                           '&:hover': {
                             backgroundColor: currentTradingMode === 'SWING' ? '#02a8cc' : '#5f61e6',
@@ -1253,10 +1350,10 @@ export function SettingsPage({
                           <AccountBalanceWalletIcon sx={{ fontSize: 26 }} />
                         </Box>
                         <Box>
-                          <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '1.05rem', color: 'text.primary' }}>
+                          <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, color: 'text.primary' }}>
                             Maximum Capital Ceiling (Limit Buying Power)
                           </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                          <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                             Effective capital ceiling for Haziq (L2) position sizing and Danial (L3) risk audit
                           </Typography>
                         </Box>
@@ -1278,6 +1375,7 @@ export function SettingsPage({
                       onChange={(e) => handleFieldChange('max_buying_power', e.target.value)}
                       error={Boolean(errors.max_buying_power)}
                       helperText={errors.max_buying_power || 'Safety limit: minimum $500.00. Even if broker account balance is millions of dollars, agent system only uses this ceiling as effective capital.'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                       InputProps={{
                         startAdornment: <InputAdornment position="start" sx={{ color: 'text.secondary', fontWeight: 600 }}>$</InputAdornment>,
                         endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>USD</InputAdornment>,
@@ -1285,8 +1383,8 @@ export function SettingsPage({
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
                         Capital Ceiling Presets:
                       </Typography>
                       {[
@@ -1299,11 +1397,10 @@ export function SettingsPage({
                         <Chip
                           key={p.label}
                           label={p.label}
-                          size="small"
                           clickable
                           variant="outlined"
                           onClick={() => handlePresetBuyingPower(p.val)}
-                          sx={{ fontSize: '0.75rem', fontWeight: 600, borderRadius: 1.5 }}
+                          sx={PRESET_CHIP_SX}
                         />
                       ))}
                     </Box>
@@ -1311,49 +1408,66 @@ export function SettingsPage({
                 </Card>
 
                 {/* Form Action Controls Card */}
-                <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, backgroundColor: 'background.paper' }}>
-                  <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
-                      <Button
-                        id="btnSaveCapitalConfig"
-                        type="submit"
-                        variant="contained"
-                        color="primary"
-                        onClick={handleSaveCapital}
-                        disabled={saving}
-                        startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveIcon />}
-                        sx={{
-                          flex: { xs: '1 1 100%', sm: 'none' },
-                          px: 3.5,
-                          py: 1.1,
-                          fontWeight: 700,
-                          borderRadius: 2,
-                          boxShadow: '0 4px 12px 0 rgba(105, 108, 255, 0.4)',
-                          '&:hover': {
-                            boxShadow: '0 6px 16px 0 rgba(105, 108, 255, 0.5)',
-                          },
-                        }}
-                      >
-                        {saving ? 'Saving...' : 'Save Capital Limit'}
-                      </Button>
-                      <Button
-                        id="btnResetCapitalDefaults"
-                        type="button"
-                        variant="outlined"
-                        color="secondary"
-                        disabled={saving}
-                        startIcon={<RestartAltIcon />}
-                        onClick={handleResetCapitalDefaults}
-                        sx={{
-                          flex: { xs: '1 1 100%', sm: 'none' },
-                          px: 2.5,
-                          py: 1.1,
-                          fontWeight: 600,
-                          borderRadius: 2,
-                        }}
-                      >
-                        Reset Default Capital
-                      </Button>
+                <Card
+                  id="card-capital-actions"
+                  sx={{
+                    position: { xs: 'sticky', md: 'static' },
+                    bottom: 0,
+                    zIndex: 1050,
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    borderRadius: 2.5,
+                    backgroundColor: 'background.paper',
+                    boxShadow: { xs: '0 -4px 16px rgba(0, 0, 0, 0.14)', md: 'none' },
+                  }}
+                >
+                  <CardContent
+                    sx={{
+                      px: { xs: 2, sm: 2.5 },
+                      py: { xs: 1.5, sm: 2 },
+                      pb: { xs: 'calc(12px + env(safe-area-inset-bottom, 0px))', sm: 2 },
+                      '&:last-child': {
+                        pb: { xs: 'calc(12px + env(safe-area-inset-bottom, 0px))', sm: 2 },
+                      },
+                    }}
+                  >
+                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', width: '100%' }}>
+                      <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
+                        Current value: <strong>{formatCurrency(config.max_buying_power ?? 100000)}</strong>
+                      </Typography>
+                      <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Button
+                          id="btnSaveCapitalConfig"
+                          type="submit"
+                          variant="contained"
+                          color="primary"
+                          onClick={handleSaveCapital}
+                          disabled={saving}
+                          startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveIcon />}
+                          sx={{
+                            ...ACTION_BUTTON_SX,
+                            fontWeight: 700,
+                            boxShadow: '0 4px 12px 0 rgba(105, 108, 255, 0.4)',
+                            '&:hover': {
+                              boxShadow: '0 6px 16px 0 rgba(105, 108, 255, 0.5)',
+                            },
+                          }}
+                        >
+                          {saving ? 'Saving...' : 'Save Capital Limit'}
+                        </Button>
+                        <Button
+                          id="btnResetCapitalDefaults"
+                          type="button"
+                          variant="outlined"
+                          color="secondary"
+                          disabled={saving}
+                          startIcon={<RestartAltIcon />}
+                          onClick={handleResetCapitalDefaults}
+                          sx={ACTION_BUTTON_SX}
+                        >
+                          Reset Default Capital
+                        </Button>
+                      </Box>
                     </Box>
                   </CardContent>
                 </Card>
@@ -1382,10 +1496,10 @@ export function SettingsPage({
                         <AccountBalanceWalletIcon sx={{ fontSize: 22 }} />
                       </Box>
                       <Box>
-                        <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '0.95rem' }}>
+                        <Typography variant="subtitle1" sx={CARD_TITLE_SX}>
                           Current Capital Ceiling Status
                         </Typography>
-                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                        <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                           Active allocation ceiling in market runtime
                         </Typography>
                       </Box>
@@ -1499,11 +1613,11 @@ export function SettingsPage({
                   <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mb: 1 }}>
                       <SecurityIcon sx={{ color: sneatTokens.info.main, fontSize: 22 }} />
-                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.info.main }}>
+                      <Typography variant="subtitle2" sx={{ ...CARD_TITLE_SX, color: sneatTokens.info.main }}>
                         Broker Account Air Gap Protection
                       </Typography>
                     </Box>
-                    <Typography variant="body2" sx={{ fontSize: '0.825rem', color: 'text.primary', lineHeight: 1.6 }}>
+                    <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.primary', lineHeight: 1.6 }}>
                       This capital ceiling acts as a software safety air gap against real cash or margin balances on Moomoo OpenAPI, bounding overall bot risk exposure.
                     </Typography>
                   </CardContent>
@@ -1528,10 +1642,10 @@ export function SettingsPage({
                         <HistoryIcon sx={{ fontSize: 22 }} />
                       </Box>
                       <Box>
-                        <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '0.95rem' }}>
+                        <Typography variant="subtitle1" sx={CARD_TITLE_SX}>
                           Change Audit Log
                         </Typography>
-                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                        <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                           SQLite WAL Configuration Modification History
                         </Typography>
                       </Box>
@@ -1648,10 +1762,10 @@ export function SettingsPage({
                           <AttachMoneyIcon sx={{ fontSize: 24 }} />
                         </Box>
                         <Box>
-                          <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '1rem', color: 'text.primary' }}>
+                          <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, color: 'text.primary' }}>
                             1. Minimum Stock Price (MIN_PRICE)
                           </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                          <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                             Filter out sub-dollar &amp; high-risk penny stocks
                           </Typography>
                         </Box>
@@ -1673,6 +1787,7 @@ export function SettingsPage({
                       onChange={(e) => handleFieldChange('min_price', e.target.value)}
                       error={Boolean(errors.min_price)}
                       helperText={errors.min_price || 'Safety limit: Minimum price locked above $1.00. Valid range: $1.00 - $10,000.00.'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                       InputProps={{
                         startAdornment: <InputAdornment position="start" sx={{ color: 'text.secondary', fontWeight: 600 }}>$</InputAdornment>,
                         endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>USD</InputAdornment>,
@@ -1680,8 +1795,8 @@ export function SettingsPage({
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
                         Quick Presets:
                       </Typography>
                       {[
@@ -1694,11 +1809,10 @@ export function SettingsPage({
                         <Chip
                           key={p.label}
                           label={p.label}
-                          size="small"
                           clickable
                           variant="outlined"
                           onClick={() => handlePresetPrice(p.val)}
-                          sx={{ fontSize: '0.75rem', fontWeight: 600, borderRadius: 1.5 }}
+                          sx={PRESET_CHIP_SX}
                         />
                       ))}
                     </Box>
@@ -1726,10 +1840,10 @@ export function SettingsPage({
                           <AccountBalanceIcon sx={{ fontSize: 24 }} />
                         </Box>
                         <Box>
-                          <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '1rem', color: 'text.primary' }}>
+                          <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, color: 'text.primary' }}>
                             2. Minimum Market Capitalization (MIN_MARKET_CAP)
                           </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                          <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                             Filter out micro-cap &amp; shell companies lacking liquidity
                           </Typography>
                         </Box>
@@ -1751,6 +1865,7 @@ export function SettingsPage({
                       onChange={(e) => handleFieldChange('min_market_cap', e.target.value)}
                       error={Boolean(errors.min_market_cap)}
                       helperText={errors.min_market_cap || 'Full USD value (e.g. $1,000,000,000 = 1B). Valid range: $10,000,000 ($10M) to $10,000,000,000,000 ($10T).'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                       InputProps={{
                         startAdornment: <InputAdornment position="start" sx={{ color: 'text.secondary', fontWeight: 600 }}>$</InputAdornment>,
                         endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>USD</InputAdornment>,
@@ -1758,8 +1873,8 @@ export function SettingsPage({
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
                         Cap Presets:
                       </Typography>
                       {[
@@ -1772,11 +1887,10 @@ export function SettingsPage({
                         <Chip
                           key={p.label}
                           label={p.label}
-                          size="small"
                           clickable
                           variant="outlined"
                           onClick={() => handlePresetCap(p.val)}
-                          sx={{ fontSize: '0.75rem', fontWeight: 600, borderRadius: 1.5 }}
+                          sx={PRESET_CHIP_SX}
                         />
                       ))}
                     </Box>
@@ -1804,10 +1918,10 @@ export function SettingsPage({
                           <BarChartIcon sx={{ fontSize: 24 }} />
                         </Box>
                         <Box>
-                          <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '1rem', color: 'text.primary' }}>
+                          <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, color: 'text.primary' }}>
                             3. Minimum 20-Day Average Daily Volume (MIN_VOLUME ADV20)
                           </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                          <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                             Sufficient daily liquidity to prevent execution slippage
                           </Typography>
                         </Box>
@@ -1829,14 +1943,15 @@ export function SettingsPage({
                       onChange={(e) => handleFieldChange('min_volume', e.target.value)}
                       error={Boolean(errors.min_volume)}
                       helperText={errors.min_volume || 'Average daily trading volume (ADV20). Valid range: 50,000 to 1,000,000,000 shares.'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                       InputProps={{
                         endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>shares / day</InputAdornment>,
                         inputProps: { min: 50000.0, max: 1000000000.0, step: 50000.0 },
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
                         Volume Presets:
                       </Typography>
                       {[
@@ -1849,11 +1964,10 @@ export function SettingsPage({
                         <Chip
                           key={p.label}
                           label={p.label}
-                          size="small"
                           clickable
                           variant="outlined"
                           onClick={() => handlePresetVol(p.val)}
-                          sx={{ fontSize: '0.75rem', fontWeight: 600, borderRadius: 1.5 }}
+                          sx={PRESET_CHIP_SX}
                         />
                       ))}
                     </Box>
@@ -1881,10 +1995,10 @@ export function SettingsPage({
                           <SpeedIcon sx={{ fontSize: 24 }} />
                         </Box>
                         <Box>
-                          <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '1rem', color: 'text.primary' }}>
+                          <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, color: 'text.primary' }}>
                             4. Relative Volume Ratio Range (MIN_RVOL &amp; MAX_RVOL)
                           </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                          <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                             Measures institutional activity surge (RVOL &gt; 1.0) versus standard average
                           </Typography>
                         </Box>
@@ -1909,6 +2023,7 @@ export function SettingsPage({
                           onChange={(e) => handleFieldChange('min_rvol', e.target.value)}
                           error={Boolean(errors.min_rvol || errors.rvol_cross)}
                           helperText={errors.min_rvol || 'Lower limit (e.g. 0.50). Valid range: 0.0 - 50.0.'}
+                          FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                           InputProps={{
                             inputProps: { min: 0.0, max: 50.0, step: 0.1 },
                           }}
@@ -1926,6 +2041,7 @@ export function SettingsPage({
                           onChange={(e) => handleFieldChange('max_rvol', e.target.value)}
                           error={Boolean(errors.max_rvol || errors.rvol_cross)}
                           helperText={errors.max_rvol || errors.rvol_cross || 'Upper limit (e.g. 20.0). Valid range: 0.1 - 100.0.'}
+                          FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                           InputProps={{
                             inputProps: { min: 0.1, max: 100.0, step: 0.5 },
                           }}
@@ -1933,8 +2049,8 @@ export function SettingsPage({
                       </Grid>
                     </Grid>
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
                         Preset RVOL:
                       </Typography>
                       {[
@@ -1946,11 +2062,10 @@ export function SettingsPage({
                         <Chip
                           key={p.label}
                           label={p.label}
-                          size="small"
                           clickable
                           variant="outlined"
                           onClick={() => handlePresetRvol(p.min, p.max)}
-                          sx={{ fontSize: '0.75rem', fontWeight: 600, borderRadius: 1.5 }}
+                          sx={PRESET_CHIP_SX}
                         />
                       ))}
                     </Box>
@@ -1978,10 +2093,10 @@ export function SettingsPage({
                           <LayersIcon sx={{ fontSize: 24 }} />
                         </Box>
                         <Box>
-                          <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '1rem', color: 'text.primary' }}>
+                          <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, color: 'text.primary' }}>
                             5. Candidate Limit Per L0 Lane (MAX_CANDIDATES_PER_LANE)
                           </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                          <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                             Ceiling for Stage 3 K-line enrichment candidates across MOMENTUM &amp; SETUP lanes
                           </Typography>
                         </Box>
@@ -2003,14 +2118,15 @@ export function SettingsPage({
                       onChange={(e) => handleFieldChange('max_candidates_per_lane', e.target.value)}
                       error={Boolean(errors.max_candidates_per_lane)}
                       helperText={errors.max_candidates_per_lane || 'Moomoo OpenAPI quota protection (100 symbols / 30-day rolling). Dual-lane: 2 x limit = max candidates per scan. Valid range: 1 to 20 stocks.'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                       InputProps={{
                         endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>stocks / lane</InputAdornment>,
                         inputProps: { min: 1, max: 20, step: 1 },
                       }}
                     />
 
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mr: 0.5 }}>
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
                         Lane Presets:
                       </Typography>
                       {[
@@ -2021,11 +2137,10 @@ export function SettingsPage({
                         <Chip
                           key={p.label}
                           label={p.label}
-                          size="small"
                           clickable
                           variant="outlined"
                           onClick={() => handlePresetLane(p.val)}
-                          sx={{ fontSize: '0.75rem', fontWeight: 600, borderRadius: 1.5 }}
+                          sx={PRESET_CHIP_SX}
                         />
                       ))}
                     </Box>
@@ -2033,49 +2148,66 @@ export function SettingsPage({
                 </Card>
 
                 {/* Form Action Controls Card */}
-                <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, backgroundColor: 'background.paper' }}>
-                  <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
-                      <Button
-                        id="btnSaveConfig"
-                        type="submit"
-                        variant="contained"
-                        color="primary"
-                        onClick={handleSaveScreener}
-                        disabled={saving}
-                        startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveIcon />}
-                        sx={{
-                          flex: { xs: '1 1 100%', sm: 'none' },
-                          px: 3.5,
-                          py: 1.1,
-                          fontWeight: 700,
-                          borderRadius: 2,
-                          boxShadow: '0 4px 12px 0 rgba(105, 108, 255, 0.4)',
-                          '&:hover': {
-                            boxShadow: '0 6px 16px 0 rgba(105, 108, 255, 0.5)',
-                          },
-                        }}
-                      >
-                        {saving ? 'Saving...' : 'Save Screener Settings'}
-                      </Button>
-                      <Button
-                        id="btnResetDefaults"
-                        type="button"
-                        variant="outlined"
-                        color="secondary"
-                        disabled={saving}
-                        startIcon={<RestartAltIcon />}
-                        onClick={handleResetScreenerDefaults}
-                        sx={{
-                          flex: { xs: '1 1 100%', sm: 'none' },
-                          px: 2.5,
-                          py: 1.1,
-                          fontWeight: 600,
-                          borderRadius: 2,
-                        }}
-                      >
-                        Reset Default
-                      </Button>
+                <Card
+                  id="card-screener-actions"
+                  sx={{
+                    position: { xs: 'sticky', md: 'static' },
+                    bottom: 0,
+                    zIndex: 1050,
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    borderRadius: 2.5,
+                    backgroundColor: 'background.paper',
+                    boxShadow: { xs: '0 -4px 16px rgba(0, 0, 0, 0.14)', md: 'none' },
+                  }}
+                >
+                  <CardContent
+                    sx={{
+                      px: { xs: 2, sm: 2.5 },
+                      py: { xs: 1.5, sm: 2 },
+                      pb: { xs: 'calc(12px + env(safe-area-inset-bottom, 0px))', sm: 2 },
+                      '&:last-child': {
+                        pb: { xs: 'calc(12px + env(safe-area-inset-bottom, 0px))', sm: 2 },
+                      },
+                    }}
+                  >
+                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', width: '100%' }}>
+                      <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
+                        Current value: <strong>${Number(config.min_price).toFixed(2)}</strong> / <strong>{config.max_candidates_per_lane ?? 5}</strong> lane
+                      </Typography>
+                      <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Button
+                          id="btnSaveConfig"
+                          type="submit"
+                          variant="contained"
+                          color="primary"
+                          onClick={handleSaveScreener}
+                          disabled={saving}
+                          startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveIcon />}
+                          sx={{
+                            ...ACTION_BUTTON_SX,
+                            fontWeight: 700,
+                            boxShadow: '0 4px 12px 0 rgba(105, 108, 255, 0.4)',
+                            '&:hover': {
+                              boxShadow: '0 6px 16px 0 rgba(105, 108, 255, 0.5)',
+                            },
+                          }}
+                        >
+                          {saving ? 'Saving...' : 'Save Screener Settings'}
+                        </Button>
+                        <Button
+                          id="btnResetDefaults"
+                          type="button"
+                          variant="outlined"
+                          color="secondary"
+                          disabled={saving}
+                          startIcon={<RestartAltIcon />}
+                          onClick={handleResetScreenerDefaults}
+                          sx={ACTION_BUTTON_SX}
+                        >
+                          Reset Default
+                        </Button>
+                      </Box>
                     </Box>
                   </CardContent>
                 </Card>
@@ -2104,10 +2236,10 @@ export function SettingsPage({
                         <InfoOutlinedIcon sx={{ fontSize: 22 }} />
                       </Box>
                       <Box>
-                        <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '0.95rem' }}>
+                        <Typography variant="subtitle1" sx={CARD_TITLE_SX}>
                           Current Configuration Status
                         </Typography>
-                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                        <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                           Physical stock filtering parameters in L0
                         </Typography>
                       </Box>
@@ -2237,11 +2369,11 @@ export function SettingsPage({
                   <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mb: 1 }}>
                       <InfoOutlinedIcon sx={{ color: sneatTokens.primary.main, fontSize: 22 }} />
-                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.primary.main }}>
+                      <Typography variant="subtitle2" sx={{ ...CARD_TITLE_SX, color: sneatTokens.primary.main }}>
                         Moomoo OpenAPI K-Line Quota (100 / 30 Days)
                       </Typography>
                     </Box>
-                    <Typography variant="body2" sx={{ fontSize: '0.825rem', color: 'text.primary', lineHeight: 1.6 }}>
+                    <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.primary', lineHeight: 1.6 }}>
                       Moomoo broker limits historical K-lines to <strong>100 unique symbols / 30 rolling days</strong>. The maximum ceiling of 20 stocks per lane (40 dual-lane candidates) protects daily quota budget (~4-5 new symbols) against exhaustion.
                     </Typography>
                   </CardContent>
@@ -2259,11 +2391,11 @@ export function SettingsPage({
                   <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mb: 1 }}>
                       <SecurityIcon sx={{ color: sneatTokens.warning.main, fontSize: 22 }} />
-                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.warning.main }}>
+                      <Typography variant="subtitle2" sx={{ ...CARD_TITLE_SX, color: sneatTokens.warning.main }}>
                         Mandatory Safety Limit ($1.00)
                       </Typography>
                     </Box>
-                    <Typography variant="body2" sx={{ fontSize: '0.825rem', color: 'text.primary', lineHeight: 1.6 }}>
+                    <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.primary', lineHeight: 1.6 }}>
                       Based on institutional capital protection standards, the minimum screening price is locked above <strong>$1.00</strong>. Any attempt to set a price &lt; $1.00 will be blocked immediately by backend validation.
                     </Typography>
                   </CardContent>
@@ -2288,10 +2420,10 @@ export function SettingsPage({
                         <HistoryIcon sx={{ fontSize: 22 }} />
                       </Box>
                       <Box>
-                        <Typography variant="subtitle1" sx={{ fontWeight: 700, fontSize: '0.95rem' }}>
+                        <Typography variant="subtitle1" sx={CARD_TITLE_SX}>
                           Change Audit Log
                         </Typography>
-                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                        <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
                           SQLite WAL Configuration Modification History
                         </Typography>
                       </Box>

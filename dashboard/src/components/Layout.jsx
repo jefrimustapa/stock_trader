@@ -287,6 +287,7 @@ export function Layout({
             py: 1,
             px: { xs: 1.5, sm: 3 },
             display: 'flex',
+            flexWrap: { xs: 'wrap', sm: 'nowrap' },
             alignItems: 'center',
             justifyContent: 'space-between',
             borderBottom: `1px solid ${theme.palette.divider}`,
@@ -299,13 +300,17 @@ export function Layout({
           }}
         >
           {/* Brand / Page Title */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 0.5, sm: 1.5 }, minWidth: 0, flexShrink: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 1.5 }, minWidth: 0, flexGrow: 1, order: 1 }}>
             <IconButton
               onClick={handleDrawerToggle}
-              edge="start"
               size="small"
               id="btn-mobile-menu"
-              sx={{ display: { md: 'none' }, mr: { xs: 0.5, sm: 1 } }}
+              sx={{
+                display: { md: 'none' },
+                minWidth: { xs: 44, sm: 'auto' },
+                minHeight: { xs: 44, sm: 'auto' },
+                mr: { xs: 0, sm: 1 },
+              }}
               aria-label="open menu"
             >
               <MenuIcon />
@@ -323,7 +328,7 @@ export function Layout({
               sx={{
                 fontWeight: 700,
                 display: { xs: 'block', sm: 'none' },
-                fontSize: '0.875rem',
+                fontSize: '0.95rem',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
               }}
@@ -332,8 +337,23 @@ export function Layout({
             </Typography>
           </Box>
 
-          {/* Action Controls */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 0.8, sm: 1.5 }, flexShrink: 0 }}>
+          {/* System Status Strip (Row 2 on mobile xs, inline on sm+) */}
+          <Box
+            id="header-status-strip"
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: { xs: 0.75, sm: 1.5 },
+              order: { xs: 3, sm: 2 },
+              width: { xs: '100%', sm: 'auto' },
+              overflowX: { xs: 'auto', sm: 'visible' },
+              whiteSpace: { xs: 'nowrap', sm: 'normal' },
+              pt: { xs: 0.75, sm: 0 },
+              mt: { xs: 0.75, sm: 0 },
+              borderTop: { xs: `1px solid ${theme.palette.divider}`, sm: 'none' },
+              flexShrink: 0,
+            }}
+          >
             {/* Trading Mode Badge (Read-Only Status, HOM-351 Rev 5) */}
             <Chip
               size="small"
@@ -442,10 +462,32 @@ export function Layout({
                 }}
               />
             )}
+          </Box>
 
+          {/* Right Action Controls (Theme Toggle & Logout) */}
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: { xs: 1, sm: 1.5 },
+              order: { xs: 2, sm: 3 },
+              ml: { xs: 1, sm: 1.5 },
+              flexShrink: 0,
+            }}
+          >
             {/* Dark/Light Mode Switch */}
             <Tooltip title={currentMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}>
-              <IconButton onClick={onToggleMode} size="small" color="inherit" id="btn-theme-toggle" sx={{ p: { xs: 0.5, sm: 1 } }}>
+              <IconButton
+                onClick={onToggleMode}
+                size="small"
+                color="inherit"
+                id="btn-theme-toggle"
+                sx={{
+                  minWidth: { xs: 44, sm: 'auto' },
+                  minHeight: { xs: 44, sm: 'auto' },
+                  p: { xs: 1, sm: 1 },
+                }}
+              >
                 {currentMode === 'dark' ? (
                   <LightModeOutlinedIcon sx={{ fontSize: { xs: 18, sm: 20 }, color: '#FFAB00' }} />
                 ) : (
@@ -466,9 +508,10 @@ export function Layout({
                 borderRadius: '8px',
                 borderColor: theme.palette.divider,
                 fontSize: '0.75rem',
-                minWidth: { xs: 32, sm: 'auto' },
-                px: { xs: 0.8, sm: 1.5 },
-                py: { xs: 0.4, sm: 0.5 },
+                minWidth: { xs: 44, sm: 'auto' },
+                minHeight: { xs: 44, sm: 'auto' },
+                px: { xs: 1, sm: 1.5 },
+                py: { xs: 0.5, sm: 0.5 },
               }}
             >
               <LogoutIcon sx={{ fontSize: 16 }} />

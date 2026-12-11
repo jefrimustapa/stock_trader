@@ -296,10 +296,10 @@ export function OpendControlPanel({ statusData, onRefresh }) {
                       <CheckCircleIcon sx={{ fontSize: 26 }} />
                     </Box>
                     <Box>
-                      <Typography variant="h6" sx={{ fontWeight: 600, fontSize: { xs: '1rem', sm: '1.15rem' } }}>
+                      <Typography variant="h6" sx={{ fontWeight: 600, fontSize: { xs: '16px', sm: '18px' }, lineHeight: 1.3 }}>
                         Active &amp; Connected Moomoo Broker Session
                       </Typography>
-                      <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                      <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '13px' }}>
                         OpenD gateway is ready for live market feeds and order execution.
                       </Typography>
                     </Box>
@@ -328,10 +328,10 @@ export function OpendControlPanel({ statusData, onRefresh }) {
                 )}
 
                 <Box sx={{ mb: 3, mt: 1 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 600, color: 'text.primary', mb: 0.5 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 600, fontSize: '13px', color: 'text.primary', mb: 0.5 }}>
                     Fast Trading Account Switch
                   </Typography>
-                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 1.5 }}>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '13px', display: 'block', mb: 1.5 }}>
                     Select Paper Trading (SIMULATE) or Margin (REAL) dynamically without restarting OpenD.
                   </Typography>
 
@@ -427,10 +427,10 @@ export function OpendControlPanel({ statusData, onRefresh }) {
                       <LoginIcon sx={{ fontSize: 26 }} />
                     </Box>
                     <Box>
-                      <Typography variant="h6" sx={{ fontWeight: 600, fontSize: { xs: '1rem', sm: '1.15rem' } }}>
+                      <Typography variant="h6" sx={{ fontWeight: 600, fontSize: { xs: '16px', sm: '18px' }, lineHeight: 1.3 }}>
                         Moomoo Sign-In &amp; Credentials
                       </Typography>
-                      <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                      <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '13px' }}>
                         Enter Moomoo account ID and password to start OpenD session.
                       </Typography>
                     </Box>
