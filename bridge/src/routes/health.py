@@ -26,9 +26,9 @@ def get_status(caller: str = Depends(authenticate_request)):
     Status probe reporting circuit breaker, sentinel states, and live OpenD connection & account info.
     """
     moomoo_client = get_moomoo_client()
-    # Probe OpenD connection and account info
+    # Probe OpenD connection and account info once per /status call
     moomoo_client.connect()
-    account_info = moomoo_client.get_account_info()
+    account_info = moomoo_client.get_account_info(probe=False)
 
     sentinel_info = {}
     if BridgeConfig.SENTINEL_STATUS_PATH.exists():
