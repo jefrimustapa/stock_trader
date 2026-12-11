@@ -1062,14 +1062,19 @@ class AgentPipeline:
         )
         tp1_partial_eligible = tp1_eval["eligible"]
         tp1_mode = tp1_eval["mode"]
-        if tp1_partial_eligible and tp1_eval["tp_qty"] >= 1:
+        floor_qty = (
+            tp1_eval["tp_qty"]
+            if (tp1_partial_eligible and tp1_eval["tp_qty"] >= 1)
+            else (allocated_shares if (not tp1_partial_eligible and allocated_shares >= 1) else 0)
+        )
+        if floor_qty >= 1:
             tp1_be = MoomooFeeModel.calculate_breakeven_sl(
                 entry_price=price,
-                quantity=tp1_eval["tp_qty"]
+                quantity=floor_qty
             )
             min_net_margin = max(
                 self.TP1_MIN_NET_PROFIT_MARGIN_PER_SHARE,
-                round(0.10 / tp1_eval["tp_qty"], 2)
+                round(0.10 / floor_qty, 2)
             )
             tp1_floor = round(tp1_be + min_net_margin, 2)
             if tp1_price < tp1_floor:
@@ -1437,6 +1442,7 @@ class AgentPipeline:
         - Selling flow: Held positions -> L1 (Tariq & Nawwar) -> L2 (Haziq: HOLD vs EXIT_REQUEST) -> L4 SELL.
         Papertrade vs Real differs only at L4 OpenD broker execution (TrdEnv.SIMULATE vs TrdEnv.REAL).
         """
+        start_ns = time_mod.monotonic_ns()
         if not self.get_trading_enabled_status():
             logger.info("[AgentPipeline] Trading is disabled (trading_enabled=False). Skipping pipeline dispatch.")
             return {
@@ -2286,6 +2292,7 @@ class AgentPipeline:
         cancels open orders for the symbol, updates hard rules PDT tracking,
         and records the transaction in paper_orders.
         """
+        start_ns = time_mod.monotonic_ns()
         if not self.get_trading_enabled_status():
             logger.info("[AgentPipeline] Trading is disabled (trading_enabled=False). Rejecting position exit for %s.", symbol)
             return {
@@ -2381,8 +2388,9 @@ class AgentPipeline:
             }
 
         client_order_id = f"EXIT-{uuid.uuid4().hex[:8]}"
+        # OrderRequest requires positive stop_loss_price for hard-rule validation,
+        # while paper_orders stores 0.0 (migration-safe N/A) for exit orders.
         exit_sl_price = round(current_price * (1.05 if is_short else 0.95), 2)
-        exit_tp_price = round(max(0.01, current_price * (0.90 if is_short else 1.10)), 2)
         order_data = {
             "client_order_id": client_order_id,
             "symbol": symbol,
@@ -2455,8 +2463,8 @@ class AgentPipeline:
                 exit_qty,
                 current_price,
                 market_price,
-                exit_sl_price,
-                exit_tp_price,
+                0.0,
+                0.0,
                 status_str,
                 opend_status,
                 f"Position Exit [{reason}]: {action_verb} {exit_qty} shares at ${current_price:.2f}",
@@ -2470,11 +2478,11 @@ class AgentPipeline:
         duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
         logger.info(
             "%s COMPLETION %s flow_type=%s stage=%s decision=%s",
-            tag,
-            format_log_context(run_id=cycle_id, ticker=ticker_label, duration_ms=duration_ms),
-            flow_type,
-            stage_reached,
-            final_decision,
+            "[L4 Exit]",
+            format_log_context(run_id=f"EXIT-{now_utc.strftime('%Y%m%d')}", ticker=symbol, duration_ms=duration_ms),
+            "EXIT",
+            reason,
+            status_str,
         )
 
         return {
@@ -2559,6 +2567,7 @@ class AgentPipeline:
         and (when mode_exit_enforcement_enabled=True) DAY 15:45 NY time-exit / SWING >2.5x ATR surge.
         Executes automated SELL/BUY-to-cover orders to OpenD when thresholds are reached.
         """
+        start_ns = time_mod.monotonic_ns()
         if not self.get_trading_enabled_status():
             logger.info("[L4 Exit Sentinel] Trading is disabled (trading_enabled=False). Skipping exit sentinel evaluation.")
             return []
@@ -2758,13 +2767,32 @@ class AgentPipeline:
                     total_qty=abs_qty
                 )
                 if not tp1_eval["eligible"]:
+                    full_gross_pnl = ((cost_price - current_price) if is_short else (current_price - cost_price)) * abs_qty
+                    full_rt_fee = MoomooFeeModel.calculate_roundtrip_fee(
+                        entry_price=current_price if is_short else cost_price,
+                        quantity=abs_qty,
+                        exit_price=cost_price if is_short else current_price
+                    )["total_fee"]
+                    if full_gross_pnl <= full_rt_fee:
+                        logger.warning(
+                            "EXIT SENTINEL MODE B BLOCKED (NET P&L GUARD): %s (%s, qty=%d) gross_pnl=$%.2f <= roundtrip_fee=$%.2f. "
+                            "Skipping negative-net full-target exit.",
+                            symbol, "SHORT" if is_short else "LONG", abs_qty, full_gross_pnl, full_rt_fee
+                        )
+                        continue
+                    if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
+                        continue
                     logger.info(
-                        "EXIT SENTINEL MODE B (SKIP TP1): %s (%s, qty=%d) reason=%s, fee_drag=%.2f%%. "
-                        "Deferring to full-target / chandelier trailing.",
-                        symbol, "SHORT" if is_short else "LONG", abs_qty,
-                        tp1_eval["reason"],
-                        tp1_eval["fee_drag_ratio"] * 100.0 if tp1_eval["fee_drag_ratio"] != float("inf") else 100.0
+                        "EXIT SENTINEL MODE B FULL TARGET: %s (%s, qty=%d) price $%.2f hit TP $%.2f. Executing full %s (gross=$%.2f, fee=$%.2f).",
+                        symbol, "SHORT" if is_short else "LONG", abs_qty, current_price, tp1_price, exit_side, full_gross_pnl, full_rt_fee
                     )
+                    res = self.execute_position_exit(
+                        symbol=symbol,
+                        quantity=abs_qty,
+                        reason="EXIT_SENTINEL_FULL_TARGET",
+                        exit_price=current_price
+                    )
+                    exits_executed.append(res)
                     continue
 
                 tp_qty = tp1_eval["tp_qty"]
