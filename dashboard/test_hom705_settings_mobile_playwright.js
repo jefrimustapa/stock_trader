@@ -93,22 +93,161 @@ function boxesOverlap(a, b) {
       );
       assert(!(await page.locator('#tab-screener-config').isVisible()), `${vp.name}: #tab-screener-config should be hidden`);
 
-      // 4. Sticky Save/Reset bar stays within viewport on scroll
+      // 4. Sticky Save/Reset bar stays within viewport on scroll and does not clip
       await page.evaluate(() => window.scrollTo(0, 400));
       await page.waitForTimeout(200);
       const actionBox = await page.locator('#card-screener-actions').boundingBox();
       assert(actionBox, `${vp.name}: #card-screener-actions missing`);
-      console.log(`Sticky action bar on scroll: y=${Math.round(actionBox.y)}, h=${Math.round(actionBox.height)}, bottom=${Math.round(actionBox.y + actionBox.height)}`);
+      console.log(`Sticky action bar on scroll: x=${Math.round(actionBox.x)}, y=${Math.round(actionBox.y)}, w=${Math.round(actionBox.width)}, h=${Math.round(actionBox.height)}, bottom=${Math.round(actionBox.y + actionBox.height)}`);
       assert(
         actionBox.y + actionBox.height <= vp.height + 2,
         `${vp.name}: Sticky action bar not sticking inside viewport (${actionBox.y + actionBox.height} > ${vp.height})`
       );
+      assert(
+        actionBox.x >= 0 && actionBox.x + actionBox.width <= vp.width + 1,
+        `${vp.name}: Sticky action bar clips horizontally (${actionBox.x}..${actionBox.x + actionBox.width} vs ${vp.width})`
+      );
+
+      // Verify flex-wrap and non-clipping children in #card-screener-actions
+      const barMetrics = await page.evaluate(() => {
+        const card = document.querySelector('#card-screener-actions');
+        const flexRow = card.querySelector('div[class*="MuiCardContent"] > div');
+        const style = window.getComputedStyle(flexRow);
+        const btnSave = document.querySelector('#btnSaveConfig').getBoundingClientRect();
+        const btnReset = document.querySelector('#btnResetDefaults').getBoundingClientRect();
+        const cardRect = card.getBoundingClientRect();
+        return {
+          flexWrap: style.flexWrap,
+          cardRight: cardRect.right,
+          saveRight: btnSave.right,
+          resetRight: btnReset.right,
+        };
+      });
+      assert.strictEqual(barMetrics.flexWrap, 'wrap', `${vp.name}: #card-screener-actions row must use flex-wrap: wrap`);
+      assert(barMetrics.saveRight <= barMetrics.cardRight + 1, `${vp.name}: #btnSaveConfig clips right edge`);
+      assert(barMetrics.resetRight <= barMetrics.cardRight + 1, `${vp.name}: #btnResetDefaults clips right edge`);
+
       await page.evaluate(() => window.scrollTo(0, 0));
     } else {
       // Desktop >= 768px: Tabs visible, Select hidden
       assert(await page.locator('#tab-screener-config').isVisible(), `${vp.name}: #tab-screener-config should be visible`);
       assert(!(await page.locator('#select-settings-section').isVisible()), `${vp.name}: #select-settings-section should be hidden`);
     }
+
+    // 5. Standardized Typography, Buttons (44px nowrap), and Chips (38px, 8px gap) across all 4 tabs
+    const expectedTitleSize = vp.isMobile ? '16px' : '18px';
+
+    const switchToTab = async (tabIdx, desktopSelector, mobileOptionText) => {
+      if (vp.isMobile) {
+        await page.click('#select-settings-section');
+        await page.click(`li[role="option"]:has-text("${mobileOptionText}")`);
+      } else {
+        await page.click(desktopSelector);
+      }
+      await page.waitForTimeout(200);
+    };
+
+    const verifyActionButton = async (selector) => {
+      const metrics = await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        const st = window.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return {
+          height: Math.round(rect.height),
+          fontSize: st.fontSize,
+          whiteSpace: st.whiteSpace,
+          right: rect.right,
+          innerWidth: window.innerWidth,
+        };
+      }, selector);
+      assert(metrics, `${vp.name}: Button ${selector} not found`);
+      assert(Math.abs(metrics.height - 44) <= 1, `${vp.name}: ${selector} height ${metrics.height}px !== 44px`);
+      assert.strictEqual(metrics.fontSize, '14px', `${vp.name}: ${selector} fontSize ${metrics.fontSize} !== 14px`);
+      assert.strictEqual(metrics.whiteSpace, 'nowrap', `${vp.name}: ${selector} whiteSpace ${metrics.whiteSpace} !== nowrap`);
+      assert(metrics.right <= metrics.innerWidth + 1, `${vp.name}: ${selector} clips viewport right edge`);
+    };
+
+    const verifyPresetChips = async (chipTexts) => {
+      for (const text of chipTexts) {
+        const metrics = await page.evaluate((txt) => {
+          const chips = Array.from(document.querySelectorAll('.MuiChip-root'));
+          const chip = chips.find((c) => c.textContent.trim() === txt);
+          if (!chip) return null;
+          const st = window.getComputedStyle(chip);
+          const parentSt = window.getComputedStyle(chip.parentElement);
+          const rect = chip.getBoundingClientRect();
+          return {
+            height: Math.round(rect.height),
+            fontSize: st.fontSize,
+            gap: parentSt.gap,
+          };
+        }, text);
+        assert(metrics, `${vp.name}: Preset chip "${text}" not found`);
+        assert(Math.abs(metrics.height - 38) <= 1, `${vp.name}: Chip "${text}" height ${metrics.height}px !== 38px`);
+        assert.strictEqual(metrics.fontSize, '13px', `${vp.name}: Chip "${text}" fontSize ${metrics.fontSize} !== 13px`);
+        assert(metrics.gap === '8px' || metrics.gap === '8px 8px', `${vp.name}: Chip "${text}" parent gap ${metrics.gap} !== 8px`);
+      }
+    };
+
+    const verifyTypographyByText = async (text, expectedFontSize, expectedWeight) => {
+      const res = await page.evaluate(({ txt }) => {
+        const els = Array.from(document.querySelectorAll('.MuiTypography-root'));
+        const match = els.find((e) => e.textContent.trim().includes(txt));
+        if (!match) return null;
+        const st = window.getComputedStyle(match);
+        return { fontSize: st.fontSize, fontWeight: st.fontWeight };
+      }, { txt: text });
+      assert(res, `${vp.name}: Typography containing "${text}" not found`);
+      assert.strictEqual(res.fontSize, expectedFontSize, `${vp.name}: "${text}" fontSize ${res.fontSize} !== ${expectedFontSize}`);
+      if (expectedWeight) {
+        assert.strictEqual(res.fontWeight, String(expectedWeight), `${vp.name}: "${text}" fontWeight ${res.fontWeight} !== ${expectedWeight}`);
+      }
+    };
+
+    // Tab 0: L0 Screener Parameters
+    await verifyTypographyByText('1. Minimum Stock Price (MIN_PRICE)', expectedTitleSize, 600);
+    await verifyTypographyByText('Quick Presets:', '13px', 600);
+    await verifyTypographyByText('Filter out sub-dollar', '13px');
+    await verifyActionButton('#btnSaveConfig');
+    await verifyActionButton('#btnResetDefaults');
+    await verifyPresetChips(['$1.00 (Boundary)', '$100M (Micro)', '100k', 'Standard (0.5 - 20.0)', 'Conservative (3 stocks / 6 max)']);
+
+    // Tab 1: Capital & Risk Management
+    await switchToTab(1, '#tab-capital-risk', 'Capital & Risk Management');
+    await page.waitForSelector('#btnSaveCapitalConfig', { timeout: 5000 });
+    await verifyTypographyByText('Active Trading Mode (TRADING_MODE)', expectedTitleSize, 600);
+    await verifyTypographyByText('Maximum Capital Ceiling (Limit Buying Power)', expectedTitleSize, 600);
+    await verifyTypographyByText('Capital Ceiling Presets:', '13px', 600);
+    await verifyActionButton('#btnSaveCapitalConfig');
+    await verifyActionButton('#btnResetCapitalDefaults');
+    await verifyActionButton('#btn-settings-toggle-trading-mode');
+    await verifyPresetChips(['$10,000 (Small Test)']);
+
+    // Tab 2: OpenD Gateway Management
+    await switchToTab(2, '#tab-opend-gateway', 'OpenD Gateway Management');
+    await page.waitForSelector('#tab-panel-opend', { timeout: 5000 });
+    const hasConnectedCard = await page.locator('text=Active & Connected Moomoo Broker Session').count();
+    if (hasConnectedCard > 0) {
+      await verifyTypographyByText('Active & Connected Moomoo Broker Session', expectedTitleSize, 600);
+      await verifyTypographyByText('Fast Trading Account Switch', '13px', 600);
+    } else {
+      await verifyTypographyByText('Moomoo Sign-In & Credentials', expectedTitleSize, 600);
+    }
+
+    // Tab 3: Agent Activity Display
+    await switchToTab(3, '#tab-agent-display', 'Agent Activity Display');
+    await page.waitForSelector('#btnSaveAgentDisplayConfig', { timeout: 5000 });
+    await verifyTypographyByText('Agent Activity Table Pagination Configuration', expectedTitleSize, 600);
+    await verifyTypographyByText('Agent Pipeline Dispatch Interval', expectedTitleSize, 600);
+    await verifyTypographyByText('Entries Per Page (Options: 5, 10, 25, 50):', '13px', 600);
+    await verifyTypographyByText('Current value:', '13px');
+    await verifyActionButton('#btnSaveAgentDisplayConfig');
+    await verifyActionButton('#btnSaveDispatchInterval');
+    await verifyPresetChips(['5 entries / page', '15s']);
+
+    // Switch back to Tab 0 for clean next iteration
+    await switchToTab(0, '#tab-screener-config', 'L0 Screener Parameters');
   }
 
   // E2E Real-Path Scenario on 390x844
