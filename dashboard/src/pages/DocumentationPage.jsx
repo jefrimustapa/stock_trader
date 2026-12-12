@@ -38,6 +38,7 @@ import BuildCircleIcon from '@mui/icons-material/BuildCircle';
 import MenuOpenIcon from '@mui/icons-material/MenuOpen';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import { sneatTokens } from '../theme';
@@ -109,6 +110,17 @@ export const DOC_TOPICS = [
         heading: '3. End-to-End Journey: From Idea to Exit',
         description:
           'Every single trade follows the same predictable six-step path—no shortcuts allowed.',
+        flowchart: {
+          title: 'End-to-End Trading Flow',
+          steps: [
+            { badge: 'L0 Scan', color: 'info', label: 'Screener (Morning Scout)', detail: 'Filters NYSE, NASDAQ & AMEX every 300s within 30-day K-Line quota' },
+            { badge: 'L1 Research', color: 'info', label: 'Tariq & Nawwar', detail: 'Chart score (S_tech) + News/macro score & buyout trap check (S_sent_norm)' },
+            { badge: 'L2 Decide', color: 'primary', label: 'Haziq (Strategy & Sizing)', detail: 'Blends S_total, sizes shares, includes Moomoo fees & Break-Even buffer' },
+            { badge: 'L3 Gate', color: 'warning', label: 'Danial (8 Hard Rules)', detail: 'Pure Python safety rules — blocks risky, duplicate, or out-of-window orders' },
+            { badge: 'L4 Execute', color: 'success', label: 'OpenD (Armored Courier)', detail: 'Sends paper order (SIMULATE) when OpenD: CONNECTED' },
+            { badge: 'L4 Monitor', color: 'secondary', label: 'Exit Sentinel', detail: 'Watches TP1, Break-Even, Chandelier Trailing, Stop Loss & early risk exits' },
+          ],
+        },
         table: {
           headers: ['Step', 'Where It Happens', 'Plain-English Summary'],
           rows: [
@@ -156,6 +168,23 @@ export const DOC_TOPICS = [
         heading: '1. Stage-by-Stage Overview',
         description:
           'Each candidate stock moves forward only if it passes the current stage. Every decision and reason is saved for you to inspect on the Agents page.',
+        flowchart: {
+          title: 'Buying Flow vs. Selling Flow',
+          branches: [
+            {
+              badge: 'BUY FLOW',
+              color: 'success',
+              label: 'New Watchlist Idea',
+              detail: 'L0 Screener → L1 (Tariq & Nawwar) → L2 (Haziq sizing & fees) → L3 (Danial 8 Hard Rules + Unique Guard) → L4 BUY via OpenD',
+            },
+            {
+              badge: 'SELL / HOLD FLOW',
+              color: 'warning',
+              label: 'Already Held Position',
+              detail: 'Open Position → L1 (Tariq & Nawwar) → L2 Haziq: HOLD, EXIT_REQUEST (early close), or SCALE_IN (if enabled) → L4 Exit Sentinel / SELL',
+            },
+          ],
+        },
         table: {
           headers: ['Stage', 'Specialist / Service', 'What Happens'],
           rows: [
@@ -518,6 +547,37 @@ export const DOC_TOPICS = [
         heading: '1. What Is TP1? (And What Happens Next)',
         description:
           'TP1 (Take Profit 1) is the first price target where the system locks in profit. By default it uses the order take_profit_price, or calculates cost_price + (R:R × risk distance) for LONG trades (R:R = 1.5× in DAY mode, 3.0× in SWING mode).',
+        flowchart: {
+          title: 'TP1 Decision Flowchart (Live Trade Monitoring)',
+          steps: [
+            {
+              badge: 'START',
+              color: 'info',
+              label: 'Position Open & Watched by Exit Sentinel',
+              detail: 'Checked every pipeline cycle (default 60s) using live market price vs. SL & TP1',
+            },
+            {
+              badge: 'DECISION',
+              color: 'primary',
+              label: 'Did Price Reach TP1?',
+              detail: 'LONG: current_price >= tp1_price  |  SHORT: current_price <= tp1_price',
+            },
+          ],
+          branches: [
+            {
+              badge: 'YES — TP1 REACHED',
+              color: 'success',
+              label: 'Mode A vs. Mode B (Fee Check)',
+              detail: '• Mode A (2+ shares & fees <= 30%): Sell 50% (EXIT_SENTINEL_TP1) → raise SL to fee-aware Break-Even → turn on Chandelier Trailing (2.0 × ATR) → sell rest on pullback.\n• Mode B (1 share or fees > 30%): Sell 100% at TP1 (EXIT_SENTINEL_FULL_TARGET).\n• Net P&L Guard: If gross_pnl <= roundtrip_fee, skip exit.',
+            },
+            {
+              badge: 'NO — NOT REACHED',
+              color: 'error',
+              label: 'Hold, Stop Loss, or Early Exit',
+              detail: '• Between SL & TP1: HOLD and keep monitoring.\n• Hits Stop Loss (1.5 × ATR): Sell 100% (EXIT_SENTINEL_STOP_LOSS).\n• Risk / Mode / Manual: AGENT_EARLY_EXIT, optional DAY 15:45 NY exit, SWING > 2.5 × ATR surge, manual exit, or Rule 8 Kill Switch.',
+            },
+          ],
+        },
         table: {
           headers: ['Scenario', 'What The System Does', 'Outcome & Label'],
           rows: [
@@ -978,6 +1038,19 @@ export function searchDocTopics(topics, query) {
             }
           }
         }
+        if (section.flowchart) {
+          if (section.flowchart.title) candidates.push(section.flowchart.title);
+          if (Array.isArray(section.flowchart.steps)) {
+            for (const step of section.flowchart.steps) {
+              candidates.push(step.badge, step.label, step.detail);
+            }
+          }
+          if (Array.isArray(section.flowchart.branches)) {
+            for (const br of section.flowchart.branches) {
+              candidates.push(br.badge, br.label, br.detail);
+            }
+          }
+        }
         if (Array.isArray(section.bullets)) {
           for (const bullet of section.bullets) {
             candidates.push(bullet.label, bullet.detail);
@@ -1339,6 +1412,10 @@ export function DocumentationPage() {
                       {section.description}
                     </Typography>
 
+                    {section.flowchart && (
+                      <DocFlowchart flowchart={section.flowchart} theme={theme} />
+                    )}
+
                     {section.table && (
                       <TableContainer
                         component={Paper}
@@ -1439,5 +1516,130 @@ export function DocumentationPage() {
         </Box>
       </Box>
     </Box>
+  );
+}
+
+function DocFlowchart({ flowchart, theme }) {
+  if (!flowchart) return null;
+  const steps = Array.isArray(flowchart.steps) ? flowchart.steps : [];
+  const branches = Array.isArray(flowchart.branches) ? flowchart.branches : [];
+
+  return (
+    <Paper
+      className="doc-flowchart"
+      variant="outlined"
+      sx={{
+        p: { xs: 1.5, sm: 2 },
+        mb: 2,
+        backgroundColor: 'background.default',
+        borderStyle: 'dashed',
+      }}
+    >
+      {flowchart.title && (
+        <Typography
+          variant="caption"
+          sx={{
+            display: 'block',
+            fontWeight: 700,
+            textTransform: 'uppercase',
+            letterSpacing: '0.06em',
+            color: 'text.secondary',
+            mb: 1.5,
+            textAlign: 'center',
+          }}
+        >
+          {flowchart.title}
+        </Typography>
+      )}
+
+      {steps.length > 0 && (
+        <Box
+          sx={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'stretch',
+            maxWidth: 680,
+            mx: 'auto',
+          }}
+        >
+          {steps.map((step, sIdx) => (
+            <React.Fragment key={step.label}>
+              <Paper
+                variant="outlined"
+                sx={{
+                  p: 1.25,
+                  display: 'flex',
+                  alignItems: { xs: 'flex-start', sm: 'center' },
+                  flexDirection: { xs: 'column', sm: 'row' },
+                  gap: 1.25,
+                  backgroundColor: 'background.paper',
+                  borderColor: theme.palette[step.color]?.main || theme.palette.divider,
+                  borderLeftWidth: 4,
+                }}
+              >
+                <Chip
+                  label={step.badge}
+                  color={step.color || 'primary'}
+                  size="small"
+                  sx={{ fontWeight: 700, minWidth: 96, flexShrink: 0 }}
+                />
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
+                    {step.label}
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.25 }}>
+                    {step.detail}
+                  </Typography>
+                </Box>
+              </Paper>
+              {(sIdx < steps.length - 1 || branches.length > 0) && (
+                <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5, color: 'text.secondary' }}>
+                  <ArrowDownwardIcon fontSize="small" />
+                </Box>
+              )}
+            </React.Fragment>
+          ))}
+        </Box>
+      )}
+
+      {branches.length > 0 && (
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: { xs: '1fr', md: `repeat(${branches.length}, minmax(0, 1fr))` },
+            gap: 1.5,
+          }}
+        >
+          {branches.map((br) => (
+            <Paper
+              key={br.label}
+              variant="outlined"
+              sx={{
+                p: 1.5,
+                backgroundColor: 'background.paper',
+                borderColor: theme.palette[br.color]?.main || theme.palette.divider,
+                borderTopWidth: 4,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 0.75,
+              }}
+            >
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                <Chip label={br.badge} color={br.color || 'primary'} size="small" sx={{ fontWeight: 700 }} />
+              </Box>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                {br.label}
+              </Typography>
+              <Typography
+                variant="caption"
+                sx={{ color: 'text.primary', whiteSpace: 'pre-line', lineHeight: 1.55 }}
+              >
+                {br.detail}
+              </Typography>
+            </Paper>
+          ))}
+        </Box>
+      )}
+    </Paper>
   );
 }

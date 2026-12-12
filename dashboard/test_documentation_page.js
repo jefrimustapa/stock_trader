@@ -133,6 +133,9 @@ check('Plain-English rewrite includes verified Rule 8 Kill Switch, Stamp Duty de
     'Two-Door Bridge Authentication',
     'X-Service-Token',
     'Order Lifecycle & Fail-Closed Exits',
+    'End-to-End Trading Flow',
+    'Buying Flow vs. Selling Flow',
+    'TP1 Decision Flowchart (Live Trade Monitoring)',
   ];
   for (const term of verifiedTerms) {
     assert.ok(docPageSrc.includes(term), `Missing verified plain-English term: ${term}`);
