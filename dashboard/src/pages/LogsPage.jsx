@@ -152,7 +152,6 @@ export function LogsPage() {
   const [customEndTime, setCustomEndTime] = useState('');
   const [autoRefreshInterval, setAutoRefreshInterval] = useState(5000);
   const [autoScroll, setAutoScroll] = useState(true);
-  const [wrapLines, setWrapLines] = useState(true);
 
   const [logs, setLogs] = useState([]);
   const [totalMatching, setTotalMatching] = useState(0);
@@ -180,12 +179,6 @@ export function LogsPage() {
   useEffect(() => {
     autoScrollRef.current = autoScroll;
   }, [autoScroll]);
-
-  // Reset cached row heights when wrap mode changes so virtual scroll re-measures accurately
-  useEffect(() => {
-    rowHeightsRef.current = {};
-    setMeasureVersion((v) => v + 1);
-  }, [wrapLines]);
 
   const activeRangeLabel = useMemo(() => {
     if (timePreset === 'custom') return 'Custom Range';
@@ -1022,23 +1015,6 @@ export function LogsPage() {
               control={
                 <Checkbox
                   size="small"
-                  checked={wrapLines}
-                  onChange={(e) => setWrapLines(e.target.checked)}
-                  inputProps={{ 'data-testid': 'wrap-lines-toggle' }}
-                  sx={{ p: 0.5, color: '#8E94A0', '&.Mui-checked': { color: sneatTokens.primary.main } }}
-                />
-              }
-              label={
-                <Typography variant="caption" sx={{ color: '#8E94A0', fontSize: '0.75rem', fontWeight: 500 }}>
-                  Wrap lines
-                </Typography>
-              }
-              sx={{ m: 0, height: 28, gap: 0.25 }}
-            />
-            <FormControlLabel
-              control={
-                <Checkbox
-                  size="small"
                   checked={autoScroll}
                   onChange={(e) => {
                     const next = e.target.checked;
@@ -1084,11 +1060,11 @@ export function LogsPage() {
             fontSize: '0.75rem',
             lineHeight: 1.45,
             height: 620,
-            overflowX: wrapLines ? 'hidden' : 'auto',
+            overflowX: 'hidden',
             overflowY: 'auto',
-            whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
+            whiteSpace: 'pre-wrap',
             wordBreak: 'normal',
-            overflowWrap: wrapLines ? 'anywhere' : 'normal',
+            overflowWrap: 'anywhere',
           }}
         >
           {loading && logs.length === 0 ? (
@@ -1152,12 +1128,12 @@ export function LogsPage() {
                       sx={{
                         display: 'flex',
                         alignItems: 'flex-start',
-                        flexWrap: wrapLines ? { xs: 'wrap', sm: 'nowrap' } : 'nowrap',
-                        minWidth: wrapLines ? 0 : 'max-content',
-                        width: wrapLines ? '100%' : 'auto',
+                        flexWrap: { xs: 'wrap', sm: 'nowrap' },
+                        minWidth: 0,
+                        width: '100%',
                         boxSizing: 'border-box',
                         columnGap: 1,
-                        rowGap: wrapLines ? { xs: 0.25, sm: 0 } : 0,
+                        rowGap: { xs: 0.25, sm: 0 },
                         py: 0.5,
                         px: 1.25,
                         my: 0,
@@ -1259,16 +1235,16 @@ export function LogsPage() {
                         component="span"
                         className="log-message-content"
                         sx={{
-                          flex: wrapLines ? { xs: '1 0 100%', sm: 1 } : 1,
-                          width: wrapLines ? { xs: '100%', sm: 'auto' } : 'auto',
-                          minWidth: wrapLines ? 0 : 260,
+                          flex: { xs: '1 0 100%', sm: 1 },
+                          width: { xs: '100%', sm: 'auto' },
+                          minWidth: 0,
                           fontFamily: 'inherit',
                           fontSize: '0.75rem',
                           lineHeight: 1.45,
                           color: item.level === 'ERROR' ? '#FFA198' : '#C9D1D9',
-                          whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
+                          whiteSpace: 'pre-wrap',
                           wordBreak: 'normal',
-                          overflowWrap: wrapLines ? 'anywhere' : 'normal',
+                          overflowWrap: 'anywhere',
                         }}
                       >
                         {renderMessageContent(item.message, searchTerm)}

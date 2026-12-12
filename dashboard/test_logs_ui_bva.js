@@ -284,11 +284,11 @@ check('BVA 14: Exit Sentinel tags ([EXIT SENTINEL], EXIT SENTINEL) match Coral c
 // BVA 15: Mobile responsiveness attributes in LogsPage.jsx
 check('BVA 15: Mobile responsive CSS properties (overflowX, minWidth, flexWrap, flexShrink)', () => {
   const pageCode = fs.readFileSync(path.join(__dirname, 'src/pages/LogsPage.jsx'), 'utf8');
-  assert(pageCode.includes("overflowX: wrapLines ? 'hidden' : 'auto'"), 'Terminal container should support wrap toggle with overflowX auto default');
+  assert(pageCode.includes("overflowX: 'hidden'"), 'Terminal container should enforce overflowX hidden with enforced line wrapping');
   assert(pageCode.includes("overflowY: 'auto'"), 'Terminal container should have overflowY: auto');
-  assert(pageCode.includes("minWidth: wrapLines ? 0 : 'max-content'"), 'Row should support minWidth max-content default and 0 when wrapped');
-  assert(pageCode.includes("flexWrap: wrapLines ? { xs: 'wrap', sm: 'nowrap' } : 'nowrap'"), 'Row should wrap metadata above message on xs when wrapLines is on and stay nowrap on sm+');
-  assert(pageCode.includes("flex: wrapLines ? { xs: '1 0 100%', sm: 1 } : 1"), 'Wrapped log message should span full width on mobile');
+  assert(pageCode.includes('minWidth: 0'), 'Row should allow shrinking with minWidth: 0');
+  assert(pageCode.includes("flexWrap: { xs: 'wrap', sm: 'nowrap' }"), 'Row should wrap metadata above message on xs and stay nowrap on sm+');
+  assert(pageCode.includes("flex: { xs: '1 0 100%', sm: 1 }"), 'Wrapped log message should span full width on mobile');
   assert(pageCode.includes("flexShrink: 0"), 'Line number & timestamp should have flexShrink: 0');
 });
 
@@ -305,18 +305,19 @@ check('BVA 17: Layout.jsx main content wrapper contains horizontal overflow', ()
   assert(layoutCode.includes('minWidth: 0'), 'Main content area and Container must set minWidth: 0');
 });
 
-// BVA 18: LogsPage.jsx wrap-lines toggle and typography hierarchy (HOM-724)
-check('BVA 18: LogsPage.jsx defines wrap-lines toggle, 11px labels, 12px/28px controls, and 12px log rows', () => {
+// BVA 18: LogsPage.jsx enforced word-boundary wrapping and typography hierarchy (HOM-723)
+check('BVA 18: LogsPage.jsx enforces word-boundary wrap (no toggle), 11px labels, 12px/28px controls, and 12px log rows', () => {
   const pageCode = fs.readFileSync(path.join(__dirname, 'src/pages/LogsPage.jsx'), 'utf8');
-  assert(pageCode.includes('data-testid="wrap-lines-toggle"') || pageCode.includes("'data-testid': 'wrap-lines-toggle'"), 'Should have wrap-lines toggle');
+  assert(!pageCode.includes('wrap-lines-toggle'), 'Wrap-lines toggle must be removed so wrapping is always enforced');
+  assert(!pageCode.includes('setWrapLines'), 'No wrapLines state toggle should exist');
   assert(pageCode.includes("textTransform: 'uppercase'"), 'Filter labels should be uppercase');
   assert(pageCode.includes("fontSize: '0.6875rem'"), 'Labels and metadata columns should use 11px (0.6875rem)');
   assert(pageCode.includes("fontSize: '0.75rem'"), 'Controls, toolbar, and log output should use 12px (0.75rem)');
   assert(pageCode.includes('height: 28'), 'Segmented controls and chips should use compact 28px height');
   assert(pageCode.includes('lineHeight: 1.45'), 'Log output should use lineHeight 1.45');
-  assert(pageCode.includes('const [wrapLines, setWrapLines] = useState(true);'), 'Logs should wrap per log by default (wrapLines = true)');
+  assert(pageCode.includes("whiteSpace: 'pre-wrap'"), 'Wrapped lines must use pre-wrap');
   assert(pageCode.includes("wordBreak: 'normal'"), 'Wrapped lines should wrap at word boundaries instead of break-all');
-  assert(pageCode.includes("overflowWrap: wrapLines ? 'anywhere' : 'normal'"), 'Only unbreakable long tokens should break to prevent overflow');
+  assert(pageCode.includes("overflowWrap: 'anywhere'"), 'Only unbreakable long tokens should break to prevent overflow');
   assert(pageCode.includes('const measured = el.offsetHeight;'), 'measureRowRef should match my: 0 with no +4 drift');
 });
 
