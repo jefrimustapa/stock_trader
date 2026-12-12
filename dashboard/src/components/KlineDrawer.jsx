@@ -26,7 +26,7 @@ import FullscreenIcon from '@mui/icons-material/Fullscreen';
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
 import axios from 'axios';
 import { createChart, ColorType, CandlestickSeries, HistogramSeries, CrosshairMode, LineStyle } from 'lightweight-charts';
-import { sneatTokens } from '../theme';
+import { getMoomooTokens, sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
 
 function formatVol(val) {
@@ -277,37 +277,38 @@ export function KlineDrawer({ open, onClose, stock }) {
       ? container.clientHeight
       : (isSmallHeight ? 220 : isMobilePortrait ? 280 : 460);
     const chartHeight = Math.max(160, initialHeight);
+    const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
     const chart = createChart(container, {
       width: container.clientWidth || 590,
       height: chartHeight,
       layout: {
         background: {
           type: ColorType.Solid,
-          color: isDark ? '#1E1E2D' : '#FAFAFC',
+          color: isDark ? '#121316' : '#FFFFFF',
         },
-        textColor: isDark ? '#A1A5B7' : '#5E6278',
+        textColor: tokens.surface.textSecondary,
         fontSize: 12,
         fontFamily: "'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif",
       },
       grid: {
         vertLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(76, 78, 100, 0.06)',
+          color: isDark ? 'rgba(42, 45, 53, 0.7)' : 'rgba(229, 231, 235, 0.8)',
           style: LineStyle.Dotted,
         },
         horzLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(76, 78, 100, 0.06)',
+          color: isDark ? 'rgba(42, 45, 53, 0.7)' : 'rgba(229, 231, 235, 0.8)',
           style: LineStyle.Dotted,
         },
       },
       rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(76, 78, 100, 0.12)',
+        borderColor: tokens.surface.border,
         scaleMargins: {
           top: 0.08,
           bottom: 0.22,
         },
       },
       timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(76, 78, 100, 0.12)',
+        borderColor: tokens.surface.border,
         timeVisible: interval !== 'day',
         secondsVisible: false,
         barSpacing: 14,
@@ -317,32 +318,32 @@ export function KlineDrawer({ open, onClose, stock }) {
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
-          color: 'rgba(105, 108, 255, 0.65)',
+          color: 'rgba(255, 107, 0, 0.65)',
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: '#696CFF',
+          labelBackgroundColor: '#FF6B00',
         },
         horzLine: {
-          color: 'rgba(105, 108, 255, 0.65)',
+          color: 'rgba(255, 107, 0, 0.65)',
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: '#696CFF',
+          labelBackgroundColor: '#FF6B00',
         },
       },
     });
 
     chartInstanceRef.current = chart;
 
-    // Candlestick Series - high contrast vibrant colors
+    // Candlestick Series - Moomoo high-contrast market colors
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#28C76F',
-      downColor: '#EA5455',
+      upColor: tokens.success.main,
+      downColor: tokens.error.main,
       borderVisible: true,
-      borderUpColor: '#28C76F',
-      borderDownColor: '#EA5455',
+      borderUpColor: tokens.success.main,
+      borderDownColor: tokens.error.main,
       wickVisible: true,
-      wickUpColor: '#28C76F',
-      wickDownColor: '#EA5455',
+      wickUpColor: tokens.success.main,
+      wickDownColor: tokens.error.main,
       priceFormat: {
         type: 'price',
         precision: 2,
@@ -475,7 +476,7 @@ export function KlineDrawer({ open, onClose, stock }) {
           low: Number(candle.low),
           close: Number(candle.close),
           volume: vol?.value || 0,
-          color: isUp ? '#28C76F' : '#EA5455',
+          color: isUp ? tokens.success.main : tokens.error.main,
           timeStr: typeof param.time === 'number'
             ? new Date(param.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             : String(param.time).replace(/\s*00:00:00$/, ''),
@@ -535,7 +536,9 @@ export function KlineDrawer({ open, onClose, stock }) {
     close: Number(latestCandle.close),
     volume: Number(latestCandle.volume || 0),
     timeStr: (latestCandle.time_str || (latestCandle.time ? String(latestCandle.time) : '')).replace(/\s*00:00:00$/, ''),
-    color: Number(latestCandle.close) >= Number(latestCandle.open) ? '#28C76F' : '#EA5455',
+    color: Number(latestCandle.close) >= Number(latestCandle.open)
+      ? getMoomooTokens(isDark ? 'dark' : 'light').success.main
+      : getMoomooTokens(isDark ? 'dark' : 'light').error.main,
   } : null);
 
   return (
@@ -557,7 +560,7 @@ export function KlineDrawer({ open, onClose, stock }) {
           transition: 'width 0.2s ease, max-width 0.2s ease, height 0.2s ease',
           borderTopLeftRadius: isMobilePortrait ? 16 : 0,
           borderTopRightRadius: isMobilePortrait ? 16 : 0,
-          backgroundColor: (t) => (t.palette.mode === 'dark' ? '#2B2C40' : '#FFFFFF'),
+          backgroundColor: (t) => t.palette.background.paper,
           boxShadow: (t) =>
             t.palette.mode === 'dark'
               ? '-4px 0 24px rgba(0,0,0,0.45)'

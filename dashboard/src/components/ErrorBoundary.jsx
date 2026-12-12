@@ -20,7 +20,7 @@ export class ErrorBoundary extends React.Component {
     if (this.state.hasError) {
       return (
         <Box sx={{ p: 4, display: 'flex', justifyContent: 'center' }}>
-          <Paper sx={{ p: 4, maxWidth: 600, textAlign: 'center', border: '1px solid #FF3E1D' }}>
+          <Paper sx={{ p: 4, maxWidth: 600, textAlign: 'center', border: '1px solid var(--mm-loss)' }}>
             <Typography variant="h5" color="error" gutterBottom sx={{ fontWeight: 600 }}>
               Component Render Error
             </Typography>

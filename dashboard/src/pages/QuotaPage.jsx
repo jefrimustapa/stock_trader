@@ -622,7 +622,7 @@ export function QuotaPage({ initialQuotaData = null }) {
               }}
             >
               <Table id="table-kline-quota" size="small" aria-label="K-Line Quota Table">
-                <TableHead sx={{ backgroundColor: (theme) => theme.palette.mode === 'dark' ? '#2b2c40' : '#f5f5f9' }}>
+                <TableHead sx={{ backgroundColor: 'var(--mm-bg-elevated)' }}>
                   <TableRow>
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem', py: 1.5 }}>SYMBOL</TableCell>
                     <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem', py: 1.5 }}>REQUEST TIME</TableCell>

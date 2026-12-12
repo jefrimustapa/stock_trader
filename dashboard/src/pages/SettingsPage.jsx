@@ -701,7 +701,7 @@ export function SettingsPage({
                   height: { xs: 36, sm: 44 },
                   borderRadius: '10px',
                   backgroundColor: tradingEnabled ? 'rgba(40, 199, 111, 0.16)' : 'rgba(133, 146, 163, 0.18)',
-                  color: tradingEnabled ? '#28c76f' : '#8592a3',
+                  color: tradingEnabled ? 'var(--mm-gain)' : 'var(--mm-text-secondary)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -733,7 +733,7 @@ export function SettingsPage({
                 variant="body2"
                 sx={{
                   fontWeight: 700,
-                  color: tradingEnabled ? '#28c76f' : '#8592a3',
+                  color: tradingEnabled ? 'var(--mm-gain)' : 'var(--mm-text-secondary)',
                 }}
               >
                 {tradingEnabled ? 'ON' : 'OFF'}
@@ -755,7 +755,7 @@ export function SettingsPage({
                       transform: 'translateX(24px)',
                       color: '#fff',
                       '& + .MuiSwitch-track': {
-                        backgroundColor: '#28c76f',
+                        backgroundColor: 'var(--mm-gain)',
                         opacity: 1,
                         border: 0,
                       },
@@ -768,7 +768,7 @@ export function SettingsPage({
                   },
                   '& .MuiSwitch-track': {
                     borderRadius: 17,
-                    backgroundColor: '#8592a3',
+                    backgroundColor: 'var(--mm-text-secondary)',
                     opacity: 1,
                   },
                 }}
@@ -1194,7 +1194,7 @@ export function SettingsPage({
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            color: currentTradingMode === 'SWING' ? '#696cff' : '#03c3ec',
+                            color: currentTradingMode === 'SWING' ? sneatTokens.primary.main : sneatTokens.info.main,
                             flexShrink: 0,
                           }}
                         >
@@ -1214,7 +1214,7 @@ export function SettingsPage({
                         label={currentTradingMode === 'SWING' ? 'MODE: SWING (MULTI-DAY)' : 'MODE: DAY (INTRADAY)'}
                         sx={{
                           backgroundColor: currentTradingMode === 'SWING' ? 'rgba(105, 108, 255, 0.16)' : 'rgba(3, 195, 236, 0.16)',
-                          color: currentTradingMode === 'SWING' ? '#696cff' : '#03c3ec',
+                          color: currentTradingMode === 'SWING' ? sneatTokens.primary.main : sneatTokens.info.main,
                           fontWeight: 700,
                           fontSize: '0.78rem',
                           height: 28,
@@ -1232,11 +1232,11 @@ export function SettingsPage({
                           sx={{
                             p: 2,
                             borderRadius: 2,
-                            borderColor: currentTradingMode === 'DAY' ? '#03c3ec' : 'divider',
+                            borderColor: currentTradingMode === 'DAY' ? sneatTokens.info.main : 'divider',
                             backgroundColor: currentTradingMode === 'DAY' ? 'rgba(3, 195, 236, 0.04)' : 'transparent',
                           }}
                         >
-                          <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, color: '#03c3ec', mb: 0.5 }}>
+                          <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, color: sneatTokens.info.main, mb: 0.5 }}>
                             DAY Mode (Intraday)
                           </Typography>
                           <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', mb: 0.5 }}>
@@ -1259,11 +1259,11 @@ export function SettingsPage({
                           sx={{
                             p: 2,
                             borderRadius: 2,
-                            borderColor: currentTradingMode === 'SWING' ? '#696cff' : 'divider',
+                            borderColor: currentTradingMode === 'SWING' ? sneatTokens.primary.main : 'divider',
                             backgroundColor: currentTradingMode === 'SWING' ? 'rgba(105, 108, 255, 0.04)' : 'transparent',
                           }}
                         >
-                          <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, color: '#696cff', mb: 0.5 }}>
+                          <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, color: sneatTokens.primary.main, mb: 0.5 }}>
                             SWING Mode (Multi-Day)
                           </Typography>
                           <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', mb: 0.5 }}>
@@ -1315,9 +1315,9 @@ export function SettingsPage({
                         sx={{
                           ...ACTION_BUTTON_SX,
                           fontWeight: 700,
-                          backgroundColor: currentTradingMode === 'SWING' ? '#03c3ec' : '#696cff',
+                          backgroundColor: currentTradingMode === 'SWING' ? sneatTokens.info.main : sneatTokens.primary.main,
                           '&:hover': {
-                            backgroundColor: currentTradingMode === 'SWING' ? '#02a8cc' : '#5f61e6',
+                            backgroundColor: currentTradingMode === 'SWING' ? sneatTokens.info.dark : sneatTokens.primary.dark,
                           },
                         }}
                       >

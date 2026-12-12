@@ -19,10 +19,29 @@ import { DocumentationPage } from './pages/DocumentationPage';
 
 const VALID_PAGES = ['overview', 'portfolio', 'analytics', 'l0', 'agents', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs', 'docs'];
 
+export const THEME_STORAGE_KEY = 'stock_trader_theme_mode';
+
+export function resolveThemeMode(stored) {
+  return stored === 'light' || stored === 'dark' ? stored : 'dark';
+}
+
+export function applyThemeClass(mode) {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const resolved = resolveThemeMode(mode);
+  document.documentElement.classList.remove('dark', 'light');
+  document.documentElement.classList.add(resolved);
+  document.documentElement.dataset.theme = resolved;
+}
+
 export function App() {
   const [mode, setMode] = useState(() => {
-    return (typeof localStorage !== 'undefined' && localStorage.getItem('stock_trader_theme_mode')) || 'dark';
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(THEME_STORAGE_KEY) : null;
+    return resolveThemeMode(stored);
   });
+
+  useEffect(() => {
+    applyThemeClass(mode);
+  }, [mode]);
 
   const getPageFromHash = () => {
     if (typeof window === 'undefined') return 'overview';
@@ -78,8 +97,9 @@ export function App() {
   const toggleMode = () => {
     const nextMode = mode === 'dark' ? 'light' : 'dark';
     setMode(nextMode);
+    applyThemeClass(nextMode);
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('stock_trader_theme_mode', nextMode);
+      localStorage.setItem(THEME_STORAGE_KEY, nextMode);
     }
   };
 
