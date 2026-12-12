@@ -152,7 +152,7 @@ export function LogsPage() {
   const [customEndTime, setCustomEndTime] = useState('');
   const [autoRefreshInterval, setAutoRefreshInterval] = useState(5000);
   const [autoScroll, setAutoScroll] = useState(true);
-  const [wrapLines, setWrapLines] = useState(false);
+  const [wrapLines, setWrapLines] = useState(true);
 
   const [logs, setLogs] = useState([]);
   const [totalMatching, setTotalMatching] = useState(0);
