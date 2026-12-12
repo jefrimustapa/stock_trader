@@ -117,7 +117,7 @@ export const DOC_TOPICS = [
             ['3. Decide & Size', 'Bridge (L2)', 'Haziq blends both scores, calculates share count, and includes estimated Moomoo fees before proposing a trade.'],
             ['4. Safety Check', 'Bridge (L3)', 'Danial runs 8 strict Python rules (Hard Rules). If even one fails, the order is blocked automatically.'],
             ['5. Send Order', 'OpenD (L4)', 'Approved orders go through OpenD in simulation mode (MOOMOO_TRD_ENV=SIMULATE) once status reads OpenD: CONNECTED.'],
-            ['6. Watch & Exit', 'Bridge (Exit Sentinel)', 'Monitors open trades continuously for Stop Loss, Take Profit (TP1 50%), Chandelier Trailing, or early risk exits.'],
+            ['6. Watch & Exit', 'Bridge (Exit Sentinel)', 'Watches every open trade for TP1 (50% partial exit + Break-Even + Chandelier Trailing), Mode B full-target exit, Stop Loss, or early risk exits. See Exit & Sell Types for the full TP1 walkthrough.'],
           ],
         },
       },
@@ -457,14 +457,71 @@ export const DOC_TOPICS = [
     id: 'exit-sell-types',
     title: 'Exit & Sell Types',
     shortTitle: 'Exit & Sell',
-    subtitle: 'Exit Sentinel, Early Exit & Labels',
+    subtitle: 'TP1 Lifecycle, Exit Sentinel & Labels',
     badge: 'Execution',
     badgeColor: 'primary',
     summary:
-      'Think of the Exit Sentinel (L4) as an automated safety net that watches your open trades around the clock. It locks in profits when a stock climbs and cuts losses automatically if a trade turns against you.',
+      'Think of the Exit Sentinel (L4) as an automated safety net that watches your open trades around the clock. Below is a plain-English walkthrough of TP1 (your first profit target)—exactly what happens when price reaches TP1, what happens when it does not, and every sell label shown on the Dashboard.',
     sections: [
       {
-        heading: '1. Dashboard REASON / THESIS Labels',
+        heading: '1. What Is TP1? (And What Happens Next)',
+        description:
+          'TP1 (Take Profit 1) is the first price target where the system locks in profit. By default it uses the order take_profit_price, or calculates cost_price + (R:R × risk distance) for LONG trades (R:R = 1.5× in DAY mode, 3.0× in SWING mode).',
+        table: {
+          headers: ['Scenario', 'What The System Does', 'Outcome & Label'],
+          rows: [
+            [
+              'TP1 Reached — Mode A (2+ shares & fees <= 30% of gain)',
+              'Sells 50% of your shares (qty // 2) to bank profit, raises Stop Loss on the remaining 50% to fee-aware Break-Even (covering estimated round-trip fees), and turns on the Chandelier Trailing Stop.',
+              'EXIT_SENTINEL_TP1 (50% sold, 50% keeps running risk-reduced)',
+            ],
+            [
+              'TP1 Reached — Mode B (only 1 share or fees > 30% of gain)',
+              'Skips splitting the trade because broker fees would eat too much profit on a tiny half-order. Sells 100% of the position at TP1 instead.',
+              'EXIT_SENTINEL_FULL_TARGET (100% closed cleanly at target)',
+            ],
+            [
+              'After TP1 (Remaining 50% Pulls Back)',
+              'Tracks the highest price reached since TP1 (high-water mark; lowest for SHORTs). Floor = max(cost_price, high_water_mark - 2.0 × ATR). When price drops to that floor, sells the remaining 100% and clears the watermark.',
+              'EXIT_SENTINEL_CHANDELIER_TRAILING (locks in extra upside or break-even)',
+            ],
+            [
+              'TP1 Reached — But Net P&L <= $0.00',
+              'Before selling (Mode A or Mode B), the Net P&L Guard checks gross_pnl > roundtrip_fee. If fees would turn the trade into a net loss, the exit is skipped.',
+              'Skipped — avoids selling at a guaranteed net loss',
+            ],
+            [
+              'TP1 NOT Reached — Price Stays Between SL and TP1',
+              'The system simply holds the position and keeps monitoring on every pipeline cycle (default 60s) unless Haziq spots early risk or an optional mode rule triggers.',
+              'HOLD (position remains open and protected)',
+            ],
+            [
+              'TP1 NOT Reached — Price Hits Stop Loss',
+              'If price falls to or below sl_price (default cost_price - 1.5 × ATR for LONGs; above cost_price + 1.5 × ATR for SHORTs), sells 100% immediately to cap the loss.',
+              'EXIT_SENTINEL_STOP_LOSS (100% closed to protect capital)',
+            ],
+            [
+              'TP1 NOT Reached — Early Threat / Mode / Manual Exit',
+              'Closes early if L2 Haziq emits EXIT_REQUEST, if optional mode_exit_enforcement_enabled is ON (DAY 15:45 NY end-of-day exit or SWING > 2.5 × ATR surge), or if you trigger a manual exit / Rule 8 Kill Switch.',
+              'AGENT_EARLY_EXIT / MANUAL_LIQUIDATION / Time or Volatility Exit',
+            ],
+          ],
+        },
+        bullets: [
+          {
+            label: 'Simple Example (LONG — 10 shares at $100.00, SL $97.00, TP1 $104.50)',
+            detail:
+              'If price hits $104.50, Mode A sells 5 shares to lock in profit and moves Stop Loss on the other 5 shares up to fee-aware Break-Even (~$100.40+). If price climbs to $110.00 (ATR = $1.50), the Chandelier Trailing floor rises to $107.00 and sells the last 5 shares if price dips back there. If price never hits $104.50 and drops to $97.00, Stop Loss sells all 10 shares to cap your loss.',
+          },
+          {
+            label: 'SHORT Positions Work in Reverse',
+            detail:
+              'For SHORT trades, TP1 is below entry (profit when price drops), Stop Loss is above entry, and the Chandelier Trailing Stop follows the lowest price (low_water_mark + 2.0 × ATR) with buy-to-cover orders.',
+          },
+        ],
+      },
+      {
+        heading: '2. Dashboard REASON / THESIS Labels',
         description:
           'Generated in bridge/src/agent_pipeline.py. Each SELL order is classified by its source or message field into a clear, readable label in the Orders table.',
         table: {
@@ -499,7 +556,7 @@ export const DOC_TOPICS = [
         },
       },
       {
-        heading: '2. L4 Exit Sentinel (Automated Price Guards)',
+        heading: '3. L4 Exit Sentinel (Automated Price Guards)',
         description:
           'Evaluated automatically in evaluate_exit_sentinel() using live market prices against each held position (both LONG sells and SHORT buy-to-cover exits).',
         bullets: [
@@ -521,7 +578,7 @@ export const DOC_TOPICS = [
         ],
       },
       {
-        heading: '3. Agent Early Exit, Manual Controls & Edge Cases',
+        heading: '4. Agent Early Exit, Manual Controls & Edge Cases',
         description:
           'Not every exit is caused by hitting a price line. Strategy warnings, manual requests, and optional mode flags also control when positions close.',
         bullets: [

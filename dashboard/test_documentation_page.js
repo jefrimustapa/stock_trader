@@ -167,8 +167,15 @@ check('Exit & Sell Types topic includes HOM-447 labels and Sentinel triggers', (
     'Take Profit Partial Exit: Target Achieved',
     'Manual Liquidation / Portfolio Exit',
     'EXIT_SENTINEL_TP1',
+    'EXIT_SENTINEL_FULL_TARGET',
     'EXIT_SENTINEL_CHANDELIER_TRAILING',
     'EXIT_SENTINEL_STOP_LOSS',
+    'What Is TP1? (And What Happens Next)',
+    'TP1 Reached — Mode A',
+    'TP1 Reached — Mode B',
+    'TP1 NOT Reached — Price Stays Between SL and TP1',
+    'TP1 NOT Reached — Price Hits Stop Loss',
+    'Net P&L Guard',
     '/api/trade/exit-request',
   ];
   for (const term of requiredTerms) {
