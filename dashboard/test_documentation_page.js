@@ -34,12 +34,15 @@ const layoutSrc = fs.readFileSync(
 );
 
 const EXPECTED_TOPIC_IDS = [
-  'exit-sell-types',
+  'system-overview',
   'agent-pipeline',
   'trading-hard-rules',
   'fee-model',
-  'system-architecture',
   'portfolio-pnl-cost-basis',
+  'exit-sell-types',
+  'modes-schedules-states',
+  'system-architecture',
+  'troubleshooting-fail-safes',
 ];
 const SAMPLE_TOPICS = EXPECTED_TOPIC_IDS.map((id) => ({ id }));
 
@@ -65,18 +68,18 @@ check('BVA: empty topics array returns null', () => {
 });
 
 check('BVA: null, undefined, or empty hash falls back to first topic', () => {
-  assert.strictEqual(resolveTopicFromHash(null, SAMPLE_TOPICS), 'exit-sell-types');
-  assert.strictEqual(resolveTopicFromHash(undefined, SAMPLE_TOPICS), 'exit-sell-types');
-  assert.strictEqual(resolveTopicFromHash('', SAMPLE_TOPICS), 'exit-sell-types');
+  assert.strictEqual(resolveTopicFromHash(null, SAMPLE_TOPICS), 'system-overview');
+  assert.strictEqual(resolveTopicFromHash(undefined, SAMPLE_TOPICS), 'system-overview');
+  assert.strictEqual(resolveTopicFromHash('', SAMPLE_TOPICS), 'system-overview');
 });
 
 check('BVA: hash without query string falls back to first topic', () => {
-  assert.strictEqual(resolveTopicFromHash('#/docs', SAMPLE_TOPICS), 'exit-sell-types');
+  assert.strictEqual(resolveTopicFromHash('#/docs', SAMPLE_TOPICS), 'system-overview');
 });
 
 check('BVA: empty or unknown topic query param falls back to first topic', () => {
-  assert.strictEqual(resolveTopicFromHash('#/docs?topic=', SAMPLE_TOPICS), 'exit-sell-types');
-  assert.strictEqual(resolveTopicFromHash('#/docs?topic=non-existent', SAMPLE_TOPICS), 'exit-sell-types');
+  assert.strictEqual(resolveTopicFromHash('#/docs?topic=', SAMPLE_TOPICS), 'system-overview');
+  assert.strictEqual(resolveTopicFromHash('#/docs?topic=non-existent', SAMPLE_TOPICS), 'system-overview');
 });
 
 check('Branch: valid topic query param resolves exact and case-insensitive IDs', () => {
@@ -89,9 +92,57 @@ check('Branch: valid topic query param resolves exact and case-insensitive IDs',
 });
 
 // 2. Content & Topic Integrity
-check('All 6 required documentation topics are defined in DocumentationPage.jsx', () => {
+check('All 9 required documentation topics are defined in DocumentationPage.jsx', () => {
   for (const id of EXPECTED_TOPIC_IDS) {
     assert.ok(docPageSrc.includes(`id: '${id}'`), `Missing topic id: ${id}`);
+  }
+});
+
+check('Plain-English rewrite includes verified Rule 8 Kill Switch, Stamp Duty default, K-Line quota, and Troubleshooting', () => {
+  const verifiedTerms = [
+    'How Everything Works Together',
+    'Morning Scout',
+    'Armored Courier',
+    'Glass Control Room',
+    'Emergency Kill Switch',
+    'KILL_SWITCH_LOCAL_ONLY',
+    'Default MOOMOO_INCLUDE_STAMP_DUTY is false in BridgeConfig',
+    '100 unique symbols per rolling 30-day window',
+    '15 concurrent real-time symbols',
+    'HARD_BLOCK_BUYOUT',
+    'BUYOUT_PRICE_CEILING_MARGIN_PCT=0.02',
+    'mode_exit_enforcement_enabled',
+    'EXIT_SENTINEL_INCLUDE_BROKER_IMPORT=false',
+    'MODE: DAY (INTRADAY)',
+    'WAIT_OTP',
+    'Troubleshooting & Fail-Safes',
+    'equity_baseline.sqlite',
+    'agent_activity.sqlite',
+    'quota_tracker.sqlite',
+    'screener_config.sqlite',
+    'sentinel_status.json',
+    '22222',
+    'What Each Dashboard Page Does',
+    'CYCLE_PENDING_SKIPPED',
+    'SCALE_IN',
+    'REJECTED_TARIQ_TECHNICAL_SCORE',
+    'REJECTED_NAWWAR_BUYOUT_HARD_BLOCK',
+    'REJECTED_DANIAL_HARD_RULES',
+    'EXCHANGE_CACHE_TTL_SECONDS',
+    'OPEND_UNAVAILABLE',
+    'Two-Door Bridge Authentication',
+    'X-Service-Token',
+    'Order Lifecycle & Fail-Closed Exits',
+    'End-to-End Trading Flow',
+    'Buying Flow vs. Selling Flow',
+    'TP1 Decision Flowchart',
+    'doc-buy-sell-stepper',
+    'tp1-simulator',
+    'tp1-price-slider',
+    'doc-flowchart-detail',
+  ];
+  for (const term of verifiedTerms) {
+    assert.ok(docPageSrc.includes(term), `Missing verified plain-English term: ${term}`);
   }
 });
 
@@ -134,8 +185,15 @@ check('Exit & Sell Types topic includes HOM-447 labels and Sentinel triggers', (
     'Take Profit Partial Exit: Target Achieved',
     'Manual Liquidation / Portfolio Exit',
     'EXIT_SENTINEL_TP1',
+    'EXIT_SENTINEL_FULL_TARGET',
     'EXIT_SENTINEL_CHANDELIER_TRAILING',
     'EXIT_SENTINEL_STOP_LOSS',
+    'What Is TP1? (And What Happens Next)',
+    'TP1 Reached — Mode A',
+    'TP1 Reached — Mode B',
+    'TP1 NOT Reached — Price Stays Between SL and TP1',
+    'TP1 NOT Reached — Price Hits Stop Loss',
+    'Net P&L Guard',
     '/api/trade/exit-request',
   ];
   for (const term of requiredTerms) {
