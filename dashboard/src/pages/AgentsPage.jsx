@@ -159,6 +159,15 @@ export function AgentsPage({ screenerConfig }) {
   );
   const [dispatchCountdownSec, setDispatchCountdownSec] = useState(null);
   const [togglingPause, setTogglingPause] = useState(false);
+  const [showLastActiveCycle, setShowLastActiveCycle] = useState(false);
+  const [cachedLastActive, setCachedLastActive] = useState(() => {
+    try {
+      const raw = localStorage.getItem('stock_trader_last_active_deliberations');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
 
   // Server-side orders state (HOM-417/418 Option B & AC 7)
   const [ordersPage, setOrdersPage] = useState(0);
@@ -411,7 +420,16 @@ export function AgentsPage({ screenerConfig }) {
   };
 
   const deliberations = activityData?.deliberations || [];
-  const selectedDelib = deliberations[selectedSymbolIndex] || deliberations[0] || null;
+  const lastActiveSource = activityData?.last_active_deliberations?.length
+    ? { cycle_id: activityData?.last_active_cycle_id || null, deliberations: activityData.last_active_deliberations }
+    : cachedLastActive;
+  const displayedDeliberations =
+    deliberations.length > 0
+      ? deliberations
+      : showLastActiveCycle && lastActiveSource?.deliberations?.length
+      ? lastActiveSource.deliberations
+      : [];
+  const selectedDelib = displayedDeliberations[selectedSymbolIndex] || displayedDeliberations[0] || null;
   const orders = activityData?.orders || [];
   const stats = activityData?.stats || {};
   const cycles = activityData?.cycles || [];
@@ -419,6 +437,22 @@ export function AgentsPage({ screenerConfig }) {
   const stageStatus = activityData?.stage_status || null;
   const dispatchTelemetry = activityData?.dispatch_telemetry || null;
   const agentStatuses = activityData?.agent_statuses || null;
+
+  useEffect(() => {
+    if (deliberations.length > 0) {
+      const payload = {
+        cycle_id: latestCycle?.cycle_id || null,
+        deliberations,
+      };
+      setCachedLastActive(payload);
+      setShowLastActiveCycle(false);
+      try {
+        localStorage.setItem('stock_trader_last_active_deliberations', JSON.stringify(payload));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+  }, [deliberations, latestCycle?.cycle_id]);
 
   useEffect(() => {
     const nextIso = dispatchTelemetry?.next_dispatch_at;
@@ -517,12 +551,64 @@ export function AgentsPage({ screenerConfig }) {
     },
   };
 
+  const renderAgentStatusPill = (agentKey, shortName = null) => {
+    const st = agentStatuses?.[agentKey] || {};
+    const statusVal = String(st.status || 'idle').toLowerCase();
+    const chipColor =
+      statusVal === 'analyzing' || statusVal === 'triggered' || statusVal === 'running'
+        ? 'info'
+        : statusVal === 'skipped_running'
+        ? 'warning'
+        : statusVal === 'completed'
+        ? 'success'
+        : statusVal === 'error'
+        ? 'error'
+        : 'default';
+    const reasonText =
+      st.reason && st.reason.trim().toLowerCase() !== statusVal
+        ? st.reason
+        : st.last_updated_at
+        ? `Updated ${new Date(st.last_updated_at).toLocaleTimeString()}`
+        : 'Ready for next cycle';
+    const labelText = shortName ? `${shortName}: ${statusVal.toUpperCase()}` : statusVal.toUpperCase();
+    return (
+      <Tooltip key={agentKey} title={`${agentKey.toUpperCase()}: ${reasonText}`} arrow>
+        <Chip
+          id={`agent-status-badge-${agentKey}`}
+          size="small"
+          color={chipColor}
+          label={labelText}
+          sx={{
+            height: 18,
+            fontWeight: 700,
+            fontSize: '0.6rem',
+            textTransform: 'uppercase',
+            '& .MuiChip-label': { px: 0.75, lineHeight: 1 },
+          }}
+        />
+      </Tooltip>
+    );
+  };
+
   const renderStageFlowPill = (stageKey, flowKey) => {
     const data = resolveStageFlow(stageKey, flowKey);
     const badgeStyle = getStageFlowBadgeProps(data.status);
+    const isL3Skipped = stageKey === 'l3' && flowKey === 'selling' && data.status === 'SKIPPED';
     const chipLabel =
-      data.status === 'ACTIVE' && data.count > 0 ? `${data.status} (${data.count})` : data.status;
-    const tooltipText = [data.reason, data.last_activity ? `Last: ${data.last_activity}` : null]
+      data.status === 'ACTIVE' && data.count > 0 ? (
+        `${data.status} (${data.count})`
+      ) : isL3Skipped ? (
+        <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.35 }}>
+          <span>{data.status}</span>
+          <InfoOutlinedIcon sx={{ fontSize: 12 }} />
+        </Box>
+      ) : (
+        data.status
+      );
+    const baseReason = isL3Skipped
+      ? 'Exit Sentinel bypasses L3 entry risk rules when monitoring or selling held positions.'
+      : data.reason;
+    const tooltipText = [baseReason, data.last_activity ? `Last: ${data.last_activity}` : null]
       .filter(Boolean)
       .join(' • ');
     return (
@@ -558,7 +644,7 @@ export function AgentsPage({ screenerConfig }) {
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
             <PsychologyIcon sx={{ color: sneatTokens.primary.main, fontSize: 32 }} />
             <Typography variant="h5" sx={{ fontWeight: 700 }}>
-              L1 -&gt; L4: Agent Team Activity
+              L1–L4: Agent Team Activity
             </Typography>
             <Chip
               label="Moomoo OpenD Paper Trading (SIMULATE)"
@@ -654,232 +740,130 @@ export function AgentsPage({ screenerConfig }) {
         </Alert>
       )}
 
-      {/* Alert Monitor-Only Mode (Buying Paused) */}
+      {/* Alert Monitor-Only Mode (Buying Paused) - Compact Single-Line Strip */}
       {tradingEnabled && pauseBuying && (
         <Alert
           severity="warning"
           id="alert-pause-buying-active"
           sx={{
-            mb: 3,
-            borderRadius: 2.5,
+            mb: 2,
+            py: 0.5,
+            px: 1.5,
+            borderRadius: 2,
             border: '1px solid',
             borderColor: 'warning.main',
             alignItems: 'center',
+            '& .MuiAlert-message': { py: 0.25, width: '100%' },
           }}
-          icon={<PauseCircleOutlineIcon sx={{ fontSize: 28 }} />}
+          icon={<PauseCircleOutlineIcon sx={{ fontSize: 20 }} />}
         >
-          <Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <Typography variant="caption" sx={{ fontWeight: 800, letterSpacing: 0.3 }}>
               MONITOR-ONLY MODE ACTIVE (BUYING PAUSED)
             </Typography>
-            <Typography variant="body2" sx={{ mt: 0.25 }}>
-              New stock buying is currently paused by the user. L0 Screener is disabled/halted; Bridge L4 portfolio monitoring and Exit Sentinel selling remain active.
+            <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+              — Buying paused; L0 Screener halted, L4 portfolio monitoring &amp; Exit Sentinel selling remain active.
             </Typography>
           </Box>
         </Alert>
       )}
 
-      {/* Pipeline Dispatch Loop Countdown & Per-Agent Paperclip Status (HOM-544) */}
-      <Card id="pipeline-dispatch-monitor" sx={{ mb: 3, borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>
-        <CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}>
-          <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: { xs: 'flex-start', md: 'center' }, justifyContent: 'space-between', gap: 1.5, mb: 2 }}>
-            <Box>
-              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                Paperclip Dispatch Loop &amp; Agent Status
-              </Typography>
-              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                Last dispatch: {dispatchTelemetry?.last_dispatch_at ? new Date(dispatchTelemetry.last_dispatch_at).toLocaleTimeString() : 'Pending'}
-                {' • '}
-                Interval: <strong id="dispatch-interval-label">{dispatchTelemetry?.interval_seconds ?? screenerConfig?.agent_dispatch_interval_seconds ?? 60}s</strong>
+      {/* Summary Header: Uniform 4-Column Cycle Metric Bar */}
+      <Card sx={{ mb: 2.5, borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>
+        <CardContent sx={{ p: { xs: 2, sm: 2.25 }, '&:last-child': { pb: { xs: 2, sm: 2.25 } } }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1, mb: 1.75 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <PsychologyIcon sx={{ fontSize: 20, color: sneatTokens.info.main }} />
+              <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 800, letterSpacing: 0.6 }}>
+                LATEST CYCLE STATUS
               </Typography>
             </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-              <Chip
-                id="dispatch-countdown-chip"
-                size="small"
-                color={
-                  !tradingEnabled || dispatchTelemetry?.loop_state === 'disabled'
-                    ? 'default'
-                    : dispatchTelemetry?.loop_state === 'running'
-                    ? 'info'
-                    : 'primary'
-                }
-                label={
-                  !tradingEnabled || dispatchTelemetry?.loop_state === 'disabled'
-                    ? 'Loop Disabled (Trading OFF)'
-                    : dispatchTelemetry?.loop_state === 'running'
-                    ? 'Dispatching Cycle...'
-                    : dispatchCountdownSec !== null
-                    ? `Next dispatch in ${dispatchCountdownSec}s`
-                    : `Loop: ${dispatchTelemetry?.loop_state || 'starting'}`
-                }
-                sx={{ fontWeight: 700 }}
-              />
-            </Box>
+            {latestCycle?.cycle_id && (
+              <Tooltip title={`Full Cycle ID: ${latestCycle.cycle_id}`} arrow>
+                <Chip
+                  id="chip-latest-cycle-id"
+                  variant="outlined"
+                  label={`Cycle: ${latestCycle.cycle_id}`}
+                  size="small"
+                  sx={{
+                    color: 'text.secondary',
+                    borderColor: 'divider',
+                    fontSize: '0.72rem',
+                    fontFamily: 'monospace',
+                    maxWidth: { xs: '100%', sm: 280 },
+                    '& .MuiChip-label': { overflow: 'hidden', textOverflow: 'ellipsis' },
+                  }}
+                />
+              </Tooltip>
+            )}
           </Box>
 
-          <Grid container spacing={1.5} id="agent-paperclip-status-strip">
-            {[
-              { key: 'tariq', label: 'Tariq', role: 'L1 Technical' },
-              { key: 'nawwar', label: 'Nawwar', role: 'L1 Sentiment' },
-              { key: 'haziq', label: 'Haziq', role: 'L2 Trader' },
-              { key: 'danial', label: 'Danial', role: 'L3 Risk Gatekeeper' },
-            ].map((meta) => {
-              const st = agentStatuses?.[meta.key] || {};
-              const statusVal = String(st.status || 'idle').toLowerCase();
-              const chipColor =
-                statusVal === 'analyzing' || statusVal === 'triggered'
-                  ? 'info'
-                  : statusVal === 'skipped_running'
-                  ? 'warning'
-                  : statusVal === 'completed'
-                  ? 'success'
-                  : statusVal === 'error'
-                  ? 'error'
-                  : 'default';
-              return (
-                <Grid item xs={12} sm={6} md={3} key={meta.key}>
-                  <Box
-                    id={`agent-status-card-${meta.key}`}
-                    sx={{
-                      p: 1.5,
-                      borderRadius: 2,
-                      border: '1px solid',
-                      borderColor: 'divider',
-                      bgcolor: 'background.default',
-                      height: '100%',
-                    }}
-                  >
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 0.5 }}>
-                      <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                        {meta.label}
-                      </Typography>
-                      <Chip
-                        id={`agent-status-badge-${meta.key}`}
-                        size="small"
-                        color={chipColor}
-                        label={statusVal}
-                        sx={{ fontWeight: 700, fontSize: '0.7rem', textTransform: 'uppercase' }}
-                      />
-                    </Box>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
-                      {meta.role}
-                    </Typography>
-                    {(() => {
-                      const reasonText =
-                        st.reason && st.reason.trim().toLowerCase() !== statusVal
-                          ? st.reason
-                          : st.last_updated_at
-                          ? `Updated ${new Date(st.last_updated_at).toLocaleTimeString()}`
-                          : 'Ready for next cycle';
-                      return (
-                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.25 }} noWrap title={reasonText}>
-                          {reasonText}
-                        </Typography>
-                      );
-                    })()}
-                  </Box>
-                </Grid>
-              );
-            })}
-          </Grid>
-        </CardContent>
-      </Card>
-
-      {/* Summary Header: Candidates in Latest Cycle (HOM-302 Clean Layout) */}
-      <Card sx={{ mb: 3, borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>
-        <CardContent sx={{ p: { xs: 2, sm: 2.5 }, '&:last-child': { pb: { xs: 2, sm: 2.5 } } }}>
-          <Box sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, alignItems: { xs: 'flex-start', sm: 'center' }, justifyContent: 'space-between', gap: 2 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-              <Box
-                sx={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 2,
-                  bgcolor: sneatTokens.info.soft,
-                  color: sneatTokens.info.main,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <PsychologyIcon sx={{ fontSize: 28 }} />
-              </Box>
-              <Box>
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: 0.5 }}>
-                  LATEST CYCLE STATUS
+          <Box
+            id="latest-cycle-metrics-bar"
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' },
+              gap: 1.5,
+            }}
+          >
+            <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: 'background.default', border: '1px solid', borderColor: 'divider' }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontSize: '0.72rem', fontWeight: 600 }}>
+                L0 Screener Buy Candidates
+              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, mt: 0.5 }}>
+                <Typography variant="h5" sx={{ fontWeight: 800, color: pauseBuying ? sneatTokens.warning.main : sneatTokens.info.main }}>
+                  {latestCycle?.watchlist_candidates ?? activityData?.watchlist_candidates_count ?? 0}
                 </Typography>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-                  <Box>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontSize: '0.7rem' }}>
-                      L0 Screener Buy Candidates
-                    </Typography>
-                    <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.5 }}>
-                      <Typography variant="h5" sx={{ fontWeight: 800, color: pauseBuying ? sneatTokens.warning.main : sneatTokens.info.main }}>
-                        {activityData?.watchlist_candidates_count ?? latestCycle?.watchlist_candidates ?? 0}
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                        {pauseBuying ? '(Paused)' : 'vetted'}
-                      </Typography>
-                    </Box>
-                  </Box>
-                  <Divider orientation="vertical" flexItem sx={{ mx: 0.5 }} />
-                  <Box>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontSize: '0.7rem' }}>
-                      Active Portfolio Monitoring
-                    </Typography>
-                    <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.5 }}>
-                      <Typography variant="h5" sx={{ fontWeight: 800, color: sneatTokens.success.main }}>
-                        {activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0}
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                        held active
-                      </Typography>
-                    </Box>
-                  </Box>
-                </Box>
+                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                  {pauseBuying ? '(Paused)' : 'vetted'}
+                </Typography>
               </Box>
             </Box>
 
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-              <Chip
-                id="chip-actual-passed-count"
-                icon={<CheckCircleIcon sx={{ fontSize: 18 }} />}
-                label={`Passed Candidates: ${approvedCount} / ${totalCandidatesCount}`}
-                size="medium"
-                sx={{
-                  fontWeight: 700,
-                  fontSize: '0.85rem',
-                  bgcolor: approvedCount > 0 ? sneatTokens.success.soft : 'action.hover',
-                  color: approvedCount > 0 ? sneatTokens.success.main : 'text.secondary',
-                  border: '1px solid',
-                  borderColor: approvedCount > 0 ? sneatTokens.success.main : 'divider',
-                  '& .MuiChip-icon': {
-                    color: approvedCount > 0 ? sneatTokens.success.main : 'text.secondary',
-                  },
-                }}
-              />
-              <Chip
-                label={`Orders Placed: ${latestCycle?.orders_placed ?? orders.length}`}
-                size="medium"
-                sx={{
-                  fontWeight: 700,
-                  fontSize: '0.85rem',
-                  bgcolor: sneatTokens.primary.soft,
-                  color: sneatTokens.primary.main,
-                  border: '1px solid',
-                  borderColor: sneatTokens.primary.main,
-                }}
-              />
-              {latestCycle?.cycle_id && (
-                <Chip
-                  variant="outlined"
-                  label={`Cycle: ${latestCycle.cycle_id.substring(0, 16)}...`}
-                  size="small"
-                  sx={{ color: 'text.secondary', borderColor: 'divider', fontSize: '0.75rem' }}
-                />
-              )}
+            <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: 'background.default', border: '1px solid', borderColor: 'divider' }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontSize: '0.72rem', fontWeight: 600 }}>
+                Passed Candidates
+              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, mt: 0.5 }}>
+                <Typography
+                  id="chip-actual-passed-count"
+                  variant="h5"
+                  sx={{ fontWeight: 800, color: approvedCount > 0 ? sneatTokens.success.main : 'text.primary' }}
+                >
+                  {approvedCount} / {totalCandidatesCount}
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                  approved
+                </Typography>
+              </Box>
+            </Box>
+
+            <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: 'background.default', border: '1px solid', borderColor: 'divider' }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontSize: '0.72rem', fontWeight: 600 }}>
+                Orders Placed
+              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, mt: 0.5 }}>
+                <Typography variant="h5" sx={{ fontWeight: 800, color: sneatTokens.primary.main }}>
+                  {latestCycle?.orders_placed ?? orders.length}
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                  in cycle
+                </Typography>
+              </Box>
+            </Box>
+
+            <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: 'background.default', border: '1px solid', borderColor: 'divider' }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontSize: '0.72rem', fontWeight: 600 }}>
+                Active Portfolio Monitoring
+              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, mt: 0.5 }}>
+                <Typography variant="h5" sx={{ fontWeight: 800, color: sneatTokens.success.main }}>
+                  {latestCycle?.monitored_positions ?? activityData?.monitored_positions_count ?? 0}
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                  held active
+                </Typography>
+              </Box>
             </Box>
           </Box>
         </CardContent>
@@ -891,36 +875,66 @@ export function AgentsPage({ screenerConfig }) {
           <Card sx={{ height: '100%', borderRadius: 2.5, border: '1px solid', borderColor: 'divider' }}>
             <CardContent sx={{ p: 2 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.25, flexWrap: 'wrap', gap: 1 }}>
-                <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                  Agent Team Decision Pipeline Flow
-                </Typography>
-                <Chip
-                  id="chip-active-portfolio-watch"
-                  icon={tradingEnabled ? <SecurityIcon sx={{ fontSize: 14 }} /> : <PowerSettingsNewIcon sx={{ fontSize: 14 }} />}
-                  label={
-                    tradingEnabled
-                      ? `${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held (ACTIVE)`
-                      : `${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held (DISABLED)`
-                  }
-                  size="small"
-                  sx={{
-                    height: 22,
-                    fontSize: '0.7rem',
-                    fontWeight: 700,
-                    bgcolor: tradingEnabled ? sneatTokens.success.soft : 'rgba(133, 146, 163, 0.16)',
-                    color: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main,
-                    border: '1px solid',
-                    borderColor: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main,
-                    '& .MuiChip-icon': { color: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main },
-                  }}
-                />
+                <Box>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                    Agent Team Decision Pipeline Flow
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                    Last dispatch: {dispatchTelemetry?.last_dispatch_at ? new Date(dispatchTelemetry.last_dispatch_at).toLocaleTimeString() : 'Pending'}
+                    {' • '}
+                    Interval: <strong id="dispatch-interval-label">{dispatchTelemetry?.interval_seconds ?? screenerConfig?.agent_dispatch_interval_seconds ?? 60}s</strong>
+                  </Typography>
+                </Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                  <Chip
+                    id="dispatch-countdown-chip"
+                    size="small"
+                    color={
+                      !tradingEnabled || dispatchTelemetry?.loop_state === 'disabled'
+                        ? 'default'
+                        : dispatchTelemetry?.loop_state === 'running'
+                        ? 'info'
+                        : 'primary'
+                    }
+                    label={
+                      !tradingEnabled || dispatchTelemetry?.loop_state === 'disabled'
+                        ? 'Loop Disabled (Trading OFF)'
+                        : dispatchTelemetry?.loop_state === 'running'
+                        ? 'Dispatching Cycle...'
+                        : dispatchCountdownSec !== null
+                        ? `Next dispatch in ${dispatchCountdownSec}s`
+                        : `Loop: ${dispatchTelemetry?.loop_state || 'starting'}`
+                    }
+                    sx={{ height: 22, fontSize: '0.7rem', fontWeight: 700 }}
+                  />
+                  <Chip
+                    id="chip-active-portfolio-watch"
+                    icon={tradingEnabled ? <SecurityIcon sx={{ fontSize: 14 }} /> : <PowerSettingsNewIcon sx={{ fontSize: 14 }} />}
+                    label={
+                      tradingEnabled
+                        ? `${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held (ACTIVE)`
+                        : `${activityData?.monitored_positions_count ?? latestCycle?.monitored_positions ?? 0} Held (DISABLED)`
+                    }
+                    size="small"
+                    sx={{
+                      height: 22,
+                      fontSize: '0.7rem',
+                      fontWeight: 700,
+                      bgcolor: tradingEnabled ? sneatTokens.success.soft : 'rgba(133, 146, 163, 0.16)',
+                      color: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main,
+                      border: '1px solid',
+                      borderColor: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main,
+                      '& .MuiChip-icon': { color: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main },
+                    }}
+                  />
+                </Box>
               </Box>
 
               {/* Column Headers */}
               <Box
                 sx={{
                   display: { xs: 'none', sm: 'grid' },
-                  gridTemplateColumns: '1fr 88px 88px 88px',
+                  gridTemplateColumns: '1.35fr 84px 84px 84px',
                   gap: 0.75,
                   px: 1.25,
                   pb: 0.5,
@@ -943,7 +957,7 @@ export function AgentsPage({ screenerConfig }) {
                   elevation={0}
                   sx={{
                     display: 'grid',
-                    gridTemplateColumns: { xs: '1fr', sm: '1fr 88px 182px' },
+                    gridTemplateColumns: { xs: '1fr', sm: '1.35fr 84px 174px' },
                     alignItems: 'center',
                     gap: 0.75,
                     px: 1.25,
@@ -996,6 +1010,10 @@ export function AgentsPage({ screenerConfig }) {
                     key: 'l1',
                     title: 'L1 INTELLIGENCE',
                     agent: 'Tariq & Nawwar',
+                    agentBadges: [
+                      { key: 'tariq', label: 'Tariq' },
+                      { key: 'nawwar', label: 'Nawwar' },
+                    ],
                     token: sneatTokens.info,
                     outputCount: latestCycle?.passed_l1 ?? 0,
                     outputLabel: tradingEnabled ? `${latestCycle?.passed_l1 ?? 0} Passed` : 'DISABLED',
@@ -1004,6 +1022,7 @@ export function AgentsPage({ screenerConfig }) {
                     key: 'l2',
                     title: 'L2 STRATEGY & PORTFOLIO',
                     agent: 'Haziq (Lead)',
+                    agentBadges: [{ key: 'haziq' }],
                     token: sneatTokens.primary,
                     outputCount: latestCycle?.passed_l2 ?? 0,
                     outputLabel: tradingEnabled ? `${latestCycle?.passed_l2 ?? 0} Passed` : 'DISABLED',
@@ -1012,6 +1031,7 @@ export function AgentsPage({ screenerConfig }) {
                     key: 'l3',
                     title: 'L3 RISK AUDIT',
                     agent: 'Danial & 8 Hard Rules',
+                    agentBadges: [{ key: 'danial' }],
                     token: sneatTokens.warning,
                     outputCount: latestCycle?.passed_l3 ?? 0,
                     outputLabel: tradingEnabled ? `${latestCycle?.passed_l3 ?? 0} Passed` : 'DISABLED',
@@ -1020,6 +1040,7 @@ export function AgentsPage({ screenerConfig }) {
                     key: 'l4',
                     title: 'L4 EXECUTION',
                     agent: 'Moomoo OpenD Paper',
+                    agentBadges: [],
                     token: sneatTokens.success,
                     chipId: 'chip-pipeline-l4-status',
                     outputCount: latestCycle?.orders_placed ?? orders.length,
@@ -1043,7 +1064,7 @@ export function AgentsPage({ screenerConfig }) {
                     elevation={0}
                     sx={{
                       display: 'grid',
-                      gridTemplateColumns: { xs: '1fr', sm: '1fr 88px 88px 88px' },
+                      gridTemplateColumns: { xs: '1fr', sm: '1.35fr 84px 84px 84px' },
                       alignItems: 'center',
                       gap: 0.75,
                       px: 1.25,
@@ -1068,9 +1089,18 @@ export function AgentsPage({ screenerConfig }) {
                       >
                         {stage.title}
                       </Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.78rem', lineHeight: 1.25 }} noWrap>
-                        {stage.agent}
-                      </Typography>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', mt: 0.15 }}>
+                        <Tooltip title={stage.agent} arrow>
+                          <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.78rem', lineHeight: 1.25 }}>
+                            {stage.agent}
+                          </Typography>
+                        </Tooltip>
+                        {stage.agentBadges.length > 0 && (
+                          <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, flexWrap: 'wrap' }}>
+                            {stage.agentBadges.map((b) => renderAgentStatusPill(b.key, b.label || null))}
+                          </Box>
+                        )}
+                      </Box>
                     </Box>
                     <Chip
                       id={stage.chipId}
@@ -1108,13 +1138,44 @@ export function AgentsPage({ screenerConfig }) {
                   sx={{ fontWeight: 700, height: 22, fontSize: '0.7rem' }}
                 />
               </Box>
-              {deliberations.length > 0 ? (
+              {displayedDeliberations.length > 0 ? (
                 <>
+                  {deliberations.length === 0 && showLastActiveCycle && (
+                    <Box
+                      sx={{
+                        mb: 1.25,
+                        px: 1.25,
+                        py: 0.75,
+                        borderRadius: 1.5,
+                        bgcolor: sneatTokens.info.soft,
+                        border: '1px solid',
+                        borderColor: sneatTokens.info.main,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 1,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <Typography variant="caption" sx={{ fontWeight: 700, color: sneatTokens.info.main }}>
+                        Viewing last active cycle{lastActiveSource?.cycle_id ? ` (${lastActiveSource.cycle_id})` : ''}
+                      </Typography>
+                      <Button
+                        id="btn-toggle-last-active-cycle"
+                        size="small"
+                        variant="text"
+                        onClick={() => setShowLastActiveCycle(false)}
+                        sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', py: 0, minHeight: 22 }}
+                      >
+                        Hide
+                      </Button>
+                    </Box>
+                  )}
                   <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', display: 'block', mb: 1 }}>
                     SELECT STOCK CANDIDATE TO REVIEW AGENT DELIBERATION LOGS:
                   </Typography>
                   <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                    {deliberations.map((d, idx) => {
+                    {displayedDeliberations.map((d, idx) => {
                       const isSelected = idx === selectedSymbolIndex;
                       const isApproved = d.final_decision?.includes('APPROVED');
                       const isHeld = Boolean(d.is_held || d.tariq?.is_held || d.haziq?.is_held || d.final_decision?.includes('HOLD_POSITION') || d.stage_reached === 'ACTIVE_WATCH');
@@ -1165,9 +1226,22 @@ export function AgentsPage({ screenerConfig }) {
                   </Box>
                 </>
               ) : (
-                <Typography variant="body2" sx={{ color: 'text.secondary', mt: 1 }}>
-                  No stock candidate deliberation logs in the current cycle.
-                </Typography>
+                <Box sx={{ mt: 1 }}>
+                  <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                    {showLastActiveCycle
+                      ? 'No prior active cycle deliberation logs recorded yet.'
+                      : 'No stock candidate deliberation logs in the current cycle.'}
+                  </Typography>
+                  <Button
+                    id="btn-toggle-last-active-cycle"
+                    size="small"
+                    variant="outlined"
+                    onClick={() => setShowLastActiveCycle((prev) => !prev)}
+                    sx={{ mt: 1.5, borderRadius: 1.75, textTransform: 'none', fontWeight: 700, fontSize: '0.78rem' }}
+                  >
+                    {showLastActiveCycle ? 'Back to Current Cycle' : 'View Last Active Cycle'}
+                  </Button>
+                </Box>
               )}
             </CardContent>
           </Card>
@@ -1574,6 +1648,29 @@ export function AgentsPage({ screenerConfig }) {
           </Box>
 
           {/* Search & Multi-Filter Controls Row */}
+          {(() => {
+            const getFilterControlSx = (minWidth, isActive) => ({
+              minWidth,
+              '& .MuiInputLabel-root': {
+                fontSize: '0.82rem',
+                ...(isActive && { color: sneatTokens.primary.main, fontWeight: 700 }),
+              },
+              '& .MuiOutlinedInput-root': {
+                borderRadius: 2,
+                height: 38,
+                fontSize: '0.82rem',
+                ...(isActive && {
+                  bgcolor: sneatTokens.primary.soft,
+                  fontWeight: 700,
+                  '& .MuiOutlinedInput-notchedOutline': {
+                    borderColor: sneatTokens.primary.main,
+                    borderWidth: 2,
+                  },
+                }),
+              },
+            });
+
+            return (
           <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, mb: 2.5 }}>
             <TextField
               size="small"
@@ -1586,7 +1683,7 @@ export function AgentsPage({ screenerConfig }) {
               InputProps={{
                 startAdornment: (
                   <InputAdornment position="start">
-                    <SearchIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
+                    <SearchIcon sx={{ fontSize: 18, color: ordersSearch.trim() ? sneatTokens.primary.main : 'text.secondary' }} />
                   </InputAdornment>
                 ),
                 endAdornment: ordersSearch ? (
@@ -1597,12 +1694,17 @@ export function AgentsPage({ screenerConfig }) {
                   </InputAdornment>
                 ) : null,
               }}
-              sx={{ flex: '1 1 200px', minWidth: 200, maxWidth: 320, '& .MuiOutlinedInput-root': { borderRadius: 2, height: 38, fontSize: '0.82rem' } }}
+              sx={{
+                flex: '1 1 200px',
+                minWidth: 200,
+                maxWidth: 320,
+                ...getFilterControlSx(200, Boolean(ordersSearch.trim())),
+              }}
             />
 
             {/* Order Status / Type Filter */}
-            <FormControl size="small" sx={{ minWidth: 140 }}>
-              <InputLabel id="order-filter-label" sx={{ fontSize: '0.82rem' }}>Order Type</InputLabel>
+            <FormControl size="small" data-filter-active={ordersFilter !== 'all'} sx={getFilterControlSx(140, ordersFilter !== 'all')}>
+              <InputLabel id="order-filter-label">Order Type</InputLabel>
               <Select
                 labelId="order-filter-label"
                 id="order-filter-select"
@@ -1612,7 +1714,6 @@ export function AgentsPage({ screenerConfig }) {
                   setOrdersFilter(e.target.value);
                   setOrdersPage(0);
                 }}
-                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
               >
                 <MenuItem value="all">All Orders</MenuItem>
                 <MenuItem value="active">Active / Open</MenuItem>
@@ -1621,8 +1722,8 @@ export function AgentsPage({ screenerConfig }) {
             </FormControl>
 
             {/* Side Filter */}
-            <FormControl size="small" sx={{ minWidth: 110 }}>
-              <InputLabel id="order-side-label" sx={{ fontSize: '0.82rem' }}>Side</InputLabel>
+            <FormControl size="small" data-filter-active={ordersSideFilter !== 'all'} sx={getFilterControlSx(110, ordersSideFilter !== 'all')}>
+              <InputLabel id="order-side-label">Side</InputLabel>
               <Select
                 labelId="order-side-label"
                 id="order-side-select"
@@ -1632,7 +1733,6 @@ export function AgentsPage({ screenerConfig }) {
                   setOrdersSideFilter(e.target.value);
                   setOrdersPage(0);
                 }}
-                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
               >
                 <MenuItem value="all">All Sides</MenuItem>
                 <MenuItem value="BUY">BUY</MenuItem>
@@ -1641,8 +1741,8 @@ export function AgentsPage({ screenerConfig }) {
             </FormControl>
 
             {/* Quantity Filter */}
-            <FormControl size="small" sx={{ minWidth: 130 }}>
-              <InputLabel id="order-qty-label" sx={{ fontSize: '0.82rem' }}>Quantity</InputLabel>
+            <FormControl size="small" data-filter-active={ordersQtyFilter !== 'all'} sx={getFilterControlSx(130, ordersQtyFilter !== 'all')}>
+              <InputLabel id="order-qty-label">Quantity</InputLabel>
               <Select
                 labelId="order-qty-label"
                 id="order-qty-select"
@@ -1652,7 +1752,6 @@ export function AgentsPage({ screenerConfig }) {
                   setOrdersQtyFilter(e.target.value);
                   setOrdersPage(0);
                 }}
-                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
               >
                 <MenuItem value="all">All Quantities</MenuItem>
                 <MenuItem value="1-10">1 – 10 shares</MenuItem>
@@ -1663,8 +1762,8 @@ export function AgentsPage({ screenerConfig }) {
             </FormControl>
 
             {/* P/L Filter */}
-            <FormControl size="small" sx={{ minWidth: 120 }}>
-              <InputLabel id="order-pnl-label" sx={{ fontSize: '0.82rem' }}>P/L</InputLabel>
+            <FormControl size="small" data-filter-active={ordersPnlFilter !== 'all'} sx={getFilterControlSx(120, ordersPnlFilter !== 'all')}>
+              <InputLabel id="order-pnl-label">P/L</InputLabel>
               <Select
                 labelId="order-pnl-label"
                 id="order-pnl-select"
@@ -1674,7 +1773,6 @@ export function AgentsPage({ screenerConfig }) {
                   setOrdersPnlFilter(e.target.value);
                   setOrdersPage(0);
                 }}
-                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
               >
                 <MenuItem value="all">All P/L</MenuItem>
                 <MenuItem value="profit">Profit (&gt; $0)</MenuItem>
@@ -1684,8 +1782,8 @@ export function AgentsPage({ screenerConfig }) {
             </FormControl>
 
             {/* OpenD Status Filter */}
-            <FormControl size="small" sx={{ minWidth: 140 }}>
-              <InputLabel id="order-status-label" sx={{ fontSize: '0.82rem' }}>OpenD Status</InputLabel>
+            <FormControl size="small" data-filter-active={ordersStatusFilter !== 'all'} sx={getFilterControlSx(140, ordersStatusFilter !== 'all')}>
+              <InputLabel id="order-status-label">OpenD Status</InputLabel>
               <Select
                 labelId="order-status-label"
                 id="order-status-select"
@@ -1695,7 +1793,6 @@ export function AgentsPage({ screenerConfig }) {
                   setOrdersStatusFilter(e.target.value);
                   setOrdersPage(0);
                 }}
-                sx={{ borderRadius: 2, fontSize: '0.82rem', height: 38 }}
               >
                 <MenuItem value="all">All Statuses</MenuItem>
                 <MenuItem value="FILLED">FILLED</MenuItem>
@@ -1707,6 +1804,8 @@ export function AgentsPage({ screenerConfig }) {
               </Select>
             </FormControl>
           </Box>
+            );
+          })()}
 
           {ordersLoading && paginatedOrders.length === 0 ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>

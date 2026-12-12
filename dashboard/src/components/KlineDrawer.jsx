@@ -738,30 +738,108 @@ export function KlineDrawer({ open, onClose, stock }) {
           />
         </Box>
 
-        <ButtonGroup size="small" variant="outlined" sx={{ borderRadius: 1.5, height: isSmallHeight ? 26 : 28 }}>
-          {TIMEFRAMES.map((tf) => (
-            <Button
-              key={tf.value}
-              onClick={() => setInterval(tf.value)}
-              variant={interval === tf.value ? 'contained' : 'outlined'}
-              sx={{
-                fontWeight: 700,
-                fontSize: '0.75rem',
-                px: isSmallHeight ? 1 : isMobilePortrait ? 1.1 : 1.25,
-                py: isSmallHeight ? 0.2 : 0.3,
-                textTransform: 'none',
-                minWidth: isSmallHeight ? 36 : 40,
-                backgroundColor: interval === tf.value ? sneatTokens.primary.main : 'transparent',
-                borderColor: sneatTokens.primary.main,
-                '&:hover': {
-                  backgroundColor: interval === tf.value ? sneatTokens.primary.dark : sneatTokens.primary.soft,
-                },
-              }}
-            >
-              {tf.label}
-            </Button>
-          ))}
-        </ButtonGroup>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+          <ButtonGroup size="small" variant="outlined" sx={{ borderRadius: 1.5, height: isSmallHeight ? 26 : 28 }}>
+            {TIMEFRAMES.map((tf) => (
+              <Button
+                key={tf.value}
+                onClick={() => setInterval(tf.value)}
+                variant={interval === tf.value ? 'contained' : 'outlined'}
+                sx={{
+                  fontWeight: 700,
+                  fontSize: '0.75rem',
+                  px: isSmallHeight ? 1 : isMobilePortrait ? 1.1 : 1.25,
+                  py: isSmallHeight ? 0.2 : 0.3,
+                  textTransform: 'none',
+                  whiteSpace: 'nowrap',
+                  minWidth: isSmallHeight ? 36 : 40,
+                  backgroundColor: interval === tf.value ? sneatTokens.primary.main : 'transparent',
+                  color: interval === tf.value ? '#ffffff' : (isDark ? '#ffffff' : '#EA580C'),
+                  borderColor: sneatTokens.primary.main,
+                  '&:hover': {
+                    backgroundColor: interval === tf.value ? sneatTokens.primary.dark : sneatTokens.primary.soft,
+                  },
+                }}
+              >
+                {tf.label}
+              </Button>
+            ))}
+          </ButtonGroup>
+
+          {!isUnavailable && !errorMsg && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <ButtonGroup
+                size="small"
+                variant="outlined"
+                sx={{
+                  height: isSmallHeight ? 26 : 28,
+                  borderColor: `${sneatTokens.primary.main} !important`,
+                  '& .MuiButtonGroup-grouped': {
+                    borderColor: `${sneatTokens.primary.main} !important`,
+                  },
+                }}
+              >
+                {[
+                  { id: '40', label: '40 Candles', onClick: handleShowRecent, active: zoomMode === '40', tooltip: 'Focus latest 40 candles', minWidth: 'auto' },
+                  { id: 'all', label: 'All', onClick: handleFitAll, active: zoomMode === 'all', tooltip: 'View all candles (Fit All)', minWidth: 'auto' },
+                  { id: 'in', label: '+', onClick: handleZoomIn, active: false, tooltip: 'Zoom in: fewer candles', minWidth: 32 },
+                  { id: 'out', label: '-', onClick: handleZoomOut, active: false, tooltip: 'Zoom out: more candles', minWidth: 32 },
+                ].map((btn) => (
+                  <Tooltip key={btn.id} title={btn.tooltip} arrow>
+                    <Button
+                      data-testid={`kline-zoom-${btn.id}`}
+                      onClick={btn.onClick}
+                      variant={btn.active ? 'contained' : 'outlined'}
+                      sx={{
+                        fontSize: btn.id === 'in' || btn.id === 'out' ? '0.82rem' : '0.72rem',
+                        fontWeight: 700,
+                        textTransform: 'none',
+                        whiteSpace: 'nowrap',
+                        px: 1.25,
+                        minWidth: btn.minWidth,
+                        boxSizing: 'border-box',
+                        backgroundColor: btn.active ? sneatTokens.primary.main : 'transparent',
+                        color: btn.active ? '#ffffff' : (isDark ? '#ffffff' : '#EA580C'),
+                        borderColor: `${sneatTokens.primary.main} !important`,
+                        '&:hover': {
+                          backgroundColor: btn.active ? sneatTokens.primary.dark : sneatTokens.primary.soft,
+                          borderColor: `${sneatTokens.primary.main} !important`,
+                        },
+                      }}
+                    >
+                      {btn.label}
+                    </Button>
+                  </Tooltip>
+                ))}
+              </ButtonGroup>
+              {klineData?.cached && (
+                <Chip
+                  size="small"
+                  label="Cache"
+                  sx={{
+                    height: 18,
+                    fontSize: '0.62rem',
+                    backgroundColor: sneatTokens.info.soft,
+                    color: sneatTokens.info.main,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
+              <Typography
+                data-testid="kline-candle-count-label"
+                variant="caption"
+                sx={{
+                  color: 'text.secondary',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {getCandleCountLabel()}
+              </Typography>
+            </Box>
+          )}
+        </Box>
       </Box>
 
       {/* Drawer Body / Chart Area */}
@@ -1040,7 +1118,7 @@ export function KlineDrawer({ open, onClose, stock }) {
               }}
             >
               {displayOhlc ? (
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: isSmallHeight || isMobilePortrait ? 1 : 1.75, flexWrap: isMobilePortrait ? 'wrap' : 'nowrap', minWidth: 0, overflow: 'hidden' }}>
+                <Box data-testid="kline-ohlcv-bar" sx={{ display: 'flex', alignItems: 'center', gap: isSmallHeight || isMobilePortrait ? 1 : 2, flexWrap: 'wrap', width: '100%' }}>
                   <Chip
                     size="small"
                     label={displayOhlc.timeStr || interval.toUpperCase()}
@@ -1089,145 +1167,6 @@ export function KlineDrawer({ open, onClose, stock }) {
                   Hover over chart for candle metrics
                 </Typography>
               )}
-
-              {/* Zoom and Scale Controls */}
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
-                <ButtonGroup
-                  size="small"
-                  variant="outlined"
-                  sx={{
-                    height: isSmallHeight ? 24 : 26,
-                    borderColor: `${sneatTokens.primary.main} !important`,
-                    '& .MuiButtonGroup-grouped': {
-                      borderColor: `${sneatTokens.primary.main} !important`,
-                    },
-                  }}
-                >
-                  <Button
-                    onClick={handleShowRecent}
-                    variant={zoomMode === '40' ? 'contained' : 'outlined'}
-                    sx={{
-                      fontSize: '0.68rem',
-                      fontWeight: 700,
-                      textTransform: 'none',
-                      whiteSpace: 'nowrap',
-                      px: 0.75,
-                      minWidth: 58,
-                      width: 58,
-                      boxSizing: 'border-box',
-                      backgroundColor: zoomMode === '40' ? sneatTokens.primary.main : 'transparent',
-                      color: '#ffffff !important',
-                      borderColor: `${sneatTokens.primary.main} !important`,
-                      '&:hover': {
-                        backgroundColor: zoomMode === '40' ? sneatTokens.primary.dark : sneatTokens.primary.soft,
-                        borderColor: `${sneatTokens.primary.main} !important`,
-                      },
-                    }}
-                    title="Focus latest 40 candles"
-                  >
-                    40 Candles
-                  </Button>
-                  <Button
-                    onClick={handleFitAll}
-                    variant={zoomMode === 'all' ? 'contained' : 'outlined'}
-                    sx={{
-                      fontSize: '0.68rem',
-                      fontWeight: 700,
-                      textTransform: 'none',
-                      whiteSpace: 'nowrap',
-                      px: 0.75,
-                      minWidth: 54,
-                      width: 54,
-                      boxSizing: 'border-box',
-                      backgroundColor: zoomMode === 'all' ? sneatTokens.primary.main : 'transparent',
-                      color: '#ffffff !important',
-                      borderColor: `${sneatTokens.primary.main} !important`,
-                      '&:hover': {
-                        backgroundColor: zoomMode === 'all' ? sneatTokens.primary.dark : sneatTokens.primary.soft,
-                        borderColor: `${sneatTokens.primary.main} !important`,
-                      },
-                    }}
-                    title="View all candles (Fit All)"
-                  >
-                    All
-                  </Button>
-                  <Button
-                    onClick={handleZoomIn}
-                    variant="outlined"
-                    sx={{
-                      px: 0.75,
-                      minWidth: 26,
-                      width: 26,
-                      boxSizing: 'border-box',
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      whiteSpace: 'nowrap',
-                      color: '#ffffff !important',
-                      borderColor: `${sneatTokens.primary.main} !important`,
-                      backgroundColor: 'transparent',
-                      '&:hover': {
-                        backgroundColor: sneatTokens.primary.soft,
-                        borderColor: `${sneatTokens.primary.main} !important`,
-                      },
-                    }}
-                    title="Zoom In (+)"
-                  >
-                    +
-                  </Button>
-                  <Button
-                    onClick={handleZoomOut}
-                    variant="outlined"
-                    sx={{
-                      px: 0.75,
-                      minWidth: 26,
-                      width: 26,
-                      boxSizing: 'border-box',
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      whiteSpace: 'nowrap',
-                      color: '#ffffff !important',
-                      borderColor: `${sneatTokens.primary.main} !important`,
-                      backgroundColor: 'transparent',
-                      '&:hover': {
-                        backgroundColor: sneatTokens.primary.soft,
-                        borderColor: `${sneatTokens.primary.main} !important`,
-                      },
-                    }}
-                    title="Zoom Out (-)"
-                  >
-                    -
-                  </Button>
-                </ButtonGroup>
-                {klineData?.cached && (
-                  <Chip
-                    size="small"
-                    label="Cache"
-                    sx={{
-                      height: 18,
-                      fontSize: '0.62rem',
-                      backgroundColor: sneatTokens.info.soft,
-                      color: sneatTokens.info.main,
-                      fontWeight: 600,
-                    }}
-                  />
-                )}
-                <Typography
-                  variant="caption"
-                  sx={{
-                    color: 'text.secondary',
-                    fontSize: '0.68rem',
-                    fontWeight: 600,
-                    width: 85,
-                    minWidth: 85,
-                    textAlign: 'left',
-                    display: 'inline-block',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  {getCandleCountLabel()}
-                </Typography>
-              </Box>
             </Box>
 
             {/* Contextual Notice for Newly Listed Stocks (<= 3 daily candles) */}

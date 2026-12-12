@@ -42,7 +42,7 @@ export const navItems = [
   { id: 'portfolio', label: 'Portfolio Holdings', shortLabel: 'Portfolio', subtitle: 'Buy Price & Current', icon: <AccountBalanceWalletIcon sx={{ fontSize: 20 }} /> },
   { id: 'analytics', label: 'P/L Analytics', shortLabel: 'Analytics', subtitle: 'Realized, Charts & Ledger', icon: <ShowChartIcon sx={{ fontSize: 20 }} /> },
   { id: 'l0', label: 'L0: Screening & Watchlist', shortLabel: 'L0 Screener', subtitle: 'Funnel & Watchlist', icon: <FilterAltIcon sx={{ fontSize: 20 }} /> },
-  { id: 'agents', label: 'L1 -> L4: Agent Team Activity', shortLabel: 'L1-L4 Agents', subtitle: 'Pipeline & Paper Trading', icon: <PsychologyIcon sx={{ fontSize: 20 }} /> },
+  { id: 'agents', label: 'L1–L4: Agent Team Activity', shortLabel: 'L1–L4 Agents', subtitle: 'Pipeline & Paper Trading', icon: <PsychologyIcon sx={{ fontSize: 20 }} /> },
   { id: 'quota', label: 'K-Line Quota', shortLabel: 'Quota', subtitle: '30-Day History & Expiry', icon: <QueryStatsIcon sx={{ fontSize: 20 }} /> },
   { id: 'settings', label: 'Settings & Gateway', shortLabel: 'Settings', subtitle: 'L0, Capital & OpenD', icon: <SettingsIcon sx={{ fontSize: 20 }} /> },
   { id: 'logs', label: 'Container Logs', shortLabel: 'Logs', subtitle: 'Multi-Service Log Viewer', icon: <TerminalIcon sx={{ fontSize: 20 }} /> },
@@ -316,13 +316,21 @@ export function Layout({
             >
               <MenuIcon />
             </IconButton>
-            <Typography
-              variant="subtitle1"
-              noWrap
-              sx={{ fontWeight: 600, display: { xs: 'none', sm: 'block' } }}
-            >
-              US Stock Control &amp; Trading Dashboard &bull; {activeItem.label}
-            </Typography>
+            <Tooltip title={`US Stock Control & Trading Dashboard • ${activeItem.label}`} arrow>
+              <Typography
+                variant="subtitle1"
+                noWrap
+                sx={{
+                  fontWeight: 600,
+                  display: { xs: 'none', sm: 'block' },
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  minWidth: 0,
+                }}
+              >
+                US Stock Control &bull; {activeItem.label}
+              </Typography>
+            </Tooltip>
             <Typography
               variant="subtitle2"
               noWrap
