@@ -1227,11 +1227,11 @@ export function DocumentationPage() {
                         variant="outlined"
                         sx={{ overflowX: 'auto', backgroundColor: 'background.default' }}
                       >
-                        <Table size="small">
+                        <Table size="small" sx={{ minWidth: { xs: 540, sm: 'auto' } }}>
                           <TableHead>
                             <TableRow>
                               {section.table.headers.map((header) => (
-                                <TableCell key={header} sx={{ fontWeight: 700 }}>
+                                <TableCell key={header} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                                   {header}
                                 </TableCell>
                               ))}
@@ -1245,9 +1245,9 @@ export function DocumentationPage() {
                                     key={cIdx}
                                     sx={{
                                       fontWeight: cIdx === 0 ? 600 : 400,
-                                      fontFamily: cIdx === 1 ? 'monospace' : 'inherit',
-                                      fontSize: cIdx === 1 ? '0.78rem' : '0.85rem',
-                                      wordBreak: 'break-word',
+                                      fontSize: '0.84rem',
+                                      verticalAlign: 'top',
+                                      lineHeight: 1.5,
                                     }}
                                   >
                                     {cell}
