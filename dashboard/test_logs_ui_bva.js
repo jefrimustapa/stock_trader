@@ -315,7 +315,8 @@ check('BVA 18: LogsPage.jsx defines wrap-lines toggle, 11px labels, 12px/28px co
   assert(pageCode.includes('height: 28'), 'Segmented controls and chips should use compact 28px height');
   assert(pageCode.includes('lineHeight: 1.45'), 'Log output should use lineHeight 1.45');
   assert(pageCode.includes('const [wrapLines, setWrapLines] = useState(true);'), 'Logs should wrap per log by default (wrapLines = true)');
-  assert(pageCode.includes("wordBreak: wrapLines ? 'break-all' : 'normal'"), 'Wrapped lines should break long tokens');
+  assert(pageCode.includes("wordBreak: 'normal'"), 'Wrapped lines should wrap at word boundaries instead of break-all');
+  assert(pageCode.includes("overflowWrap: wrapLines ? 'anywhere' : 'normal'"), 'Only unbreakable long tokens should break to prevent overflow');
   assert(pageCode.includes('const measured = el.offsetHeight;'), 'measureRowRef should match my: 0 with no +4 drift');
 });
 

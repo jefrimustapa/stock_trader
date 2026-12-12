@@ -1087,7 +1087,8 @@ export function LogsPage() {
             overflowX: wrapLines ? 'hidden' : 'auto',
             overflowY: 'auto',
             whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
-            wordBreak: wrapLines ? 'break-all' : 'normal',
+            wordBreak: 'normal',
+            overflowWrap: wrapLines ? 'anywhere' : 'normal',
           }}
         >
           {loading && logs.length === 0 ? (
@@ -1266,7 +1267,7 @@ export function LogsPage() {
                           lineHeight: 1.45,
                           color: item.level === 'ERROR' ? '#FFA198' : '#C9D1D9',
                           whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
-                          wordBreak: wrapLines ? 'break-all' : 'normal',
+                          wordBreak: 'normal',
                           overflowWrap: wrapLines ? 'anywhere' : 'normal',
                         }}
                       >
