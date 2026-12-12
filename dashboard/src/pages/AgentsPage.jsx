@@ -460,10 +460,10 @@ export function AgentsPage({ screenerConfig }) {
       case 'IDLE':
         return { bgcolor: sneatTokens.info.main, color: '#fff' };
       case 'SKIPPED':
-        return { bgcolor: '#a1acb8', color: '#fff' };
+        return { bgcolor: sneatTokens.secondary.light, color: '#fff' };
       case 'DISABLED':
       default:
-        return { bgcolor: '#8592a3', color: '#fff' };
+        return { bgcolor: sneatTokens.secondary.main, color: '#fff' };
     }
   };
 
@@ -635,11 +635,11 @@ export function AgentsPage({ screenerConfig }) {
           sx={{
             mb: 3,
             borderRadius: 2.5,
-            border: '1px solid #8592a3',
+            border: '1px solid var(--mm-border)',
             backgroundColor: 'rgba(133, 146, 163, 0.12)',
             color: 'text.primary',
             alignItems: 'center',
-            '& .MuiAlert-icon': { color: '#8592a3' },
+            '& .MuiAlert-icon': { color: sneatTokens.secondary.main },
           }}
           icon={<PowerSettingsNewIcon sx={{ fontSize: 28 }} />}
         >
@@ -908,10 +908,10 @@ export function AgentsPage({ screenerConfig }) {
                     fontSize: '0.7rem',
                     fontWeight: 700,
                     bgcolor: tradingEnabled ? sneatTokens.success.soft : 'rgba(133, 146, 163, 0.16)',
-                    color: tradingEnabled ? sneatTokens.success.main : '#8592a3',
+                    color: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main,
                     border: '1px solid',
-                    borderColor: tradingEnabled ? sneatTokens.success.main : '#8592a3',
-                    '& .MuiChip-icon': { color: tradingEnabled ? sneatTokens.success.main : '#8592a3' },
+                    borderColor: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main,
+                    '& .MuiChip-icon': { color: tradingEnabled ? sneatTokens.success.main : sneatTokens.secondary.main },
                   }}
                 />
               </Box>
@@ -951,12 +951,12 @@ export function AgentsPage({ screenerConfig }) {
                     borderRadius: 1.75,
                     bgcolor: 'action.hover',
                     border: '1px solid',
-                    borderColor: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : 'divider'),
+                    borderColor: !tradingEnabled ? sneatTokens.secondary.main : (pauseBuying ? sneatTokens.warning.main : 'divider'),
                     opacity: tradingEnabled ? 1 : 0.65,
                   }}
                 >
                   <Box sx={{ minWidth: 0 }}>
-                    <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '0.62rem', color: !tradingEnabled ? '#8592a3' : 'text.secondary', display: 'block', lineHeight: 1.2 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '0.62rem', color: !tradingEnabled ? sneatTokens.secondary.main : 'text.secondary', display: 'block', lineHeight: 1.2 }}>
                       L0 SCREENER
                     </Typography>
                     <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.78rem', lineHeight: 1.25 }} noWrap>
@@ -984,8 +984,8 @@ export function AgentsPage({ screenerConfig }) {
                     variant="outlined"
                     sx={{
                       ...pipelinePillSx,
-                      borderColor: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
-                      color: !tradingEnabled ? '#8592a3' : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
+                      borderColor: !tradingEnabled ? sneatTokens.secondary.main : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
+                      color: !tradingEnabled ? sneatTokens.secondary.main : (pauseBuying ? sneatTokens.warning.main : sneatTokens.success.main),
                     }}
                   />
                 </Paper>
@@ -1030,7 +1030,7 @@ export function AgentsPage({ screenerConfig }) {
                   },
                 ].map((stage) => {
                   const outputChipSx = !tradingEnabled
-                    ? { bgcolor: '#8592a3', color: '#fff' }
+                    ? { bgcolor: sneatTokens.secondary.main, color: '#fff' }
                     : stage.isMonitorOnly
                       ? { bgcolor: 'transparent', border: '1px solid', borderColor: sneatTokens.warning.main, color: sneatTokens.warning.main }
                       : stage.outputCount > 0
@@ -1051,7 +1051,7 @@ export function AgentsPage({ screenerConfig }) {
                       borderRadius: 1.75,
                       bgcolor: tradingEnabled ? stage.token.soft : 'action.hover',
                       border: '1px solid',
-                      borderColor: tradingEnabled ? stage.token.main : '#8592a3',
+                      borderColor: tradingEnabled ? stage.token.main : sneatTokens.secondary.main,
                       opacity: tradingEnabled ? 1 : 0.65,
                     }}
                   >
@@ -1061,7 +1061,7 @@ export function AgentsPage({ screenerConfig }) {
                         sx={{
                           fontWeight: 700,
                           fontSize: '0.62rem',
-                          color: tradingEnabled ? stage.token.main : '#8592a3',
+                          color: tradingEnabled ? stage.token.main : sneatTokens.secondary.main,
                           display: 'block',
                           lineHeight: 1.2,
                         }}
@@ -2185,7 +2185,7 @@ export function AgentsPage({ screenerConfig }) {
 
                   {thesisModalOrder.thesis_detail?.tariq && Object.keys(thesisModalOrder.thesis_detail.tariq).length > 0 && (
                     <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
-                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#03c3ec', mb: 0.5 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.info.main, mb: 0.5 }}>
                         L1 Tariq Technical Analysis
                       </Typography>
                       <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 0.75 }}>
@@ -2271,7 +2271,7 @@ export function AgentsPage({ screenerConfig }) {
                     </div>
                     <div>Execution Status: <strong>{thesisModalOrder.status}</strong> @ <strong>${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}</strong> ({thesisModalOrder.quantity} shares)</div>
                     {thesisModalOrder.cost_price && (
-                      <div>Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | Realized P&L: <strong style={{ color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '#71dd37' : '#ff3e1d' }}>{Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)</strong></div>
+                      <div>Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | Realized P&L: <strong style={{ color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? 'var(--mm-gain)' : 'var(--mm-loss)' }}>{Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)</strong></div>
                     )}
                     {thesisModalOrder.buy_order_ref && (
                       <div>

@@ -237,7 +237,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
         sx={{
           p: { xs: 2, sm: 2.5 },
           borderRadius: '10px',
-          border: (t) => `1px solid ${isL0Disabled ? '#8592a3' : t.palette.divider}`,
+          border: (t) => `1px solid ${isL0Disabled ? sneatTokens.secondary.main : t.palette.divider}`,
           backgroundColor: (t) => isL0Disabled
             ? 'rgba(133, 146, 163, 0.08)'
             : (t.palette.mode === 'dark' ? 'rgba(255, 171, 0, 0.06)' : 'rgba(255, 171, 0, 0.04)'),
@@ -261,7 +261,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: isL0Disabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
+              color: isL0Disabled ? sneatTokens.secondary.main : (isSwingMode ? sneatTokens.primary.main : sneatTokens.warning.main),
               boxShadow: isL0Disabled
                 ? 'none'
                 : (isSwingMode ? '0 4px 12px 0 rgba(105, 108, 255, 0.25)' : '0 4px 12px 0 rgba(255, 171, 0, 0.25)'),
@@ -290,7 +290,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
                 variant="h4"
                 sx={{
                   fontWeight: 800,
-                  color: isL0Disabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
+                  color: isL0Disabled ? sneatTokens.secondary.main : (isSwingMode ? sneatTokens.primary.main : sneatTokens.warning.main),
                   fontFamily: 'monospace',
                   letterSpacing: 1,
                   lineHeight: 1,
@@ -318,7 +318,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
             <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
               {isL0Disabled ? 'L0 Screener Status' : (isSwingMode ? 'Top-Down Radar Status' : 'Scan cycle progress')}
             </Typography>
-            <Typography variant="caption" sx={{ color: isL0Disabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main), fontWeight: 700 }}>
+            <Typography variant="caption" sx={{ color: isL0Disabled ? sneatTokens.secondary.main : (isSwingMode ? sneatTokens.primary.main : sneatTokens.warning.main), fontWeight: 700 }}>
               {isL0Disabled ? 'DISABLED' : (isSwingMode ? 'ACTIVE (4H / 1H)' : `${countdownProgressPct}%`)}
             </Typography>
           </Box>
@@ -334,7 +334,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
                   ? (isSwingMode ? 'rgba(105, 108, 255, 0.15)' : 'rgba(255, 171, 0, 0.15)')
                   : (isSwingMode ? 'rgba(105, 108, 255, 0.12)' : 'rgba(255, 171, 0, 0.12)')),
               '& .MuiLinearProgress-bar': {
-                backgroundColor: isL0Disabled ? '#8592a3' : (isSwingMode ? '#696cff' : sneatTokens.warning.main),
+                backgroundColor: isL0Disabled ? sneatTokens.secondary.main : (isSwingMode ? sneatTokens.primary.main : sneatTokens.warning.main),
                 borderRadius: 4,
               },
             }}

@@ -212,7 +212,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
                   sx={{
                     p: 2,
                     borderRadius: '8px',
-                    backgroundColor: (t) => t.palette.mode === 'dark' ? '#252636' : '#FFFFFF',
+                    backgroundColor: (t) => t.palette.background.paper,
                     border: (t) => `1px solid ${step.color}40`,
                     boxShadow: (t) => t.palette.mode === 'dark'
                       ? '0 2px 6px 0 rgba(0,0,0,0.2)'

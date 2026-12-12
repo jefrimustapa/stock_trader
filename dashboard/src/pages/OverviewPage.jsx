@@ -125,7 +125,7 @@ export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigat
               fontWeight: 700,
               borderRadius: 1.5,
               backgroundColor: isSwingMode ? 'rgba(105, 108, 255, 0.16)' : 'rgba(3, 195, 236, 0.16)',
-              color: isSwingMode ? '#696cff' : '#03c3ec',
+              color: isSwingMode ? sneatTokens.primary.main : sneatTokens.info.main,
             }}
           />
           <Chip
@@ -617,7 +617,7 @@ export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigat
                         fontWeight: 700,
                         borderRadius: 1,
                         backgroundColor: isSwingMode ? 'rgba(105, 108, 255, 0.16)' : 'rgba(3, 195, 236, 0.16)',
-                        color: isSwingMode ? '#696cff' : '#03c3ec',
+                        color: isSwingMode ? sneatTokens.primary.main : sneatTokens.info.main,
                       }}
                     />
                   </Box>

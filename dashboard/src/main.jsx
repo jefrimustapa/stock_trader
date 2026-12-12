@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import './styles/moomooTheme.css';
 import { App } from './App';
 
 // Remove raw SSR test scaffold from client DOM to prevent duplicate IDs and ghost elements

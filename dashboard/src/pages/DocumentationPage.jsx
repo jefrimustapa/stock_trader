@@ -268,7 +268,7 @@ export const DOC_TOPICS = [
         bullets: [
           {
             label: 'Theme Support',
-            detail: 'Uses Sneat MUI palette tokens for dark (#232333 / #2B2C40) and light (#F5F5F9 / #FFFFFF) modes.',
+            detail: 'Uses Moomoo MUI palette tokens for dark (#121316 / #1B1D22) and light (#F4F5F7 / #FFFFFF) modes.',
           },
           {
             label: 'K-Line Quota',

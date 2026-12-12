@@ -243,7 +243,7 @@ export function WatchlistTable({ dataPayload }) {
               <TableHead>
                 <TableRow
                   sx={{
-                    backgroundColor: (theme) => theme.palette.mode === 'dark' ? '#2B2C40' : '#F5F5F9',
+                    backgroundColor: 'var(--mm-bg-elevated)',
                   }}
                 >
                   <TableCell
@@ -252,7 +252,7 @@ export function WatchlistTable({ dataPayload }) {
                       position: 'sticky',
                       left: 0,
                       zIndex: 3,
-                      backgroundColor: (theme) => theme.palette.mode === 'dark' ? '#2B2C40' : '#F5F5F9',
+                      backgroundColor: 'var(--mm-bg-elevated)',
                       boxShadow: (theme) => theme.palette.mode === 'dark'
                         ? '2px 0 5px -2px rgba(0,0,0,0.5)'
                         : '2px 0 5px -2px rgba(67,89,113,0.15)',
@@ -452,7 +452,7 @@ export function WatchlistTable({ dataPayload }) {
                             position: 'sticky',
                             left: 0,
                             zIndex: 2,
-                            backgroundColor: (theme) => theme.palette.mode === 'dark' ? '#2B2C40' : '#FFFFFF',
+                            backgroundColor: 'var(--mm-bg-surface)',
                             boxShadow: (theme) => theme.palette.mode === 'dark'
                               ? '2px 0 5px -2px rgba(0,0,0,0.5)'
                               : '2px 0 5px -2px rgba(67,89,113,0.15)',

@@ -36,7 +36,7 @@ import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import { createChart, AreaSeries, ColorType, CrosshairMode } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
-import { sneatTokens } from '../theme';
+import { getMoomooTokens, sneatTokens } from '../theme';
 import {
   filterTrades,
   computeKpis,
@@ -97,30 +97,39 @@ function EquityCurveChart({ data, isDark }) {
     const el = containerRef.current;
     if (!el || !data || data.length === 0) return;
 
+    const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
     const chart = createChart(el, {
       width: el.clientWidth || 500,
       height: 260,
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: isDark ? '#A3A4CC' : '#566A7F',
+        textColor: tokens.surface.textSecondary,
       },
       grid: {
-        vertLines: { color: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(67,89,113,0.08)' },
-        horzLines: { color: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(67,89,113,0.08)' },
+        vertLines: { color: isDark ? 'rgba(42, 45, 53, 0.7)' : 'rgba(229, 231, 235, 0.8)' },
+        horzLines: { color: isDark ? 'rgba(42, 45, 53, 0.7)' : 'rgba(229, 231, 235, 0.8)' },
       },
-      crosshair: { mode: CrosshairMode.Normal },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+      },
       rightPriceScale: { borderVisible: false },
       timeScale: { borderVisible: false, timeVisible: true },
     });
 
     const lastVal = data[data.length - 1]?.value ?? 0;
     const isPositive = lastVal >= 0;
-    const lineColor = isPositive ? sneatTokens.success.main : sneatTokens.error.main;
+    const lineColor = isPositive ? tokens.success.main : tokens.error.main;
 
     const series = chart.addSeries(AreaSeries, {
       lineColor,
-      topColor: isPositive ? 'rgba(113, 221, 55, 0.32)' : 'rgba(255, 62, 29, 0.32)',
-      bottomColor: isPositive ? 'rgba(113, 221, 55, 0.02)' : 'rgba(255, 62, 29, 0.02)',
+      topColor: isPositive
+        ? (isDark ? 'rgba(0, 192, 135, 0.32)' : 'rgba(0, 184, 124, 0.28)')
+        : (isDark ? 'rgba(246, 70, 93, 0.32)' : 'rgba(230, 57, 80, 0.28)'),
+      bottomColor: isPositive
+        ? (isDark ? 'rgba(0, 192, 135, 0.02)' : 'rgba(0, 184, 124, 0.02)')
+        : (isDark ? 'rgba(246, 70, 93, 0.02)' : 'rgba(230, 57, 80, 0.02)'),
       lineWidth: 2,
     });
 
@@ -172,6 +181,7 @@ function PeriodPnlBarChart({ series, isDark }) {
   const barMaxHeight = chartHeight / 2 - 18;
   const visible = series.slice(-24);
 
+  const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
   return (
     <Box sx={{ width: '100%', height: 260, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
       <Box
@@ -182,7 +192,7 @@ function PeriodPnlBarChart({ series, isDark }) {
           alignItems: 'center',
           gap: '4px',
           px: 1,
-          borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(67,89,113,0.12)'}`,
+          borderBottom: `1px solid ${tokens.surface.border}`,
         }}
       >
         <Box
@@ -198,7 +208,7 @@ function PeriodPnlBarChart({ series, isDark }) {
         {visible.map((item) => {
           const isPos = item.pnl >= 0;
           const h = Math.max(3, Math.round((Math.abs(item.pnl) / maxAbs) * barMaxHeight));
-          const color = isPos ? sneatTokens.success.main : sneatTokens.error.main;
+          const color = isPos ? tokens.success.main : tokens.error.main;
           return (
             <Tooltip
               key={item.period}

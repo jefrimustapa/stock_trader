@@ -33,7 +33,7 @@ import PsychologyIcon from '@mui/icons-material/Psychology';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
-import { sneatTokens } from '../theme';
+import { getMoomooTokens, moomooTokens } from '../theme';
 
 const SIDEBAR_WIDTH = 260;
 
@@ -62,6 +62,7 @@ export function Layout({
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const theme = useTheme();
+  const tokens = getMoomooTokens(theme.palette.mode);
 
   const handleDrawerToggle = () => {
     setMobileOpen(!mobileOpen);
@@ -82,31 +83,31 @@ export function Layout({
       return {
         label: 'CONNECTED',
         color: 'success',
-        bg: sneatTokens.success.soft,
-        text: sneatTokens.success.main,
+        bg: tokens.success.soft,
+        text: tokens.success.main,
       };
     }
     if (s.includes('OTP') || s.includes('LOGIN')) {
       return {
         label: s,
         color: 'warning',
-        bg: sneatTokens.warning.soft,
-        text: sneatTokens.warning.main,
+        bg: tokens.warning.soft,
+        text: tokens.warning.main,
       };
     }
     if (s.includes('ERROR') || s.includes('UNREACHABLE') || s.includes('FAIL')) {
       return {
         label: s,
         color: 'error',
-        bg: sneatTokens.error.soft,
-        text: sneatTokens.error.main,
+        bg: tokens.error.soft,
+        text: tokens.error.main,
       };
     }
     return {
       label: s,
       color: 'default',
-      bg: sneatTokens.secondary.soft,
-      text: sneatTokens.secondary.main,
+      bg: tokens.secondary.soft,
+      text: tokens.secondary.main,
     };
   };
 
@@ -115,29 +116,29 @@ export function Layout({
   const marketStatus = statusData?.market_status || statusData?.bridge?.market_status || null;
   const marketStatusStyles = {
     regular: {
-      bgcolor: sneatTokens.success.soft,
-      color: sneatTokens.success.main,
-      borderColor: sneatTokens.success.main,
+      bgcolor: tokens.success.soft,
+      color: tokens.success.main,
+      borderColor: tokens.success.main,
     },
     extended: {
-      bgcolor: sneatTokens.warning?.soft || 'rgba(255, 171, 0, 0.16)',
-      color: sneatTokens.warning.main,
-      borderColor: sneatTokens.warning.main,
+      bgcolor: tokens.warning.soft,
+      color: tokens.warning.main,
+      borderColor: tokens.warning.main,
     },
     waiting: {
-      bgcolor: sneatTokens.info.soft,
-      color: sneatTokens.info.main,
-      borderColor: sneatTokens.info.main,
+      bgcolor: tokens.info.soft,
+      color: tokens.info.main,
+      borderColor: tokens.info.main,
     },
     closed: {
-      bgcolor: 'rgba(133, 146, 163, 0.16)',
-      color: '#8592a3',
-      borderColor: '#8592a3',
+      bgcolor: tokens.secondary.soft,
+      color: tokens.secondary.main,
+      borderColor: tokens.secondary.main,
     },
     unavailable: {
-      bgcolor: 'rgba(133, 146, 163, 0.16)',
-      color: '#8592a3',
-      borderColor: '#8592a3',
+      bgcolor: tokens.secondary.soft,
+      color: tokens.secondary.main,
+      borderColor: tokens.secondary.main,
     },
   };
   const marketPillStyle = marketStatusStyles[marketStatus?.category] || marketStatusStyles.unavailable;
@@ -162,12 +163,12 @@ export function Layout({
             width: 38,
             height: 38,
             borderRadius: '8px',
-            backgroundColor: sneatTokens.primary.main,
+            backgroundColor: moomooTokens.primary.main,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             color: '#FFFFFF',
-            boxShadow: '0 2px 6px 0 rgba(105, 108, 255, 0.4)',
+            boxShadow: '0 2px 6px 0 rgba(255, 107, 0, 0.35)',
           }}
         >
           <ShowChartIcon sx={{ fontSize: 22 }} />
@@ -199,17 +200,17 @@ export function Layout({
                   borderRadius: '8px',
                   py: 1.2,
                   px: 1.8,
-                  backgroundColor: isActive ? sneatTokens.primary.soft : 'transparent',
-                  color: isActive ? sneatTokens.primary.main : 'text.primary',
+                  backgroundColor: isActive ? moomooTokens.primary.soft : 'transparent',
+                  color: isActive ? moomooTokens.primary.main : 'text.primary',
                   '&:hover': {
-                    backgroundColor: isActive ? sneatTokens.primary.soft : 'action.hover',
+                    backgroundColor: isActive ? moomooTokens.primary.soft : 'action.hover',
                   },
                 }}
               >
                 <ListItemIcon
                   sx={{
                     minWidth: 36,
-                    color: isActive ? sneatTokens.primary.main : 'text.secondary',
+                    color: isActive ? moomooTokens.primary.main : 'text.secondary',
                   }}
                 >
                   {item.icon}
@@ -223,7 +224,7 @@ export function Layout({
                   }}
                   secondaryTypographyProps={{
                     fontSize: '0.72rem',
-                    color: isActive ? sneatTokens.primary.main : 'text.secondary',
+                    color: isActive ? moomooTokens.primary.main : 'text.secondary',
                   }}
                 />
               </ListItemButton>
@@ -296,7 +297,7 @@ export function Layout({
             zIndex: 1100,
             borderRadius: 0,
             backdropFilter: 'blur(8px)',
-            backgroundColor: theme.palette.mode === 'dark' ? 'rgba(43, 44, 64, 0.85)' : 'rgba(255, 255, 255, 0.85)',
+            backgroundColor: 'var(--mm-bg-topbar)',
           }}
         >
           {/* Brand / Page Title */}
@@ -375,11 +376,11 @@ export function Layout({
               }
                 sx={{
                 backgroundColor: String(statusData?.trading_mode || statusData?.bridge?.trading_mode || 'DAY').toUpperCase() === 'SWING'
-                  ? 'rgba(105, 108, 255, 0.16)'
-                  : 'rgba(3, 195, 236, 0.16)',
+                  ? tokens.primary.soft
+                  : tokens.info.soft,
                 color: String(statusData?.trading_mode || statusData?.bridge?.trading_mode || 'DAY').toUpperCase() === 'SWING'
-                  ? '#696cff'
-                  : '#03c3ec',
+                  ? tokens.primary.main
+                  : tokens.info.main,
                 fontWeight: 700,
                 fontSize: { xs: '0.68rem', sm: '0.75rem' },
                 height: { xs: 24, sm: 26 },
@@ -454,8 +455,8 @@ export function Layout({
                 id="chip-user-info"
                 label={typeof user === 'string' ? user : (user.username || user.email || 'User')}
                 sx={{
-                  backgroundColor: sneatTokens.primary.soft,
-                  color: sneatTokens.primary.main,
+                  backgroundColor: moomooTokens.primary.soft,
+                  color: moomooTokens.primary.main,
                   fontWeight: 600,
                   fontSize: '0.75rem',
                   display: { xs: 'none', sm: 'inline-flex' },
@@ -489,7 +490,7 @@ export function Layout({
                 }}
               >
                 {currentMode === 'dark' ? (
-                  <LightModeOutlinedIcon sx={{ fontSize: { xs: 18, sm: 20 }, color: '#FFAB00' }} />
+                  <LightModeOutlinedIcon sx={{ fontSize: { xs: 18, sm: 20 }, color: tokens.primary.main }} />
                 ) : (
                   <DarkModeOutlinedIcon sx={{ fontSize: { xs: 18, sm: 20 }, color: 'text.secondary' }} />
                 )}

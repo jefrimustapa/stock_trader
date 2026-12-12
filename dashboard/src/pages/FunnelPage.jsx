@@ -269,7 +269,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
                   sx={{
                     p: 2,
                     borderRadius: '8px',
-                    backgroundColor: (t) => t.palette.mode === 'dark' ? '#252636' : '#FFFFFF',
+                    backgroundColor: (t) => t.palette.background.paper,
                     border: (t) => `1px solid ${c.color}35`,
                     height: '100%',
                     display: 'flex',

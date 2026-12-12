@@ -877,7 +877,7 @@ export function LogsPage() {
             fontSize: '0.72rem',
             fontWeight: 700,
             height: 24,
-            color: selectedAgents.length === 0 ? '#FFFFFF' : '#A1ACB8',
+            color: selectedAgents.length === 0 ? '#FFFFFF' : 'var(--mm-text-secondary)',
             backgroundColor: selectedAgents.length === 0 ? sneatTokens.primary.main : 'rgba(161, 172, 184, 0.1)',
             border: `1px solid ${selectedAgents.length === 0 ? sneatTokens.primary.main : 'rgba(161, 172, 184, 0.3)'}`,
             opacity: isBridgeContainer ? 1 : 0.45,
@@ -901,7 +901,7 @@ export function LogsPage() {
                 fontSize: '0.72rem',
                 fontWeight: 700,
                 height: 24,
-                color: isSelected ? '#0D1117' : opt.text,
+                color: isSelected ? '#0D0E11' : opt.text,
                 backgroundColor: isSelected ? opt.text : opt.bg,
                 border: `1px solid ${isSelected ? opt.text : opt.border}`,
                 opacity: isBridgeContainer ? 1 : 0.45,
@@ -941,7 +941,7 @@ export function LogsPage() {
           sx={{
             px: 2,
             py: 1.2,
-            backgroundColor: '#1E202E',
+            backgroundColor: 'var(--mm-bg-terminal-header)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -959,7 +959,7 @@ export function LogsPage() {
             <Typography
               variant="caption"
               data-testid="logs-counter-header"
-              sx={{ color: '#A1ACB8', fontFamily: 'monospace', fontWeight: 600, ml: 1 }}
+              sx={{ color: '#8E94A0', fontFamily: 'monospace', fontWeight: 600, ml: 1 }}
             >
               {containerName} &bull; Showing {logs.length.toLocaleString()} of {totalMatching.toLocaleString()} logs ({activeRangeLabel})
             </Typography>
@@ -996,18 +996,18 @@ export function LogsPage() {
                       consoleContainerRef.current.scrollTop = consoleContainerRef.current.scrollHeight;
                     }
                   }}
-                  sx={{ color: '#8592A3', '&.Mui-checked': { color: sneatTokens.primary.main } }}
+                  sx={{ color: '#8E94A0', '&.Mui-checked': { color: sneatTokens.primary.main } }}
                 />
               }
               label={
-                <Typography variant="caption" sx={{ color: '#A1ACB8', fontSize: '0.75rem' }}>
+                <Typography variant="caption" sx={{ color: '#8E94A0', fontSize: '0.75rem' }}>
                   Auto-scroll
                 </Typography>
               }
               sx={{ mr: 1 }}
             />
             <Tooltip title={copied ? 'Copied to clipboard!' : 'Copy loaded logs'}>
-              <IconButton size="small" onClick={handleCopyLogs} sx={{ color: '#A1ACB8' }}>
+              <IconButton size="small" onClick={handleCopyLogs} sx={{ color: '#8E94A0' }}>
                 {copied ? <CheckCircleOutlineIcon sx={{ fontSize: 18, color: sneatTokens.success.main }} /> : <ContentCopyIcon sx={{ fontSize: 18 }} />}
               </IconButton>
             </Tooltip>
@@ -1022,8 +1022,8 @@ export function LogsPage() {
           className="terminal-console-body"
           sx={{
             p: { xs: 1.5, sm: 2 },
-            backgroundColor: '#0D1117',
-            color: '#E6EDF3',
+            backgroundColor: 'var(--mm-bg-terminal)',
+            color: '#F3F4F6',
             fontFamily: '"Fira Code", "Roboto Mono", Consolas, monospace',
             fontSize: '0.8rem',
             lineHeight: 1.6,

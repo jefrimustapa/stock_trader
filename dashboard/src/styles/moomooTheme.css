@@ -1,0 +1,84 @@
+:root,
+.light {
+  --mm-bg-app: #F4F5F7;
+  --mm-bg-surface: #FFFFFF;
+  --mm-bg-elevated: #F9FAFB;
+  --mm-bg-hover: #F0F2F5;
+  --mm-bg-topbar: rgba(255, 255, 255, 0.88);
+  --mm-bg-terminal: #111318;
+  --mm-bg-terminal-header: #1B1D22;
+  --mm-border: #E5E7EB;
+  --mm-border-subtle: rgba(229, 231, 235, 0.8);
+  --mm-text-primary: #111827;
+  --mm-text-secondary: #4B5563;
+  --mm-text-muted: #9CA3AF;
+
+  --mm-brand-primary: #FF6B00;
+  --mm-brand-hover: #FF8533;
+  --mm-brand-active: #E05E00;
+  --mm-brand-soft: rgba(255, 107, 0, 0.12);
+
+  --mm-gain: #00B87C;
+  --mm-gain-soft: rgba(0, 184, 124, 0.12);
+  --mm-loss: #E63950;
+  --mm-loss-soft: rgba(230, 57, 80, 0.12);
+  --mm-warning: #F59E0B;
+  --mm-warning-soft: rgba(245, 158, 11, 0.14);
+  --mm-info: #0EA5E9;
+  --mm-info-soft: rgba(14, 165, 233, 0.12);
+  --mm-secondary: #6B7280;
+  --mm-secondary-soft: rgba(107, 114, 128, 0.12);
+
+  --mm-shadow-card: 0 1px 3px 0 rgba(17, 24, 39, 0.06), 0 1px 2px -1px rgba(17, 24, 39, 0.04);
+  --mm-shadow-dialog: 0 16px 40px -8px rgba(17, 24, 39, 0.18);
+  --mm-scrollbar-track: #F4F5F7;
+  --mm-scrollbar-thumb: #D1D5DB;
+  --mm-scrollbar-thumb-hover: #9CA3AF;
+}
+
+.dark {
+  --mm-bg-app: #121316;
+  --mm-bg-surface: #1B1D22;
+  --mm-bg-elevated: #24272F;
+  --mm-bg-hover: #24272F;
+  --mm-bg-topbar: rgba(27, 29, 34, 0.88);
+  --mm-bg-terminal: #0D0E11;
+  --mm-bg-terminal-header: #1B1D22;
+  --mm-border: #2A2D35;
+  --mm-border-subtle: #2A2D35;
+  --mm-text-primary: #F3F4F6;
+  --mm-text-secondary: #8E94A0;
+  --mm-text-muted: #5A606D;
+
+  --mm-brand-primary: #FF6B00;
+  --mm-brand-hover: #FF8533;
+  --mm-brand-active: #E05E00;
+  --mm-brand-soft: rgba(255, 107, 0, 0.12);
+
+  --mm-gain: #00C087;
+  --mm-gain-soft: rgba(0, 192, 135, 0.14);
+  --mm-loss: #F6465D;
+  --mm-loss-soft: rgba(246, 70, 93, 0.14);
+  --mm-warning: #FFAB00;
+  --mm-warning-soft: rgba(255, 171, 0, 0.16);
+  --mm-info: #38BDF8;
+  --mm-info-soft: rgba(56, 189, 248, 0.14);
+  --mm-secondary: #8E94A0;
+  --mm-secondary-soft: rgba(142, 148, 160, 0.14);
+
+  --mm-shadow-card: 0 2px 12px 0 rgba(0, 0, 0, 0.28);
+  --mm-shadow-dialog: 0 16px 40px -8px rgba(0, 0, 0, 0.55);
+  --mm-scrollbar-track: #121316;
+  --mm-scrollbar-thumb: #2A2D35;
+  --mm-scrollbar-thumb-hover: #3B3F4A;
+}
+
+.tabular-nums,
+.MuiTypography-h3,
+.MuiTypography-h4,
+.MuiTypography-h5,
+.MuiTypography-h6,
+.MuiTableCell-root,
+.MuiChip-label {
+  font-variant-numeric: tabular-nums;
+}

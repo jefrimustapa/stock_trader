@@ -1,72 +1,98 @@
 import { createTheme } from '@mui/material/styles';
 
-export const sneatTokens = {
-  primary: {
-    main: '#696CFF',
-    light: '#8587FF',
-    dark: '#5F61E6',
-    contrastText: '#FFFFFF',
-    soft: 'rgba(105, 108, 255, 0.16)',
-  },
-  secondary: {
-    main: '#8592A3',
-    light: '#A1ACB8',
-    dark: '#6E7A8A',
-    contrastText: '#FFFFFF',
-    soft: 'rgba(133, 146, 163, 0.16)',
-  },
-  success: {
-    main: '#71DD37',
-    light: '#8DE45D',
-    dark: '#56B922',
-    contrastText: '#FFFFFF',
-    soft: 'rgba(113, 221, 55, 0.16)',
-  },
-  warning: {
-    main: '#FFAB00',
-    light: '#FFBE33',
-    dark: '#CC8900',
-    contrastText: '#FFFFFF',
-    soft: 'rgba(255, 171, 0, 0.16)',
-  },
-  error: {
-    main: '#FF3E1D',
-    light: '#FF644A',
-    dark: '#CC3117',
-    contrastText: '#FFFFFF',
-    soft: 'rgba(255, 62, 29, 0.16)',
-  },
-  info: {
-    main: '#03C3EC',
-    light: '#35CFF0',
-    dark: '#029CBD',
-    contrastText: '#FFFFFF',
-    soft: 'rgba(3, 195, 236, 0.16)',
-  },
+export const getMoomooTokens = (mode = 'dark') => {
+  const isDark = mode !== 'light';
+  return {
+    primary: {
+      main: '#FF6B00',
+      light: '#FF8533',
+      dark: '#E05E00',
+      contrastText: '#FFFFFF',
+      soft: 'rgba(255, 107, 0, 0.12)',
+    },
+    secondary: {
+      main: isDark ? '#8E94A0' : '#4B5563',
+      light: isDark ? '#A8AEBA' : '#6B7280',
+      dark: isDark ? '#5A606D' : '#374151',
+      contrastText: '#FFFFFF',
+      soft: isDark ? 'rgba(142, 148, 160, 0.14)' : 'rgba(107, 114, 128, 0.12)',
+    },
+    success: {
+      main: isDark ? '#00C087' : '#00B87C',
+      light: isDark ? '#26D49E' : '#10D190',
+      dark: isDark ? '#009E6E' : '#009966',
+      contrastText: '#FFFFFF',
+      soft: isDark ? 'rgba(0, 192, 135, 0.14)' : 'rgba(0, 184, 124, 0.12)',
+    },
+    warning: {
+      main: isDark ? '#FFAB00' : '#F59E0B',
+      light: isDark ? '#FFBE33' : '#FBBF24',
+      dark: isDark ? '#CC8900' : '#D97706',
+      contrastText: '#FFFFFF',
+      soft: isDark ? 'rgba(255, 171, 0, 0.16)' : 'rgba(245, 158, 11, 0.14)',
+    },
+    error: {
+      main: isDark ? '#F6465D' : '#E63950',
+      light: isDark ? '#FF6B7F' : '#F05B6F',
+      dark: isDark ? '#D12B42' : '#C8233B',
+      contrastText: '#FFFFFF',
+      soft: isDark ? 'rgba(246, 70, 93, 0.14)' : 'rgba(230, 57, 80, 0.12)',
+    },
+    info: {
+      main: isDark ? '#38BDF8' : '#0EA5E9',
+      light: isDark ? '#7DD3FC' : '#38BDF8',
+      dark: isDark ? '#0284C7' : '#0369A1',
+      contrastText: '#FFFFFF',
+      soft: isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.12)',
+    },
+    surface: {
+      app: isDark ? '#121316' : '#F4F5F7',
+      card: isDark ? '#1B1D22' : '#FFFFFF',
+      elevated: isDark ? '#24272F' : '#F9FAFB',
+      hover: isDark ? '#24272F' : '#F0F2F5',
+      border: isDark ? '#2A2D35' : '#E5E7EB',
+      terminal: isDark ? '#0D0E11' : '#111318',
+      textPrimary: isDark ? '#F3F4F6' : '#111827',
+      textSecondary: isDark ? '#8E94A0' : '#4B5563',
+      textMuted: isDark ? '#5A606D' : '#9CA3AF',
+    },
+  };
 };
 
+export const moomooTokens = getMoomooTokens('dark');
+// Backward-compatible alias for components migrating from Sneat
+export const sneatTokens = moomooTokens;
+
 export const getTheme = (mode = 'dark') => {
-  const isDark = mode === 'dark';
+  const resolvedMode = mode === 'light' ? 'light' : 'dark';
+  const isDark = resolvedMode === 'dark';
+  const tokens = getMoomooTokens(resolvedMode);
 
   return createTheme({
     palette: {
-      mode,
-      primary: sneatTokens.primary,
-      secondary: sneatTokens.secondary,
-      success: sneatTokens.success,
-      warning: sneatTokens.warning,
-      error: sneatTokens.error,
-      info: sneatTokens.info,
+      mode: resolvedMode,
+      primary: tokens.primary,
+      secondary: tokens.secondary,
+      success: tokens.success,
+      warning: tokens.warning,
+      error: tokens.error,
+      info: tokens.info,
       background: {
-        default: isDark ? '#232333' : '#F5F5F9',
-        paper: isDark ? '#2B2C40' : '#FFFFFF',
-        elevated: isDark ? '#323249' : '#FFFFFF',
+        default: tokens.surface.app,
+        paper: tokens.surface.card,
+        elevated: tokens.surface.elevated,
+        hover: tokens.surface.hover,
       },
       text: {
-        primary: isDark ? 'rgba(231, 231, 255, 0.90)' : '#566A7F',
-        secondary: isDark ? 'rgba(231, 231, 255, 0.60)' : '#8592A3',
+        primary: tokens.surface.textPrimary,
+        secondary: tokens.surface.textSecondary,
+        disabled: tokens.surface.textMuted,
       },
-      divider: isDark ? 'rgba(231, 231, 255, 0.08)' : 'rgba(67, 89, 113, 0.12)',
+      divider: tokens.surface.border,
+      action: {
+        hover: tokens.surface.hover,
+        selected: tokens.primary.soft,
+      },
     },
     typography: {
       fontFamily: '"Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
@@ -89,26 +115,26 @@ export const getTheme = (mode = 'dark') => {
       MuiCssBaseline: {
         styleOverrides: {
           body: {
-            backgroundColor: isDark ? '#232333' : '#F5F5F9',
-            color: isDark ? 'rgba(231, 231, 255, 0.90)' : '#566A7F',
-            scrollbarColor: isDark ? '#323249 #232333' : '#D0D4DC #F5F5F9',
+            backgroundColor: 'var(--mm-bg-app)',
+            color: 'var(--mm-text-primary)',
+            scrollbarColor: 'var(--mm-scrollbar-thumb) var(--mm-scrollbar-track)',
             '&::-webkit-scrollbar, & *::-webkit-scrollbar': {
               width: 8,
               height: 8,
-              backgroundColor: isDark ? '#232333' : '#F5F5F9',
+              backgroundColor: 'var(--mm-scrollbar-track)',
             },
             '&::-webkit-scrollbar-thumb, & *::-webkit-scrollbar-thumb': {
               borderRadius: 4,
-              backgroundColor: isDark ? '#323249' : '#D0D4DC',
+              backgroundColor: 'var(--mm-scrollbar-thumb)',
             },
             '&::-webkit-scrollbar-thumb:hover, & *::-webkit-scrollbar-thumb:hover': {
-              backgroundColor: isDark ? '#434360' : '#BAC0CB',
+              backgroundColor: 'var(--mm-scrollbar-thumb-hover)',
             },
           },
           'input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus, input:-webkit-autofill:active': {
-            WebkitBoxShadow: isDark ? '0 0 0 1000px #2B2C40 inset !important' : '0 0 0 1000px #FFFFFF inset !important',
-            WebkitTextFillColor: isDark ? 'rgba(231, 231, 255, 0.90) !important' : '#566A7F !important',
-            caretColor: isDark ? '#FFFFFF' : '#566A7F',
+            WebkitBoxShadow: `0 0 0 1000px ${tokens.surface.elevated} inset !important`,
+            WebkitTextFillColor: `${tokens.surface.textPrimary} !important`,
+            caretColor: tokens.surface.textPrimary,
             transition: 'background-color 5000s ease-in-out 0s',
           },
         },
@@ -117,18 +143,18 @@ export const getTheme = (mode = 'dark') => {
         styleOverrides: {
           root: {
             backgroundImage: 'none',
-            backgroundColor: isDark ? '#2B2C40' : '#FFFFFF',
+            backgroundColor: tokens.surface.card,
           },
         },
       },
       MuiCard: {
         styleOverrides: {
           root: {
-            backgroundColor: isDark ? '#2B2C40' : '#FFFFFF',
-            border: isDark ? '1px solid rgba(231, 231, 255, 0.08)' : '1px solid rgba(67, 89, 113, 0.08)',
+            backgroundColor: tokens.surface.card,
+            border: `1px solid ${tokens.surface.border}`,
             boxShadow: isDark
-              ? '0 2px 14px 0 rgba(0, 0, 0, 0.24)'
-              : '0 2px 10px 0 rgba(67, 89, 113, 0.08)',
+              ? '0 2px 12px 0 rgba(0, 0, 0, 0.28)'
+              : '0 1px 3px 0 rgba(17, 24, 39, 0.06), 0 1px 2px -1px rgba(17, 24, 39, 0.04)',
             borderRadius: 10,
           },
         },
@@ -145,12 +171,15 @@ export const getTheme = (mode = 'dark') => {
             },
           },
           containedPrimary: {
-            backgroundColor: '#696CFF',
+            backgroundColor: '#FF6B00',
             color: '#FFFFFF',
-            boxShadow: '0 2px 6px 0 rgba(105, 108, 255, 0.4)',
+            boxShadow: '0 2px 6px 0 rgba(255, 107, 0, 0.35)',
             '&:hover': {
-              backgroundColor: '#5F61E6',
-              boxShadow: '0 4px 12px 0 rgba(105, 108, 255, 0.5)',
+              backgroundColor: '#FF8533',
+              boxShadow: '0 4px 12px 0 rgba(255, 107, 0, 0.45)',
+            },
+            '&:active': {
+              backgroundColor: '#E05E00',
             },
           },
         },
@@ -167,26 +196,36 @@ export const getTheme = (mode = 'dark') => {
         styleOverrides: {
           root: {
             borderRadius: 8,
+            backgroundColor: tokens.surface.elevated,
+            '& .MuiOutlinedInput-notchedOutline': {
+              borderColor: tokens.surface.border,
+            },
+            '&:hover .MuiOutlinedInput-notchedOutline': {
+              borderColor: tokens.surface.textMuted,
+            },
+            '&.Mui-focused .MuiOutlinedInput-notchedOutline': {
+              borderColor: '#FF6B00',
+            },
           },
           input: {
             '&:-webkit-autofill': {
-              WebkitBoxShadow: isDark ? '0 0 0 1000px #2B2C40 inset !important' : '0 0 0 1000px #FFFFFF inset !important',
-              WebkitTextFillColor: isDark ? 'rgba(231, 231, 255, 0.90) !important' : '#566A7F !important',
-              caretColor: isDark ? '#FFFFFF' : '#566A7F',
+              WebkitBoxShadow: `0 0 0 1000px ${tokens.surface.elevated} inset !important`,
+              WebkitTextFillColor: `${tokens.surface.textPrimary} !important`,
+              caretColor: tokens.surface.textPrimary,
               borderRadius: 'inherit',
               transition: 'background-color 5000s ease-in-out 0s',
             },
             '&:-webkit-autofill:hover': {
-              WebkitBoxShadow: isDark ? '0 0 0 1000px #2B2C40 inset !important' : '0 0 0 1000px #FFFFFF inset !important',
-              WebkitTextFillColor: isDark ? 'rgba(231, 231, 255, 0.90) !important' : '#566A7F !important',
+              WebkitBoxShadow: `0 0 0 1000px ${tokens.surface.elevated} inset !important`,
+              WebkitTextFillColor: `${tokens.surface.textPrimary} !important`,
             },
             '&:-webkit-autofill:focus': {
-              WebkitBoxShadow: isDark ? '0 0 0 1000px #2B2C40 inset !important' : '0 0 0 1000px #FFFFFF inset !important',
-              WebkitTextFillColor: isDark ? 'rgba(231, 231, 255, 0.90) !important' : '#566A7F !important',
+              WebkitBoxShadow: `0 0 0 1000px ${tokens.surface.elevated} inset !important`,
+              WebkitTextFillColor: `${tokens.surface.textPrimary} !important`,
             },
             '&:-webkit-autofill:active': {
-              WebkitBoxShadow: isDark ? '0 0 0 1000px #2B2C40 inset !important' : '0 0 0 1000px #FFFFFF inset !important',
-              WebkitTextFillColor: isDark ? 'rgba(231, 231, 255, 0.90) !important' : '#566A7F !important',
+              WebkitBoxShadow: `0 0 0 1000px ${tokens.surface.elevated} inset !important`,
+              WebkitTextFillColor: `${tokens.surface.textPrimary} !important`,
             },
           },
         },
@@ -194,11 +233,12 @@ export const getTheme = (mode = 'dark') => {
       MuiTableCell: {
         styleOverrides: {
           root: {
-            borderColor: isDark ? 'rgba(231, 231, 255, 0.08)' : 'rgba(67, 89, 113, 0.08)',
+            borderColor: tokens.surface.border,
+            fontVariantNumeric: 'tabular-nums',
           },
           head: {
-            backgroundColor: isDark ? '#2B2C40' : '#F5F5F9',
-            color: isDark ? 'rgba(231, 231, 255, 0.7)' : '#566A7F',
+            backgroundColor: tokens.surface.elevated,
+            color: tokens.surface.textSecondary,
             fontWeight: 700,
             fontSize: '0.75rem',
             letterSpacing: '0.05em',
@@ -206,14 +246,52 @@ export const getTheme = (mode = 'dark') => {
           },
         },
       },
+      MuiTableRow: {
+        styleOverrides: {
+          root: {
+            '&.MuiTableRow-hover:hover': {
+              backgroundColor: tokens.surface.hover,
+            },
+          },
+        },
+      },
       MuiDialog: {
         styleOverrides: {
           paper: {
-            backgroundColor: isDark ? '#2B2C40' : '#FFFFFF',
+            backgroundColor: tokens.surface.card,
             backgroundImage: 'none',
-            border: isDark ? '1px solid rgba(231, 231, 255, 0.12)' : '1px solid rgba(67, 89, 113, 0.12)',
-            boxShadow: '0 12px 32px -4px rgba(0, 0, 0, 0.35)',
+            border: `1px solid ${tokens.surface.border}`,
+            boxShadow: isDark
+              ? '0 16px 40px -8px rgba(0, 0, 0, 0.55)'
+              : '0 16px 40px -8px rgba(17, 24, 39, 0.18)',
             borderRadius: 10,
+          },
+        },
+      },
+      MuiDrawer: {
+        styleOverrides: {
+          paper: {
+            backgroundColor: tokens.surface.card,
+            backgroundImage: 'none',
+            borderColor: tokens.surface.border,
+          },
+        },
+      },
+      MuiTabs: {
+        styleOverrides: {
+          indicator: {
+            backgroundColor: '#FF6B00',
+          },
+        },
+      },
+      MuiTab: {
+        styleOverrides: {
+          root: {
+            textTransform: 'none',
+            fontWeight: 600,
+            '&.Mui-selected': {
+              color: '#FF6B00',
+            },
           },
         },
       },
@@ -221,9 +299,9 @@ export const getTheme = (mode = 'dark') => {
         styleOverrides: {
           switchBase: {
             '&.Mui-checked': {
-              color: '#696CFF',
+              color: '#FF6B00',
               '& + .MuiSwitch-track': {
-                backgroundColor: '#696CFF',
+                backgroundColor: '#FF6B00',
               },
             },
           },
