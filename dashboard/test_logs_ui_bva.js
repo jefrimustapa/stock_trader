@@ -284,10 +284,11 @@ check('BVA 14: Exit Sentinel tags ([EXIT SENTINEL], EXIT SENTINEL) match Coral c
 // BVA 15: Mobile responsiveness attributes in LogsPage.jsx
 check('BVA 15: Mobile responsive CSS properties (overflowX, minWidth, flexWrap, flexShrink)', () => {
   const pageCode = fs.readFileSync(path.join(__dirname, 'src/pages/LogsPage.jsx'), 'utf8');
-  assert(pageCode.includes("overflowX: 'auto'"), 'Terminal container should have overflowX: auto');
+  assert(pageCode.includes("overflowX: 'hidden'"), 'Terminal container should enforce overflowX hidden with enforced line wrapping');
   assert(pageCode.includes("overflowY: 'auto'"), 'Terminal container should have overflowY: auto');
-  assert(pageCode.includes("minWidth: 'max-content'"), 'Row should have minWidth: max-content');
-  assert(pageCode.includes("flexWrap: 'nowrap'"), 'Row should have flexWrap: nowrap');
+  assert(pageCode.includes('minWidth: 0'), 'Row should allow shrinking with minWidth: 0');
+  assert(pageCode.includes("flexWrap: { xs: 'wrap', sm: 'nowrap' }"), 'Row should wrap metadata above message on xs and stay nowrap on sm+');
+  assert(pageCode.includes("flex: { xs: '1 0 100%', sm: 1 }"), 'Wrapped log message should span full width on mobile');
   assert(pageCode.includes("flexShrink: 0"), 'Line number & timestamp should have flexShrink: 0');
 });
 
@@ -295,6 +296,35 @@ check('BVA 15: Mobile responsive CSS properties (overflowX, minWidth, flexWrap, 
 check('BVA 16: Plain log without agent tier returns null from detectAgentTier', () => {
   const res = detectAgentTier('Standard system message without agent tags');
   assert.strictEqual(res, null);
+});
+
+// BVA 17: Layout.jsx overflow containment (HOM-724)
+check('BVA 17: Layout.jsx main content wrapper contains horizontal overflow', () => {
+  const layoutCode = fs.readFileSync(path.join(__dirname, 'src/components/Layout.jsx'), 'utf8');
+  assert(layoutCode.includes("overflowX: 'hidden'"), 'Main content area must set overflowX: hidden');
+  assert(layoutCode.includes('minWidth: 0'), 'Main content area and Container must set minWidth: 0');
+});
+
+// BVA 18: LogsPage.jsx enforced word-boundary wrapping and typography hierarchy (HOM-723)
+check('BVA 18: LogsPage.jsx enforces word-boundary wrap (no toggle), 11px labels, 12px/28px controls, and 12px log rows', () => {
+  const pageCode = fs.readFileSync(path.join(__dirname, 'src/pages/LogsPage.jsx'), 'utf8');
+  assert(!pageCode.includes('wrap-lines-toggle'), 'Wrap-lines toggle must be removed so wrapping is always enforced');
+  assert(!pageCode.includes('setWrapLines'), 'No wrapLines state toggle should exist');
+  assert(pageCode.includes("textTransform: 'uppercase'"), 'Filter labels should be uppercase');
+  assert(pageCode.includes("fontSize: '0.6875rem'"), 'Labels and metadata columns should use 11px (0.6875rem)');
+  assert(pageCode.includes("fontSize: '0.75rem'"), 'Controls, toolbar, and log output should use 12px (0.75rem)');
+  assert(pageCode.includes('height: 28'), 'Segmented controls and chips should use compact 28px height');
+  assert(pageCode.includes('lineHeight: 1.45'), 'Log output should use lineHeight 1.45');
+  assert(pageCode.includes("whiteSpace: 'pre-wrap'"), 'Wrapped lines must use pre-wrap');
+  assert(pageCode.includes("wordBreak: 'normal'"), 'Wrapped lines should wrap at word boundaries instead of break-all');
+  assert(pageCode.includes("overflowWrap: 'anywhere'"), 'Only unbreakable long tokens should break to prevent overflow');
+  assert(pageCode.includes('const measured = el.offsetHeight;'), 'measureRowRef should match my: 0 with no +4 drift');
+});
+
+// BVA 19: virtualScroll.js compact DEFAULT_ROW_HEIGHT (HOM-724)
+check('BVA 19: virtualScroll.js uses compact DEFAULT_ROW_HEIGHT = 30 and accurate range bounds', async () => {
+  const vsCode = fs.readFileSync(path.join(__dirname, 'src/utils/virtualScroll.js'), 'utf8');
+  assert(vsCode.includes('export const DEFAULT_ROW_HEIGHT = 30;'), 'DEFAULT_ROW_HEIGHT should be 30');
 });
 
 console.log(`\nResults: ${passedTests}/${totalTests} BVA tests passed.`);
