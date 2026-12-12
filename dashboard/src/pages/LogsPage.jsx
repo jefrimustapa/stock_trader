@@ -1151,11 +1151,12 @@ export function LogsPage() {
                       sx={{
                         display: 'flex',
                         alignItems: 'flex-start',
-                        flexWrap: 'nowrap',
+                        flexWrap: wrapLines ? { xs: 'wrap', sm: 'nowrap' } : 'nowrap',
                         minWidth: wrapLines ? 0 : 'max-content',
                         width: wrapLines ? '100%' : 'auto',
                         boxSizing: 'border-box',
-                        gap: 1,
+                        columnGap: 1,
+                        rowGap: wrapLines ? { xs: 0.25, sm: 0 } : 0,
                         py: 0.5,
                         px: 1.25,
                         my: 0,
@@ -1257,7 +1258,8 @@ export function LogsPage() {
                         component="span"
                         className="log-message-content"
                         sx={{
-                          flex: 1,
+                          flex: wrapLines ? { xs: '1 0 100%', sm: 1 } : 1,
+                          width: wrapLines ? { xs: '100%', sm: 'auto' } : 'auto',
                           minWidth: wrapLines ? 0 : 260,
                           fontFamily: 'inherit',
                           fontSize: '0.75rem',

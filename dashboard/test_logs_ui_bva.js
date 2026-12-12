@@ -287,7 +287,8 @@ check('BVA 15: Mobile responsive CSS properties (overflowX, minWidth, flexWrap, 
   assert(pageCode.includes("overflowX: wrapLines ? 'hidden' : 'auto'"), 'Terminal container should support wrap toggle with overflowX auto default');
   assert(pageCode.includes("overflowY: 'auto'"), 'Terminal container should have overflowY: auto');
   assert(pageCode.includes("minWidth: wrapLines ? 0 : 'max-content'"), 'Row should support minWidth max-content default and 0 when wrapped');
-  assert(pageCode.includes("flexWrap: 'nowrap'"), 'Row should have flexWrap: nowrap');
+  assert(pageCode.includes("flexWrap: wrapLines ? { xs: 'wrap', sm: 'nowrap' } : 'nowrap'"), 'Row should wrap metadata above message on xs when wrapLines is on and stay nowrap on sm+');
+  assert(pageCode.includes("flex: wrapLines ? { xs: '1 0 100%', sm: 1 } : 1"), 'Wrapped log message should span full width on mobile');
   assert(pageCode.includes("flexShrink: 0"), 'Line number & timestamp should have flexShrink: 0');
 });
 
