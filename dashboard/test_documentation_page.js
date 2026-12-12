@@ -135,7 +135,11 @@ check('Plain-English rewrite includes verified Rule 8 Kill Switch, Stamp Duty de
     'Order Lifecycle & Fail-Closed Exits',
     'End-to-End Trading Flow',
     'Buying Flow vs. Selling Flow',
-    'TP1 Decision Flowchart (Live Trade Monitoring)',
+    'TP1 Decision Flowchart',
+    'doc-buy-sell-stepper',
+    'tp1-simulator',
+    'tp1-price-slider',
+    'doc-flowchart-detail',
   ];
   for (const term of verifiedTerms) {
     assert.ok(docPageSrc.includes(term), `Missing verified plain-English term: ${term}`);

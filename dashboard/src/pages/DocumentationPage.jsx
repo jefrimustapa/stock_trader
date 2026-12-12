@@ -23,6 +23,8 @@ import {
   TextField,
   InputAdornment,
   IconButton,
+  Slider,
+  ButtonGroup,
   useTheme,
 } from '@mui/material';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
@@ -111,14 +113,63 @@ export const DOC_TOPICS = [
         description:
           'Every single trade follows the same predictable six-step path—no shortcuts allowed.',
         flowchart: {
-          title: 'End-to-End Trading Flow',
+          title: 'End-to-End Trading Flow (Click any step or use the Walkthrough)',
+          interactiveStepper: true,
           steps: [
-            { badge: 'L0 Scan', color: 'info', label: 'Screener (Morning Scout)', detail: 'Filters NYSE, NASDAQ & AMEX every 300s within 30-day K-Line quota' },
-            { badge: 'L1 Research', color: 'info', label: 'Tariq & Nawwar', detail: 'Chart score (S_tech) + News/macro score & buyout trap check (S_sent_norm)' },
-            { badge: 'L2 Decide', color: 'primary', label: 'Haziq (Strategy & Sizing)', detail: 'Blends S_total, sizes shares, includes Moomoo fees & Break-Even buffer' },
-            { badge: 'L3 Gate', color: 'warning', label: 'Danial (8 Hard Rules)', detail: 'Pure Python safety rules — blocks risky, duplicate, or out-of-window orders' },
-            { badge: 'L4 Execute', color: 'success', label: 'OpenD (Armored Courier)', detail: 'Sends paper order (SIMULATE) when OpenD: CONNECTED' },
-            { badge: 'L4 Monitor', color: 'secondary', label: 'Exit Sentinel', detail: 'Watches TP1, Break-Even, Chandelier Trailing, Stop Loss & early risk exits' },
+            {
+              badge: 'L0 Scan',
+              color: 'info',
+              label: 'Screener (Morning Scout)',
+              detail: 'Filters NYSE, NASDAQ & AMEX every 300s within 30-day K-Line quota',
+              more: 'Sample trade: Stock trades at $100.00 with +3.2% gain, RVOL 1.85, market cap > $1B, ADV-20 >= 1M. Placed into the MOMENTUM lane.',
+              targetTopic: 'agent-pipeline',
+              targetLabel: 'Open Pipeline L0–L4',
+            },
+            {
+              badge: 'L1 Research',
+              color: 'info',
+              label: 'Tariq & Nawwar',
+              detail: 'Chart score (S_tech) + News/macro score & buyout trap check (S_sent_norm)',
+              more: 'Tariq scores chart strength S_tech = 82.0. Nawwar reads broker news, Yahoo RSS, Finnhub & SEC EDGAR, finds no buyout headline, and scores S_sent_norm = 74.0.',
+              targetTopic: 'agent-pipeline',
+              targetLabel: 'Open Pipeline L0–L4',
+            },
+            {
+              badge: 'L2 Decide',
+              color: 'primary',
+              label: 'Haziq (Strategy & Sizing)',
+              detail: 'Blends S_total, sizes shares, includes Moomoo fees & Break-Even buffer',
+              more: 'S_total = (0.65 × 82.0) + (0.35 × 74.0) = 79.2. Sizes 10 shares @ $100.00, SL = $97.00 (1.5 × ATR), TP1 = $104.50 (1:1.5 R:R), and computes round-trip fees.',
+              targetTopic: 'fee-model',
+              targetLabel: 'Open Fee Model',
+            },
+            {
+              badge: 'L3 Gate',
+              color: 'warning',
+              label: 'Danial (8 Hard Rules)',
+              detail: 'Pure Python safety rules — blocks risky, duplicate, or out-of-window orders',
+              more: 'Checks Rule 1 (risk <= 2% DAY / 1% SWING), Rule 2 (drawdown <= 5%), Rule 3 (PDT), Rule 4 (>= $5), Rule 5 (<= 1% ADV-20), Rule 6 (NY window), Rule 7 (UUIDv4), Rule 8 (Kill Switch) + Unique Guard.',
+              targetTopic: 'trading-hard-rules',
+              targetLabel: 'Open 8 Hard Rules',
+            },
+            {
+              badge: 'L4 Execute',
+              color: 'success',
+              label: 'OpenD (Armored Courier)',
+              detail: 'Sends paper order (SIMULATE) when OpenD: CONNECTED',
+              more: 'Order moves PENDING → SUBMITTED → FILLED on Moomoo SIMULATE via private port 11111 (2FA OTP uses internal port 22222).',
+              targetTopic: 'system-architecture',
+              targetLabel: 'Open Architecture',
+            },
+            {
+              badge: 'L4 Monitor',
+              color: 'secondary',
+              label: 'Exit Sentinel',
+              detail: 'Watches TP1, Break-Even, Chandelier Trailing, Stop Loss & early risk exits',
+              more: 'Every 60s checks live price against SL ($97.00) and TP1 ($104.50). Hits TP1 → sells 5 shares, moves SL to Break-Even, trails last 5 shares with 2.0 × ATR.',
+              targetTopic: 'exit-sell-types',
+              targetLabel: 'Open TP1 & Exit Guide',
+            },
           ],
         },
         table: {
@@ -169,19 +220,25 @@ export const DOC_TOPICS = [
         description:
           'Each candidate stock moves forward only if it passes the current stage. Every decision and reason is saved for you to inspect on the Agents page.',
         flowchart: {
-          title: 'Buying Flow vs. Selling Flow',
+          title: 'Buying Flow vs. Selling Flow (Click a branch for details)',
           branches: [
             {
               badge: 'BUY FLOW',
               color: 'success',
               label: 'New Watchlist Idea',
               detail: 'L0 Screener → L1 (Tariq & Nawwar) → L2 (Haziq sizing & fees) → L3 (Danial 8 Hard Rules + Unique Guard) → L4 BUY via OpenD',
+              more: 'Only runs when pause_buying is OFF and trading_enabled is ON. Blocks duplicates if paper_orders already holds SUBMITTED, PENDING, or FILLED for that stock (unless allow_scale_in is enabled).',
+              targetTopic: 'trading-hard-rules',
+              targetLabel: 'Open 8 Hard Rules',
             },
             {
               badge: 'SELL / HOLD FLOW',
               color: 'warning',
               label: 'Already Held Position',
               detail: 'Open Position → L1 (Tariq & Nawwar) → L2 Haziq: HOLD, EXIT_REQUEST (early close), or SCALE_IN (if enabled) → L4 Exit Sentinel / SELL',
+              more: 'Runs even when pause_buying is ON so open positions stay protected. Fails closed (returns REJECTED) if OpenD is offline—never fakes a FILLED exit.',
+              targetTopic: 'exit-sell-types',
+              targetLabel: 'Open Exit & Sell Types',
             },
           ],
         },
@@ -548,33 +605,48 @@ export const DOC_TOPICS = [
         description:
           'TP1 (Take Profit 1) is the first price target where the system locks in profit. By default it uses the order take_profit_price, or calculates cost_price + (R:R × risk distance) for LONG trades (R:R = 1.5× in DAY mode, 3.0× in SWING mode).',
         flowchart: {
-          title: 'TP1 Decision Flowchart (Live Trade Monitoring)',
+          title: 'TP1 Decision Flowchart (Click any node or test a scenario below)',
+          interactiveTp1: true,
           steps: [
             {
               badge: 'START',
               color: 'info',
               label: 'Position Open & Watched by Exit Sentinel',
               detail: 'Checked every pipeline cycle (default 60s) using live market price vs. SL & TP1',
+              more: 'Sample LONG entry: 10 shares at $100.00, Stop Loss $97.00 (1.5 × ATR), TP1 $104.50 (1:1.5 DAY R:R), ATR $1.50.',
+              targetTopic: 'modes-schedules-states',
+              targetLabel: 'Open Schedules & States',
             },
             {
               badge: 'DECISION',
               color: 'primary',
               label: 'Did Price Reach TP1?',
               detail: 'LONG: current_price >= tp1_price  |  SHORT: current_price <= tp1_price',
+              more: 'TP1 checks the live price against the order take_profit_price (or computed R:R target). If reached, it runs the Mode A vs Mode B fee-efficiency check before selling.',
+              targetTopic: 'fee-model',
+              targetLabel: 'Open Fee Model',
             },
           ],
           branches: [
             {
+              id: 'tp1-yes',
               badge: 'YES — TP1 REACHED',
               color: 'success',
               label: 'Mode A vs. Mode B (Fee Check)',
               detail: '• Mode A (2+ shares & fees <= 30%): Sell 50% (EXIT_SENTINEL_TP1) → raise SL to fee-aware Break-Even → turn on Chandelier Trailing (2.0 × ATR) → sell rest on pullback.\n• Mode B (1 share or fees > 30%): Sell 100% at TP1 (EXIT_SENTINEL_FULL_TARGET).\n• Net P&L Guard: If gross_pnl <= roundtrip_fee, skip exit.',
+              more: 'With 10 shares @ $100.00 hitting $104.50, gross profit on 5 shares is $22.50 while fees are ~$2.30 (~10%, well under the 30% cap). Mode A sells 5 shares and protects the last 5 with Break-Even + Chandelier Trailing.',
+              targetTopic: 'portfolio-pnl-cost-basis',
+              targetLabel: 'Open Portfolio P&L',
             },
             {
+              id: 'tp1-no',
               badge: 'NO — NOT REACHED',
               color: 'error',
               label: 'Hold, Stop Loss, or Early Exit',
               detail: '• Between SL & TP1: HOLD and keep monitoring.\n• Hits Stop Loss (1.5 × ATR): Sell 100% (EXIT_SENTINEL_STOP_LOSS).\n• Risk / Mode / Manual: AGENT_EARLY_EXIT, optional DAY 15:45 NY exit, SWING > 2.5 × ATR surge, manual exit, or Rule 8 Kill Switch.',
+              more: 'Even if TP1 is never reached, the position is never left unattended. Hard Stop Loss caps downside, and the 60s reconciler injects an emergency SL if any broker position lacks one.',
+              targetTopic: 'troubleshooting-fail-safes',
+              targetLabel: 'Open Fail-Safes',
             },
           ],
         },
@@ -1413,7 +1485,11 @@ export function DocumentationPage() {
                     </Typography>
 
                     {section.flowchart && (
-                      <DocFlowchart flowchart={section.flowchart} theme={theme} />
+                      <DocFlowchart
+                        flowchart={section.flowchart}
+                        theme={theme}
+                        onSelectTopic={handleSelectTopic}
+                      />
                     )}
 
                     {section.table && (
@@ -1519,10 +1595,219 @@ export function DocumentationPage() {
   );
 }
 
-function DocFlowchart({ flowchart, theme }) {
+function evaluateTp1Scenario({ price, qty, postTp1, dayEodExit }) {
+  const entry = 100.0;
+  const sl = 97.0;
+  const tp1 = 104.5;
+  const atr = 1.5;
+  const peak = Math.max(tp1, price + (postTp1 ? 3.0 : 0));
+  const trailingFloor = Math.max(entry, Number((peak - 2.0 * atr).toFixed(2)));
+  const beSl = qty >= 10 ? 100.42 : 102.05;
+
+  if (dayEodExit) {
+    return {
+      branchId: 'tp1-no',
+      color: 'warning',
+      label: 'DAY TIME-EXIT (15:45 NY)',
+      outcome: `Sells ${qty} of ${qty} shares`,
+      remaining: 0,
+      floor: 'N/A (clock-based)',
+      summary:
+        'When mode_exit_enforcement_enabled is ON in DAY mode, the bot closes the position at 15:45 America/New_York even if TP1 was never reached.',
+    };
+  }
+  if (postTp1) {
+    const activeFloor = Math.max(beSl, trailingFloor);
+    const hit = price <= activeFloor;
+    return {
+      branchId: 'tp1-yes',
+      color: hit ? 'success' : 'info',
+      label: hit ? 'EXIT_SENTINEL_CHANDELIER_TRAILING' : 'POST-TP1 TRAILING ACTIVE',
+      outcome: hit ? `Sells remaining ${Math.max(1, qty - Math.floor(qty / 2))} shares` : 'Holds remaining 50% shares',
+      remaining: hit ? 0 : Math.max(1, qty - Math.floor(qty / 2)),
+      floor: `$${activeFloor.toFixed(2)} (max of BE / HWM − 2×ATR)`,
+      summary: hit
+        ? `Price pulled back to $${price.toFixed(2)}, touching the Chandelier floor ($${activeFloor.toFixed(2)}). Exit Sentinel closes the remaining shares and clears the watermark.`
+        : `TP1 already banked 50%. The remaining shares stay open while the Chandelier Trailing floor follows peak price ($${peak.toFixed(2)} − $3.00 = $${trailingFloor.toFixed(2)}).`,
+    };
+  }
+  if (price <= sl) {
+    return {
+      branchId: 'tp1-no',
+      color: 'error',
+      label: 'EXIT_SENTINEL_STOP_LOSS',
+      outcome: `Sells ${qty} of ${qty} shares`,
+      remaining: 0,
+      floor: `$${sl.toFixed(2)} (1.5 × ATR below entry)`,
+      summary: `Price dropped to $${price.toFixed(2)} (at or below SL $${sl.toFixed(2)}) before reaching TP1. Exit Sentinel sells 100% immediately to cap the loss.`,
+    };
+  }
+  if (price >= tp1) {
+    const tpQty = Math.floor(qty / 2);
+    const isModeA = qty >= 2 && tpQty >= 1;
+    if (!isModeA) {
+      return {
+        branchId: 'tp1-yes',
+        color: 'success',
+        label: 'EXIT_SENTINEL_FULL_TARGET',
+        outcome: `Sells ${qty} of ${qty} shares (Mode B)`,
+        remaining: 0,
+        floor: 'Position closed',
+        summary: `Price hit $${price.toFixed(2)} (>= TP1 $${tp1.toFixed(2)}). Because you only hold 1 share (cannot split cleanly), Mode B sells 100% at TP1.`,
+      };
+    }
+    return {
+      branchId: 'tp1-yes',
+      color: 'success',
+      label: 'EXIT_SENTINEL_TP1',
+      outcome: `Sells ${tpQty} of ${qty} shares (Mode A, 50%)`,
+      remaining: qty - tpQty,
+      floor: `$${beSl.toFixed(2)} (fee-aware Break-Even)`,
+      summary: `Price hit $${price.toFixed(2)} (>= TP1 $${tp1.toFixed(2)}). Mode A banks 50% (${tpQty} shares), raises Stop Loss on the remaining ${qty - tpQty} shares to Break-Even (~$${beSl.toFixed(2)}), and enables Chandelier Trailing (2.0 × ATR).`,
+    };
+  }
+  return {
+    branchId: 'tp1-no',
+    color: 'info',
+    label: 'HOLD',
+    outcome: 'Sells 0 shares',
+    remaining: qty,
+    floor: `$${sl.toFixed(2)} (active SL)`,
+    summary: `Price ($${price.toFixed(2)}) is between Stop Loss ($${sl.toFixed(2)}) and TP1 ($${tp1.toFixed(2)}). Exit Sentinel keeps holding and checks again every cycle (default 60s).`,
+  };
+}
+
+function Tp1Simulator({ onBranchChange }) {
+  const [price, setPrice] = useState(104.5);
+  const [qty, setQty] = useState(10);
+  const [postTp1, setPostTp1] = useState(false);
+  const [dayEodExit, setDayEodExit] = useState(false);
+
+  const presets = [
+    { id: 'hold', label: 'Between SL & TP1', price: 101.8, qty: 10, postTp1: false, dayEodExit: false },
+    { id: 'mode-a', label: 'Hits TP1 (10 sh)', price: 104.5, qty: 10, postTp1: false, dayEodExit: false },
+    { id: 'mode-b', label: 'Hits TP1 (1 sh)', price: 104.5, qty: 1, postTp1: false, dayEodExit: false },
+    { id: 'trail', label: 'Post-TP1 Pullback', price: 106.5, qty: 10, postTp1: true, dayEodExit: false },
+    { id: 'sl', label: 'Drops to SL', price: 97.0, qty: 10, postTp1: false, dayEodExit: false },
+    { id: 'eod', label: '15:45 NY Exit', price: 100.8, qty: 10, postTp1: false, dayEodExit: true },
+  ];
+
+  const sim = evaluateTp1Scenario({ price, qty, postTp1, dayEodExit });
+
+  useEffect(() => {
+    if (typeof onBranchChange === 'function') {
+      onBranchChange(sim.branchId);
+    }
+  }, [sim.branchId, onBranchChange]);
+
+  const applyPreset = (pr) => {
+    setPrice(pr.price);
+    setQty(pr.qty);
+    setPostTp1(pr.postTp1);
+    setDayEodExit(pr.dayEodExit);
+  };
+
+  return (
+    <Paper
+      id="tp1-simulator"
+      variant="outlined"
+      sx={{ p: { xs: 1.5, sm: 2 }, mt: 2, backgroundColor: 'background.paper' }}
+    >
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.25 }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+          Interactive TP1 Scenario Simulator (Entry $100.00 • SL $97.00 • TP1 $104.50)
+        </Typography>
+        <ButtonGroup size="small" aria-label="Position share size">
+          <Button
+            id="tp1-qty-1"
+            variant={qty === 1 ? 'contained' : 'outlined'}
+            onClick={() => { setQty(1); setPostTp1(false); setDayEodExit(false); }}
+          >
+            1 share
+          </Button>
+          <Button
+            id="tp1-qty-10"
+            variant={qty === 10 ? 'contained' : 'outlined'}
+            onClick={() => { setQty(10); setDayEodExit(false); }}
+          >
+            10 shares
+          </Button>
+        </ButtonGroup>
+      </Box>
+
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mb: 1.5 }}>
+        {presets.map((pr) => (
+          <Chip
+            key={pr.id}
+            id={`tp1-preset-${pr.id}`}
+            label={pr.label}
+            size="small"
+            clickable
+            variant={price === pr.price && qty === pr.qty && postTp1 === pr.postTp1 && dayEodExit === pr.dayEodExit ? 'filled' : 'outlined'}
+            color={price === pr.price && qty === pr.qty && postTp1 === pr.postTp1 && dayEodExit === pr.dayEodExit ? 'primary' : 'default'}
+            onClick={() => applyPreset(pr)}
+          />
+        ))}
+      </Box>
+
+      <Box sx={{ px: 1, mb: 1.5 }}>
+        <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+          Simulated Market Price: <strong>${price.toFixed(2)}</strong>
+          {postTp1 ? ' (after TP1 already hit)' : ''}
+        </Typography>
+        <Slider
+          id="tp1-price-slider"
+          value={price}
+          min={95}
+          max={112}
+          step={0.1}
+          disabled={dayEodExit}
+          onChange={(_, val) => setPrice(Number(val))}
+          valueLabelDisplay="auto"
+          valueLabelFormat={(v) => `$${v.toFixed(2)}`}
+          marks={[
+            { value: 97, label: 'SL $97' },
+            { value: 100, label: 'Entry $100' },
+            { value: 104.5, label: 'TP1 $104.5' },
+          ]}
+        />
+      </Box>
+
+      <Alert id="tp1-sim-result" severity={sim.color === 'error' ? 'error' : sim.color === 'success' ? 'success' : sim.color === 'warning' ? 'warning' : 'info'} variant="outlined">
+        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+          {sim.label} — {sim.outcome}
+        </Typography>
+        <Typography variant="body2" sx={{ mt: 0.25 }}>
+          {sim.summary}
+        </Typography>
+        <Typography variant="caption" sx={{ display: 'block', mt: 0.5, color: 'text.secondary' }}>
+          Remaining shares: <strong>{sim.remaining}</strong> • Active floor: <strong>{sim.floor}</strong>
+        </Typography>
+      </Alert>
+    </Paper>
+  );
+}
+
+function DocFlowchart({ flowchart, theme, onSelectTopic }) {
+  const [selectedKey, setSelectedKey] = useState(null);
+  const [activeStepIdx, setActiveStepIdx] = useState(0);
+  const [highlightedBranchId, setHighlightedBranchId] = useState(null);
+
   if (!flowchart) return null;
   const steps = Array.isArray(flowchart.steps) ? flowchart.steps : [];
   const branches = Array.isArray(flowchart.branches) ? flowchart.branches : [];
+
+  const allNodes = [
+    ...steps.map((s, idx) => ({ ...s, _key: `step-${idx}`, _stepIdx: idx })),
+    ...branches.map((b, idx) => ({ ...b, _key: `branch-${idx}` })),
+  ];
+  const activeNode = allNodes.find((n) => n._key === selectedKey)
+    || (flowchart.interactiveStepper ? allNodes[activeStepIdx] : null);
+
+  const handleStepSelect = (idx) => {
+    setActiveStepIdx(idx);
+    setSelectedKey(`step-${idx}`);
+  };
 
   return (
     <Paper
@@ -1552,6 +1837,48 @@ function DocFlowchart({ flowchart, theme }) {
         </Typography>
       )}
 
+      {flowchart.interactiveStepper && steps.length > 0 && (
+        <Box
+          id="doc-buy-sell-stepper"
+          sx={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 1,
+            mb: 1.5,
+            p: 1,
+            borderRadius: '8px',
+            backgroundColor: 'background.paper',
+            border: `1px solid ${theme.palette.divider}`,
+          }}
+        >
+          <Button
+            id="doc-stepper-prev"
+            size="small"
+            variant="outlined"
+            startIcon={<ArrowBackIcon />}
+            disabled={activeStepIdx <= 0}
+            onClick={() => handleStepSelect(Math.max(0, activeStepIdx - 1))}
+          >
+            Prev
+          </Button>
+          <Typography variant="caption" sx={{ fontWeight: 700 }}>
+            Guided Trade Walkthrough: Step {activeStepIdx + 1} / {steps.length} — {steps[activeStepIdx]?.badge}
+          </Typography>
+          <Button
+            id="doc-stepper-next"
+            size="small"
+            variant="contained"
+            endIcon={<ArrowForwardIcon />}
+            disabled={activeStepIdx >= steps.length - 1}
+            onClick={() => handleStepSelect(Math.min(steps.length - 1, activeStepIdx + 1))}
+          >
+            Next
+          </Button>
+        </Box>
+      )}
+
       {steps.length > 0 && (
         <Box
           sx={{
@@ -1562,43 +1889,63 @@ function DocFlowchart({ flowchart, theme }) {
             mx: 'auto',
           }}
         >
-          {steps.map((step, sIdx) => (
-            <React.Fragment key={step.label}>
-              <Paper
-                variant="outlined"
-                sx={{
-                  p: 1.25,
-                  display: 'flex',
-                  alignItems: { xs: 'flex-start', sm: 'center' },
-                  flexDirection: { xs: 'column', sm: 'row' },
-                  gap: 1.25,
-                  backgroundColor: 'background.paper',
-                  borderColor: theme.palette[step.color]?.main || theme.palette.divider,
-                  borderLeftWidth: 4,
-                }}
-              >
-                <Chip
-                  label={step.badge}
-                  color={step.color || 'primary'}
-                  size="small"
-                  sx={{ fontWeight: 700, minWidth: 96, flexShrink: 0 }}
-                />
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
-                    {step.label}
-                  </Typography>
-                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.25 }}>
-                    {step.detail}
-                  </Typography>
-                </Box>
-              </Paper>
-              {(sIdx < steps.length - 1 || branches.length > 0) && (
-                <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5, color: 'text.secondary' }}>
-                  <ArrowDownwardIcon fontSize="small" />
-                </Box>
-              )}
-            </React.Fragment>
-          ))}
+          {steps.map((step, sIdx) => {
+            const nodeKey = `step-${sIdx}`;
+            const isActive = flowchart.interactiveStepper
+              ? sIdx === activeStepIdx
+              : selectedKey === nodeKey;
+            return (
+              <React.Fragment key={step.label}>
+                <Paper
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleStepSelect(sIdx)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleStepSelect(sIdx);
+                    }
+                  }}
+                  variant="outlined"
+                  sx={{
+                    p: 1.25,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: { xs: 'flex-start', sm: 'center' },
+                    flexDirection: { xs: 'column', sm: 'row' },
+                    gap: 1.25,
+                    backgroundColor: isActive ? sneatTokens.primary.soft : 'background.paper',
+                    borderColor: isActive
+                      ? sneatTokens.primary.main
+                      : theme.palette[step.color]?.main || theme.palette.divider,
+                    borderLeftWidth: isActive ? 6 : 4,
+                    transition: 'background-color 0.15s ease, border-color 0.15s ease',
+                    '&:hover': { borderColor: sneatTokens.primary.main },
+                  }}
+                >
+                  <Chip
+                    label={step.badge}
+                    color={step.color || 'primary'}
+                    size="small"
+                    sx={{ fontWeight: 700, minWidth: 96, flexShrink: 0 }}
+                  />
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
+                      {step.label}
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.25 }}>
+                      {step.detail}
+                    </Typography>
+                  </Box>
+                </Paper>
+                {(sIdx < steps.length - 1 || branches.length > 0) && (
+                  <Box sx={{ display: 'flex', justifyContent: 'center', py: 0.5, color: 'text.secondary' }}>
+                    <ArrowDownwardIcon fontSize="small" />
+                  </Box>
+                )}
+              </React.Fragment>
+            );
+          })}
         </Box>
       )}
 
@@ -1610,35 +1957,90 @@ function DocFlowchart({ flowchart, theme }) {
             gap: 1.5,
           }}
         >
-          {branches.map((br) => (
-            <Paper
-              key={br.label}
-              variant="outlined"
-              sx={{
-                p: 1.5,
-                backgroundColor: 'background.paper',
-                borderColor: theme.palette[br.color]?.main || theme.palette.divider,
-                borderTopWidth: 4,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 0.75,
-              }}
-            >
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                <Chip label={br.badge} color={br.color || 'primary'} size="small" sx={{ fontWeight: 700 }} />
-              </Box>
-              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                {br.label}
-              </Typography>
-              <Typography
-                variant="caption"
-                sx={{ color: 'text.primary', whiteSpace: 'pre-line', lineHeight: 1.55 }}
+          {branches.map((br, bIdx) => {
+            const nodeKey = `branch-${bIdx}`;
+            const isHighlighted = (br.id && br.id === highlightedBranchId) || selectedKey === nodeKey;
+            return (
+              <Paper
+                key={br.label}
+                role="button"
+                tabIndex={0}
+                onClick={() => setSelectedKey(selectedKey === nodeKey ? null : nodeKey)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedKey(selectedKey === nodeKey ? null : nodeKey);
+                  }
+                }}
+                variant="outlined"
+                sx={{
+                  p: 1.5,
+                  cursor: 'pointer',
+                  backgroundColor: isHighlighted ? sneatTokens.primary.soft : 'background.paper',
+                  borderColor: isHighlighted
+                    ? sneatTokens.primary.main
+                    : theme.palette[br.color]?.main || theme.palette.divider,
+                  borderTopWidth: isHighlighted ? 6 : 4,
+                  opacity: highlightedBranchId && br.id && br.id !== highlightedBranchId ? 0.55 : 1,
+                  transition: 'all 0.15s ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 0.75,
+                  '&:hover': { borderColor: sneatTokens.primary.main, opacity: 1 },
+                }}
               >
-                {br.detail}
-              </Typography>
-            </Paper>
-          ))}
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                  <Chip label={br.badge} color={br.color || 'primary'} size="small" sx={{ fontWeight: 700 }} />
+                  {br.id && br.id === highlightedBranchId && (
+                    <Chip label="ACTIVE PATH" color="primary" size="small" variant="outlined" sx={{ fontWeight: 700 }} />
+                  )}
+                </Box>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                  {br.label}
+                </Typography>
+                <Typography
+                  variant="caption"
+                  sx={{ color: 'text.primary', whiteSpace: 'pre-line', lineHeight: 1.55 }}
+                >
+                  {br.detail}
+                </Typography>
+              </Paper>
+            );
+          })}
         </Box>
+      )}
+
+      {activeNode && activeNode.more && (
+        <Paper
+          className="doc-flowchart-detail"
+          variant="outlined"
+          sx={{ p: 1.5, mt: 2, backgroundColor: 'background.paper', borderColor: sneatTokens.primary.main }}
+        >
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 1 }}>
+            <Box sx={{ flex: 1, minWidth: 200 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700, color: 'primary.main' }}>
+                {activeNode.badge}: {activeNode.label}
+              </Typography>
+              <Typography variant="body2" sx={{ mt: 0.5 }}>
+                {activeNode.more}
+              </Typography>
+            </Box>
+            {activeNode.targetTopic && typeof onSelectTopic === 'function' && (
+              <Button
+                size="small"
+                variant="outlined"
+                endIcon={<ArrowForwardIcon />}
+                onClick={() => onSelectTopic(activeNode.targetTopic)}
+              >
+                {activeNode.targetLabel || 'Open topic'}
+              </Button>
+            )}
+          </Box>
+        </Paper>
+      )}
+
+      {flowchart.interactiveTp1 && (
+        <Tp1Simulator onBranchChange={setHighlightedBranchId} />
       )}
     </Paper>
   );
