@@ -122,6 +122,17 @@ check('Plain-English rewrite includes verified Rule 8 Kill Switch, Stamp Duty de
     'screener_config.sqlite',
     'sentinel_status.json',
     '22222',
+    'What Each Dashboard Page Does',
+    'CYCLE_PENDING_SKIPPED',
+    'SCALE_IN',
+    'REJECTED_TARIQ_TECHNICAL_SCORE',
+    'REJECTED_NAWWAR_BUYOUT_HARD_BLOCK',
+    'REJECTED_DANIAL_HARD_RULES',
+    'EXCHANGE_CACHE_TTL_SECONDS',
+    'OPEND_UNAVAILABLE',
+    'Two-Door Bridge Authentication',
+    'X-Service-Token',
+    'Order Lifecycle & Fail-Closed Exits',
   ];
   for (const term of verifiedTerms) {
     assert.ok(docPageSrc.includes(term), `Missing verified plain-English term: ${term}`);

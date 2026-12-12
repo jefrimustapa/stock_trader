@@ -121,6 +121,25 @@ export const DOC_TOPICS = [
           ],
         },
       },
+      {
+        heading: '4. What Each Dashboard Page Does',
+        description:
+          'A quick plain-English map of every tab in the left sidebar so you always know where to look.',
+        table: {
+          headers: ['Sidebar Page', 'Everyday Purpose'],
+          rows: [
+            ['Overview & Metrics', 'The home snapshot: Total Equity, open positions count, today’s mode, and system health at a glance.'],
+            ['Portfolio Holdings', 'Every stock you currently hold (buy price, live price, cost basis, unrealized P&L) plus Closed Trades History.'],
+            ['P/L Analytics', 'Visual profit/loss charts, win rate, fee impact, and complete trade ledger.'],
+            ['L0: Screening & Watchlist', 'Shows the stocks the Morning Scout (Screener) found in the MOMENTUM and SETUP lanes.'],
+            ['L1–L4: Agent Team Activity', 'Live audit trail of Tariq, Nawwar, Haziq, and Danial deliberations, rationale cards, and paper orders.'],
+            ['K-Line Quota', 'Tracks how many of your 100 unique 30-day symbols and real-time slots are used and when they expire.'],
+            ['Settings & Gateway', 'Change filters, trading mode (DAY/SWING), buying limits, Pause Buying, Trading On/Off, and OpenD 2FA OTP sign-in.'],
+            ['Container Logs', 'Live log viewer for OpenD, Bridge, Screener, and Dashboard so you can inspect errors directly.'],
+            ['Documentation', 'This plain-English guide covering every rule, formula, flow, and recovery step.'],
+          ],
+        },
+      },
     ],
   },
   {
@@ -226,6 +245,38 @@ export const DOC_TOPICS = [
               'Calculates the MoomooFeeModel round-trip fee and derives a per-share buffer so Break-Even Stop Loss covers both entry and exit fees.',
           },
         ],
+      },
+      {
+        heading: '4. Buying vs Selling Flows, Scale-In & Rejection Codes',
+        description:
+          'Each pipeline cycle can run a Buying flow (for new watchlist ideas), a Selling flow (for stocks you already hold), or MIXED when both run together.',
+        bullets: [
+          {
+            label: 'Single-Flight Guard (CYCLE_PENDING_SKIPPED)',
+            detail:
+              'Only one AI pipeline cycle runs at a time so agents never trip over each other. If a previous cycle is still running, the next scheduled loop skips cleanly. Cycles older than AGENT_CYCLE_STALE_TIMEOUT_SECONDS (default 1800s / 30 min) are treated as stale.',
+          },
+          {
+            label: 'Holding Action: HOLD, EXIT_REQUEST, or SCALE_IN',
+            detail:
+              'For stocks you already own, Haziq chooses HOLD (keep watching), EXIT_REQUEST (close early for risk), or SCALE_IN (add shares if allow_scale_in is enabled and entry gates still pass).',
+          },
+          {
+            label: 'Unique Position Guard',
+            detail:
+              'Before sending a BUY, Danial checks paper_orders for any existing SUBMITTED, PENDING, or FILLED order on the same stock. Duplicates are blocked unless allow_scale_in is enabled.',
+          },
+        ],
+        table: {
+          headers: ['Rejection Code', 'Plain-English Meaning'],
+          rows: [
+            ['REJECTED_TARIQ_TECHNICAL_SCORE', 'Chart analyst (Tariq) scored the price trend or structure below the required threshold.'],
+            ['REJECTED_NAWWAR_BUYOUT_HARD_BLOCK', 'News scout (Nawwar) detected a takeover/buyout headline—upside is capped, so buying is blocked.'],
+            ['REJECTED_NAWWAR_SENTIMENT_GATE', 'News sentiment or upcoming earnings risk failed Nawwar’s safety gate.'],
+            ['REJECTED_HAZIQ_COMPOSITE_THRESHOLD', 'Combined score (0.65 × S_tech + 0.35 × S_sent_norm) did not meet Haziq’s minimum entry bar.'],
+            ['REJECTED_DANIAL_HARD_RULES (...)', 'Safety officer (Danial) blocked the order under one of the 8 Hard Rules or the unique position guard.'],
+          ],
+        },
       },
     ],
   },
@@ -602,6 +653,11 @@ export const DOC_TOPICS = [
             detail:
               'By default (EXIT_SENTINEL_INCLUDE_BROKER_IMPORT=false), automated exits ignore trades imported manually from Moomoo so the bot never sells your personal picks unexpectedly.',
           },
+          {
+            label: 'Order Lifecycle & Fail-Closed Exits',
+            detail:
+              'Orders move through PENDING → SUBMITTED → FILLED (or CANCELLED / REJECTED / FAILED). If OpenD is offline during an exit request, Bridge returns REJECTED and never fakes a FILLED order.',
+          },
         ],
       },
     ],
@@ -657,7 +713,7 @@ export const DOC_TOPICS = [
           {
             label: 'Screener Scan Loop (every 300s / 5 min)',
             detail:
-              'Scans US stocks and updates the active watchlist. In SWING mode, default baseline schedule is 09:00, 13:00, and 16:30 ET.',
+              'Scans US stocks and updates the active watchlist. Uses an in-memory exchange cache (EXCHANGE_CACHE_TTL_SECONDS = 3600s / 1 hour) to exclude OTC stocks. If OpenD is offline, it fails closed and reports OPEND_UNAVAILABLE with an empty list instead of guessing. In SWING mode, default baseline schedule is 09:00, 13:00, and 16:30 ET.',
           },
           {
             label: 'Sentinel Heartbeat (every 5s)',
@@ -667,7 +723,7 @@ export const DOC_TOPICS = [
           {
             label: 'Position Reconciliation Loop (every 60s)',
             detail:
-              'Checks broker positions against open stop-loss orders so unprotected positions are caught quickly.',
+              'Checks broker positions against open stop-loss orders. If an unprotected position is found, it auto-injects an emergency Hard Stop Loss (DAY time-in-force in DAY mode; GTC in SWING mode) and flags > 2.5 × ATR surges.',
           },
           {
             label: 'Agent Pipeline & Exit Sentinel Loop (default 60s, range 10–3600s)',
@@ -746,6 +802,11 @@ export const DOC_TOPICS = [
             label: 'Front-Door Login (Authentik JWT)',
             detail:
               'In production, Express checks your Authentik login badge on every page and /api/* call before proxying to Bridge using BRIDGE_SERVICE_TOKEN.',
+          },
+          {
+            label: 'Two-Door Bridge Authentication',
+            detail:
+              'Bridge accepts only two trusted keys: Authorization: Bearer <PAPERCLIP_BRIDGE_SECRET> (for Paperclip AI agents) and X-Service-Token: Bearer <BRIDGE_SERVICE_TOKEN> (for the Dashboard proxy), plus optional Cloudflare Access RS256 JWT checks (CF_ACCESS_AUD).',
           },
           {
             label: 'Moomoo Dark & Light Theme System',
