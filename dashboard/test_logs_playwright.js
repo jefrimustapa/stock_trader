@@ -180,6 +180,77 @@ const fs = require('fs');
   }
   console.log('✓ Clear Filters reset all agent, level, and keyword filters');
 
+  // 6b. HOM-724 checks: zero horizontal page overflow, typography hierarchy, control heights, wrap toggle
+  const desktopOverflow = await desktopPage.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  console.log(`Desktop overflow check: scrollWidth=${desktopOverflow.scrollWidth}, innerWidth=${desktopOverflow.innerWidth}`);
+  if (desktopOverflow.scrollWidth > desktopOverflow.innerWidth) {
+    throw new Error(`Desktop horizontal overflow: ${desktopOverflow.scrollWidth} > ${desktopOverflow.innerWidth}`);
+  }
+
+  const typoMetrics = await desktopPage.evaluate(() => {
+    const label = Array.from(document.querySelectorAll('p, span, div')).find(
+      (el) => el.childElementCount === 0 && el.textContent.trim().toLowerCase() === 'keyword search'
+    );
+    const chip = document.querySelector('[data-testid="agent-filter-chip-all"]');
+    const consoleEl = document.querySelector('[data-testid="terminal-console-body"]');
+    const tsEl = document.querySelector('.log-timestamp');
+    const lvlEl = document.querySelector('.log-level-tag');
+    const counterEl = document.querySelector('[data-testid="logs-counter-header"]');
+    return {
+      labelFontSize: label ? getComputedStyle(label).fontSize : null,
+      labelTransform: label ? getComputedStyle(label).textTransform : null,
+      chipFontSize: chip ? getComputedStyle(chip).fontSize : null,
+      chipHeight: chip ? Math.round(chip.getBoundingClientRect().height) : null,
+      consoleFontSize: consoleEl ? getComputedStyle(consoleEl).fontSize : null,
+      tsFontSize: tsEl ? getComputedStyle(tsEl).fontSize : null,
+      lvlFontSize: lvlEl ? getComputedStyle(lvlEl).fontSize : null,
+      counterFontSize: counterEl ? getComputedStyle(counterEl).fontSize : null,
+    };
+  });
+  console.log('Typography metrics:', typoMetrics);
+  if (typoMetrics.labelFontSize !== '11px' || typoMetrics.labelTransform !== 'uppercase') {
+    throw new Error(`Expected 11px uppercase label, got ${JSON.stringify(typoMetrics)}`);
+  }
+  if (typoMetrics.chipFontSize !== '12px' || typoMetrics.chipHeight !== 28) {
+    throw new Error(`Expected 12px/28px chip, got ${JSON.stringify(typoMetrics)}`);
+  }
+  if (typoMetrics.consoleFontSize !== '12px' || typoMetrics.counterFontSize !== '12px') {
+    throw new Error(`Expected 12px console/counter text, got ${JSON.stringify(typoMetrics)}`);
+  }
+  if (typoMetrics.tsFontSize !== '11px' || typoMetrics.lvlFontSize !== '11px') {
+    throw new Error(`Expected 11px timestamp/level metadata, got ${JSON.stringify(typoMetrics)}`);
+  }
+
+  // Test Wrap lines toggle
+  const wrapToggle = desktopPage.getByTestId('wrap-lines-toggle');
+  await wrapToggle.check();
+  await desktopPage.waitForTimeout(300);
+  const wrapMetrics = await desktopPage.evaluate(() => {
+    const el = document.querySelector('[data-testid="terminal-console-body"]');
+    const row = document.querySelector('.log-row');
+    const msg = document.querySelector('.log-message-content');
+    return {
+      overflowX: getComputedStyle(el).overflowX,
+      rowWidth: row ? Math.round(row.getBoundingClientRect().width) : 0,
+      containerWidth: Math.round(el.getBoundingClientRect().width),
+      msgWhiteSpace: msg ? getComputedStyle(msg).whiteSpace : null,
+      msgWordBreak: msg ? getComputedStyle(msg).wordBreak : null,
+    };
+  });
+  console.log('Wrap lines ON metrics:', wrapMetrics);
+  if (wrapMetrics.overflowX !== 'hidden' || wrapMetrics.msgWhiteSpace !== 'pre-wrap' || wrapMetrics.msgWordBreak !== 'break-all') {
+    throw new Error(`Wrap lines toggle did not apply expected styles: ${JSON.stringify(wrapMetrics)}`);
+  }
+  if (wrapMetrics.rowWidth > wrapMetrics.containerWidth) {
+    throw new Error(`Wrapped row exceeds container width: ${wrapMetrics.rowWidth} > ${wrapMetrics.containerWidth}`);
+  }
+  await wrapToggle.uncheck();
+  await desktopPage.waitForTimeout(200);
+  console.log('✓ Desktop overflow, typography, control heights, and Wrap lines toggle verified');
+
   // Capture Desktop Screenshot
   const desktopScreenshotPath = '/work/hom415_desktop_logs_verified.png';
   await desktopPage.screenshot({ path: desktopScreenshotPath, fullPage: true });
@@ -199,6 +270,15 @@ const fs = require('fs');
   const mobilePage = await mobileContext.newPage();
   await mobilePage.goto(targetUrl, { waitUntil: 'networkidle', timeout: 30000 });
   await mobilePage.waitForTimeout(2000);
+
+  const mobileOverflow = await mobilePage.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  console.log(`Mobile overflow check: scrollWidth=${mobileOverflow.scrollWidth}, innerWidth=${mobileOverflow.innerWidth}`);
+  if (mobileOverflow.scrollWidth > mobileOverflow.innerWidth) {
+    throw new Error(`Mobile horizontal overflow: ${mobileOverflow.scrollWidth} > ${mobileOverflow.innerWidth}`);
+  }
 
   // Verify mobile console container has overflowX: auto
   const terminalBox = mobilePage.locator('[data-testid="terminal-console-body"], .terminal-console-body, div:has(> .log-row)').first();

@@ -6,7 +6,6 @@ import {
   CardContent,
   Grid,
   Button,
-  ButtonGroup,
   TextField,
   Chip,
   IconButton,
@@ -153,6 +152,7 @@ export function LogsPage() {
   const [customEndTime, setCustomEndTime] = useState('');
   const [autoRefreshInterval, setAutoRefreshInterval] = useState(5000);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [wrapLines, setWrapLines] = useState(false);
 
   const [logs, setLogs] = useState([]);
   const [totalMatching, setTotalMatching] = useState(0);
@@ -180,6 +180,12 @@ export function LogsPage() {
   useEffect(() => {
     autoScrollRef.current = autoScroll;
   }, [autoScroll]);
+
+  // Reset cached row heights when wrap mode changes so virtual scroll re-measures accurately
+  useEffect(() => {
+    rowHeightsRef.current = {};
+    setMeasureVersion((v) => v + 1);
+  }, [wrapLines]);
 
   const activeRangeLabel = useMemo(() => {
     if (timePreset === 'custom') return 'Custom Range';
@@ -444,7 +450,7 @@ export function LogsPage() {
   const measureRowRef = useCallback(
     (index) => (el) => {
       if (!el) return;
-      const measured = el.offsetHeight + 4; // include vertical margin
+      const measured = el.offsetHeight;
       if (measured > 0 && rowHeightsRef.current[index] !== measured) {
         rowHeightsRef.current[index] = measured;
         setMeasureVersion((v) => v + 1);
@@ -574,10 +580,11 @@ export function LogsPage() {
               backgroundColor: tagBg,
               border: `1px solid ${tagBorder}`,
               borderRadius: '4px',
-              padding: '1px 6px',
+              padding: '0 5px',
               marginRight: '6px',
               display: 'inline-block',
-              fontSize: '0.75rem',
+              fontSize: '0.6875rem',
+              lineHeight: 1.35,
               letterSpacing: '0.02em',
             }}
           >
@@ -600,13 +607,49 @@ export function LogsPage() {
 
   const containerName = CONTAINERS.find((c) => c.id === selectedContainer)?.name || selectedContainer;
 
+  const filterLabelSx = {
+    fontSize: '0.6875rem',
+    fontWeight: 600,
+    textTransform: 'uppercase',
+    letterSpacing: '0.06em',
+    color: 'text.secondary',
+    display: 'block',
+    mb: 0.75,
+    lineHeight: 1.2,
+  };
+
+  const segmentedBtnSx = {
+    textTransform: 'none',
+    fontWeight: 500,
+    fontSize: '0.75rem',
+    height: 28,
+    minHeight: 28,
+    minWidth: 0,
+    px: 1.25,
+    py: 0.25,
+    lineHeight: 1.2,
+    whiteSpace: 'nowrap',
+  };
+
+  const compactInputSx = {
+    '& .MuiInputBase-root': {
+      fontSize: '0.75rem',
+      minHeight: 28,
+      height: 28,
+    },
+    '& .MuiInputBase-input': {
+      py: 0,
+      fontSize: '0.75rem',
+    },
+  };
+
   return (
-    <Box sx={{ p: { xs: 2, md: 3 }, maxWidth: 1600, mx: 'auto' }}>
+    <Box sx={{ p: { xs: 1.5, md: 2.5 }, maxWidth: '100%', width: '100%', minWidth: 0, overflowX: 'hidden', mx: 'auto' }}>
       {/* Header */}
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 3, flexWrap: 'wrap', gap: 2 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-          <TerminalIcon sx={{ fontSize: 32, color: sneatTokens.primary.main }} />
-          <Box>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2.5, flexWrap: 'wrap', gap: 1.5, minWidth: 0 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
+          <TerminalIcon sx={{ fontSize: 30, color: sneatTokens.primary.main, flexShrink: 0 }} />
+          <Box sx={{ minWidth: 0 }}>
             <Typography variant="h5" sx={{ fontWeight: 700 }}>
               Container Logs Viewer
             </Typography>
@@ -616,19 +659,19 @@ export function LogsPage() {
           </Box>
         </Box>
 
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
           {lastUpdated && (
-            <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+            <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.75rem' }}>
               Updated {lastUpdated.toLocaleTimeString()}
             </Typography>
           )}
           <Button
             variant="contained"
             size="small"
-            startIcon={loading ? <CircularProgress size={16} color="inherit" /> : <RefreshIcon />}
+            startIcon={loading ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon sx={{ fontSize: 16 }} />}
             onClick={() => fetchLatestLogs(false)}
             disabled={loading}
-            sx={{ textTransform: 'none', fontWeight: 600 }}
+            sx={{ ...segmentedBtnSx, fontWeight: 600 }}
           >
             Refresh
           </Button>
@@ -636,12 +679,12 @@ export function LogsPage() {
       </Box>
 
       {/* Control Card */}
-      <Card sx={{ mb: 3, borderRadius: 2 }}>
-        <CardContent sx={{ p: 2.5 }}>
+      <Card sx={{ mb: 2.5, borderRadius: 2, minWidth: 0 }}>
+        <CardContent sx={{ p: { xs: 1.5, sm: 2 } }}>
           {/* Container Selection Buttons */}
-          <Box sx={{ mb: 2.5 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1, color: 'text.secondary' }}>
-              TARGET SERVICE CONTAINER:
+          <Box sx={{ mb: 2 }}>
+            <Typography sx={filterLabelSx}>
+              Target Service Container
             </Typography>
             <Grid container spacing={1.5}>
               {CONTAINERS.map((c) => {
@@ -699,36 +742,31 @@ export function LogsPage() {
           <Divider sx={{ my: 2 }} />
 
           {/* Filtering Controls Row 1: Level, Search, Auto-Refresh */}
-          <Grid container spacing={2} alignItems="center">
+          <Grid container spacing={2} alignItems="flex-end">
             {/* Log Level Filter */}
             <Grid item xs={12} sm={6} md={4}>
-              <Typography variant="caption" sx={{ fontWeight: 600, display: 'block', mb: 0.5, color: 'text.secondary' }}>
-                LOG LEVEL FILTER:
+              <Typography sx={filterLabelSx}>
+                Log Level Filter
               </Typography>
-              <ButtonGroup size="small" variant="outlined" sx={{ width: '100%' }}>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }} data-testid="log-level-filter">
                 {LOG_LEVELS.map((lvl) => (
                   <Button
                     key={lvl}
+                    size="small"
                     onClick={() => setLogLevel(lvl)}
                     variant={logLevel === lvl ? 'contained' : 'outlined'}
-                    sx={{
-                      flex: 1,
-                      textTransform: 'none',
-                      fontWeight: 600,
-                      fontSize: '0.75rem',
-                      py: 0.6,
-                    }}
+                    sx={{ ...segmentedBtnSx, flex: { xs: '0 0 auto', sm: '1 1 auto' } }}
                   >
                     {lvl}
                   </Button>
                 ))}
-              </ButtonGroup>
+              </Box>
             </Grid>
 
             {/* Keyword Search Input */}
             <Grid item xs={12} sm={6} md={5}>
-              <Typography variant="caption" sx={{ fontWeight: 600, display: 'block', mb: 0.5, color: 'text.secondary' }}>
-                KEYWORD SEARCH:
+              <Typography sx={filterLabelSx}>
+                Keyword Search
               </Typography>
               <TextField
                 fullWidth
@@ -736,16 +774,17 @@ export function LogsPage() {
                 placeholder="Filter by keyword (e.g. Tariq, error, quota, order)..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
+                sx={compactInputSx}
                 InputProps={{
                   startAdornment: (
                     <InputAdornment position="start">
-                      <SearchIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
+                      <SearchIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
                     </InputAdornment>
                   ),
                   endAdornment: searchTerm ? (
                     <InputAdornment position="end">
-                      <IconButton size="small" onClick={() => setSearchTerm('')}>
-                        <ClearIcon sx={{ fontSize: 16 }} />
+                      <IconButton size="small" onClick={() => setSearchTerm('')} sx={{ p: 0.25 }}>
+                        <ClearIcon sx={{ fontSize: 14 }} />
                       </IconButton>
                     </InputAdornment>
                   ) : null,
@@ -755,62 +794,51 @@ export function LogsPage() {
 
             {/* Auto Refresh */}
             <Grid item xs={12} sm={12} md={3}>
-              <Typography variant="caption" sx={{ fontWeight: 600, display: 'block', mb: 0.5, color: 'text.secondary' }}>
-                AUTO-REFRESH:
+              <Typography sx={filterLabelSx}>
+                Auto-Refresh
               </Typography>
-              <ButtonGroup size="small" variant="outlined" sx={{ width: '100%' }}>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }} data-testid="auto-refresh-filter">
                 {REFRESH_INTERVALS.map((intv) => (
                   <Button
                     key={intv.label}
+                    size="small"
                     onClick={() => setAutoRefreshInterval(intv.value)}
                     variant={autoRefreshInterval === intv.value ? 'contained' : 'outlined'}
-                    sx={{
-                      flex: 1,
-                      textTransform: 'none',
-                      fontWeight: 600,
-                      fontSize: '0.75rem',
-                      py: 0.6,
-                    }}
+                    sx={{ ...segmentedBtnSx, flex: { xs: '0 0 auto', sm: '1 1 auto' } }}
                   >
                     {intv.label}
                   </Button>
                 ))}
-              </ButtonGroup>
+              </Box>
             </Grid>
           </Grid>
 
           {/* Filtering Controls Row 2: Time-Range Presets & Custom Start/End */}
-          <Grid container spacing={2} alignItems="center" sx={{ mt: 1 }}>
+          <Grid container spacing={2} alignItems="flex-end" sx={{ mt: 0.5 }}>
             <Grid item xs={12} md={6}>
-              <Typography variant="caption" sx={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.5, color: 'text.secondary' }}>
-                <AccessTimeIcon sx={{ fontSize: 14 }} />
-                TIME RANGE:
+              <Typography sx={{ ...filterLabelSx, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <AccessTimeIcon sx={{ fontSize: 13 }} />
+                Time Range
               </Typography>
-              <ButtonGroup size="small" variant="outlined" sx={{ width: '100%', flexWrap: 'wrap' }} data-testid="time-range-presets">
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }} data-testid="time-range-presets">
                 {TIME_RANGE_PRESETS.map((preset) => (
                   <Button
                     key={preset.id}
+                    size="small"
                     data-testid={`time-preset-${preset.id}`}
                     onClick={() => handleSelectTimePreset(preset.id)}
                     variant={timePreset === preset.id ? 'contained' : 'outlined'}
-                    sx={{
-                      flex: 1,
-                      textTransform: 'none',
-                      fontWeight: 600,
-                      fontSize: '0.73rem',
-                      py: 0.6,
-                      whiteSpace: 'nowrap',
-                    }}
+                    sx={segmentedBtnSx}
                   >
                     {preset.label}
                   </Button>
                 ))}
-              </ButtonGroup>
+              </Box>
             </Grid>
 
             <Grid item xs={12} sm={6} md={3}>
-              <Typography variant="caption" sx={{ fontWeight: 600, display: 'block', mb: 0.5, color: 'text.secondary' }}>
-                START TIME:
+              <Typography sx={filterLabelSx}>
+                Start Time
               </Typography>
               <TextField
                 fullWidth
@@ -820,12 +848,13 @@ export function LogsPage() {
                 onChange={(e) => handleCustomStartChange(e.target.value)}
                 inputProps={{ 'data-testid': 'custom-start-time' }}
                 InputLabelProps={{ shrink: true }}
+                sx={compactInputSx}
               />
             </Grid>
 
             <Grid item xs={12} sm={6} md={3}>
-              <Typography variant="caption" sx={{ fontWeight: 600, display: 'block', mb: 0.5, color: 'text.secondary' }}>
-                END TIME:
+              <Typography sx={filterLabelSx}>
+                End Time
               </Typography>
               <TextField
                 fullWidth
@@ -835,6 +864,7 @@ export function LogsPage() {
                 onChange={(e) => handleCustomEndChange(e.target.value)}
                 inputProps={{ 'data-testid': 'custom-end-time' }}
                 InputLabelProps={{ shrink: true }}
+                sx={compactInputSx}
               />
             </Grid>
           </Grid>
@@ -859,10 +889,10 @@ export function LogsPage() {
       {/* Interactive Agent Tier Filter Bar */}
       <Box
         data-testid="agent-filter-bar"
-        sx={{ mb: 2, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}
+        sx={{ mb: 2, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, minWidth: 0 }}
       >
-        <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', mr: 0.5 }}>
-          AGENT TIERS:
+        <Typography sx={{ ...filterLabelSx, mb: 0, mr: 0.5 }}>
+          Agent Tiers
         </Typography>
         <Chip
           size="small"
@@ -874,14 +904,15 @@ export function LogsPage() {
           aria-pressed={isBridgeContainer && selectedAgents.length === 0}
           onClick={() => handleToggleAgent('all')}
           sx={{
-            fontSize: '0.72rem',
-            fontWeight: 700,
-            height: 24,
+            fontSize: '0.75rem',
+            fontWeight: 500,
+            height: 28,
             color: selectedAgents.length === 0 ? '#FFFFFF' : 'var(--mm-text-secondary)',
             backgroundColor: selectedAgents.length === 0 ? sneatTokens.primary.main : 'rgba(161, 172, 184, 0.1)',
             border: `1px solid ${selectedAgents.length === 0 ? sneatTokens.primary.main : 'rgba(161, 172, 184, 0.3)'}`,
             opacity: isBridgeContainer ? 1 : 0.45,
             transition: 'all 0.15s ease',
+            '& .MuiChip-label': { px: 1.25 },
           }}
         />
         {AGENT_FILTER_OPTIONS.map((opt) => {
@@ -898,15 +929,16 @@ export function LogsPage() {
               aria-pressed={isBridgeContainer && isSelected}
               onClick={() => handleToggleAgent(opt.id)}
               sx={{
-                fontSize: '0.72rem',
-                fontWeight: 700,
-                height: 24,
+                fontSize: '0.75rem',
+                fontWeight: 500,
+                height: 28,
                 color: isSelected ? '#0D0E11' : opt.text,
                 backgroundColor: isSelected ? opt.text : opt.bg,
                 border: `1px solid ${isSelected ? opt.text : opt.border}`,
                 opacity: isBridgeContainer ? 1 : 0.45,
                 boxShadow: isSelected && isBridgeContainer ? `0 0 0 1px ${opt.text}` : 'none',
                 transition: 'all 0.15s ease',
+                '& .MuiChip-label': { px: 1.25 },
               }}
             />
           );
@@ -920,13 +952,8 @@ export function LogsPage() {
             onClick={handleClearFilters}
             data-testid="clear-filters-btn"
             sx={{
-              ml: 'auto',
-              height: 24,
-              fontSize: '0.72rem',
-              fontWeight: 600,
-              textTransform: 'none',
-              py: 0,
-              px: 1.25,
+              ...segmentedBtnSx,
+              ml: { xs: 0, sm: 'auto' },
             }}
           >
             Clear Filters
@@ -935,37 +962,46 @@ export function LogsPage() {
       </Box>
 
       {/* Terminal Console View */}
-      <Card sx={{ borderRadius: 2, overflow: 'hidden', border: '1px solid', borderColor: 'divider' }}>
+      <Card sx={{ borderRadius: 2, overflow: 'hidden', border: '1px solid', borderColor: 'divider', minWidth: 0 }}>
         {/* Terminal Header Bar */}
         <Box
+          data-testid="logs-toolbar"
           sx={{
-            px: 2,
-            py: 1.2,
+            px: 1.5,
+            py: 1,
             backgroundColor: 'var(--mm-bg-terminal-header)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             flexWrap: 'wrap',
             gap: 1,
+            minWidth: 0,
             borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
           }}
         >
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <Box sx={{ display: 'flex', gap: 0.75 }}>
-              <FiberManualRecordIcon sx={{ fontSize: 12, color: '#FF5F56' }} />
-              <FiberManualRecordIcon sx={{ fontSize: 12, color: '#FFBD2E' }} />
-              <FiberManualRecordIcon sx={{ fontSize: 12, color: '#27C93F' }} />
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, minWidth: 0, flex: '1 1 auto' }}>
+            <Box sx={{ display: 'flex', gap: 0.75, flexShrink: 0 }}>
+              <FiberManualRecordIcon sx={{ fontSize: 11, color: '#FF5F56' }} />
+              <FiberManualRecordIcon sx={{ fontSize: 11, color: '#FFBD2E' }} />
+              <FiberManualRecordIcon sx={{ fontSize: 11, color: '#27C93F' }} />
             </Box>
             <Typography
               variant="caption"
               data-testid="logs-counter-header"
-              sx={{ color: '#8E94A0', fontFamily: 'monospace', fontWeight: 600, ml: 1 }}
+              sx={{
+                color: '#8E94A0',
+                fontFamily: 'monospace',
+                fontSize: '0.75rem',
+                fontWeight: 500,
+                minWidth: 0,
+                overflowWrap: 'anywhere',
+              }}
             >
               {containerName} &bull; Showing {logs.length.toLocaleString()} of {totalMatching.toLocaleString()} logs ({activeRangeLabel})
             </Typography>
           </Box>
 
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, flexShrink: 0 }}>
             {!autoScroll && logs.length > 0 && (
               <Button
                 size="small"
@@ -974,9 +1010,7 @@ export function LogsPage() {
                 startIcon={<ArrowDownwardIcon sx={{ fontSize: 14 }} />}
                 onClick={handleJumpToLatest}
                 sx={{
-                  height: 24,
-                  fontSize: '0.7rem',
-                  textTransform: 'none',
+                  ...segmentedBtnSx,
                   color: '#79c0ff',
                   borderColor: 'rgba(121, 192, 255, 0.4)',
                 }}
@@ -984,6 +1018,23 @@ export function LogsPage() {
                 Latest
               </Button>
             )}
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  checked={wrapLines}
+                  onChange={(e) => setWrapLines(e.target.checked)}
+                  inputProps={{ 'data-testid': 'wrap-lines-toggle' }}
+                  sx={{ p: 0.5, color: '#8E94A0', '&.Mui-checked': { color: sneatTokens.primary.main } }}
+                />
+              }
+              label={
+                <Typography variant="caption" sx={{ color: '#8E94A0', fontSize: '0.75rem', fontWeight: 500 }}>
+                  Wrap lines
+                </Typography>
+              }
+              sx={{ m: 0, height: 28, gap: 0.25 }}
+            />
             <FormControlLabel
               control={
                 <Checkbox
@@ -996,19 +1047,24 @@ export function LogsPage() {
                       consoleContainerRef.current.scrollTop = consoleContainerRef.current.scrollHeight;
                     }
                   }}
-                  sx={{ color: '#8E94A0', '&.Mui-checked': { color: sneatTokens.primary.main } }}
+                  sx={{ p: 0.5, color: '#8E94A0', '&.Mui-checked': { color: sneatTokens.primary.main } }}
                 />
               }
               label={
-                <Typography variant="caption" sx={{ color: '#8E94A0', fontSize: '0.75rem' }}>
+                <Typography variant="caption" sx={{ color: '#8E94A0', fontSize: '0.75rem', fontWeight: 500 }}>
                   Auto-scroll
                 </Typography>
               }
-              sx={{ mr: 1 }}
+              sx={{ m: 0, height: 28, gap: 0.25 }}
             />
             <Tooltip title={copied ? 'Copied to clipboard!' : 'Copy loaded logs'}>
-              <IconButton size="small" onClick={handleCopyLogs} sx={{ color: '#8E94A0' }}>
-                {copied ? <CheckCircleOutlineIcon sx={{ fontSize: 18, color: sneatTokens.success.main }} /> : <ContentCopyIcon sx={{ fontSize: 18 }} />}
+              <IconButton
+                size="small"
+                onClick={handleCopyLogs}
+                aria-label="Copy loaded logs"
+                sx={{ color: '#8E94A0', height: 28, width: 28 }}
+              >
+                {copied ? <CheckCircleOutlineIcon sx={{ fontSize: 16, color: sneatTokens.success.main }} /> : <ContentCopyIcon sx={{ fontSize: 16 }} />}
               </IconButton>
             </Tooltip>
           </Box>
@@ -1021,17 +1077,17 @@ export function LogsPage() {
           data-testid="terminal-console-body"
           className="terminal-console-body"
           sx={{
-            p: { xs: 1.5, sm: 2 },
+            p: { xs: 1, sm: 1.5 },
             backgroundColor: 'var(--mm-bg-terminal)',
             color: '#F3F4F6',
             fontFamily: '"Fira Code", "Roboto Mono", Consolas, monospace',
-            fontSize: '0.8rem',
-            lineHeight: 1.6,
+            fontSize: '0.75rem',
+            lineHeight: 1.45,
             height: 620,
-            overflowX: 'auto',
+            overflowX: wrapLines ? 'hidden' : 'auto',
             overflowY: 'auto',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
+            whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
+            wordBreak: wrapLines ? 'break-all' : 'normal',
           }}
         >
           {loading && logs.length === 0 ? (
@@ -1096,12 +1152,14 @@ export function LogsPage() {
                         display: 'flex',
                         alignItems: 'flex-start',
                         flexWrap: 'nowrap',
-                        minWidth: 'max-content',
-                        gap: 1.5,
-                        py: 1,
-                        px: 1.5,
-                        my: 0.5,
-                        borderRadius: '4px',
+                        minWidth: wrapLines ? 0 : 'max-content',
+                        width: wrapLines ? '100%' : 'auto',
+                        boxSizing: 'border-box',
+                        gap: 1,
+                        py: 0.5,
+                        px: 1.25,
+                        my: 0,
+                        borderRadius: '2px',
                         borderBottom: '1px solid #21262d',
                         borderLeft: `3px solid ${borderLeftColor}`,
                         backgroundColor: rowBg,
@@ -1118,12 +1176,14 @@ export function LogsPage() {
                         className="log-line-num"
                         sx={{
                           color: '#484F58',
-                          fontSize: '0.75rem',
-                          minWidth: 42,
+                          fontSize: '0.6875rem',
+                          lineHeight: 1.45,
+                          width: 36,
+                          minWidth: 36,
                           flexShrink: 0,
+                          fontFamily: 'monospace',
                           textAlign: 'right',
                           userSelect: 'none',
-                          pt: 0.1,
                         }}
                       >
                         {index + 1}
@@ -1136,12 +1196,14 @@ export function LogsPage() {
                           className="log-timestamp"
                           sx={{
                             color: '#79c0ff',
-                            fontSize: '0.75rem',
-                            minWidth: 165,
+                            fontSize: '0.6875rem',
+                            lineHeight: 1.45,
+                            width: 140,
+                            minWidth: 140,
                             flexShrink: 0,
                             fontFamily: 'monospace',
+                            whiteSpace: 'nowrap',
                             userSelect: 'none',
-                            pt: 0.1,
                           }}
                         >
                           {item.timestamp.replace('T', ' ').substring(0, 19)}
@@ -1155,11 +1217,14 @@ export function LogsPage() {
                         sx={{
                           color: levelColor,
                           fontWeight: 700,
-                          fontSize: '0.75rem',
-                          minWidth: 55,
+                          fontSize: '0.6875rem',
+                          lineHeight: 1.45,
+                          width: 52,
+                          minWidth: 52,
                           flexShrink: 0,
+                          fontFamily: 'monospace',
+                          whiteSpace: 'nowrap',
                           userSelect: 'none',
-                          pt: 0.1,
                         }}
                       >
                         [{item.level}]
@@ -1172,13 +1237,15 @@ export function LogsPage() {
                           className="log-stream-indicator"
                           sx={{
                             color: sneatTokens.warning.main,
-                            fontSize: '0.7rem',
+                            fontSize: '0.6875rem',
+                            lineHeight: 1.45,
                             backgroundColor: 'rgba(255, 171, 0, 0.1)',
                             px: 0.5,
                             borderRadius: 0.5,
                             flexShrink: 0,
+                            fontFamily: 'monospace',
+                            whiteSpace: 'nowrap',
                             userSelect: 'none',
-                            pt: 0.1,
                           }}
                         >
                           stderr
@@ -1191,9 +1258,14 @@ export function LogsPage() {
                         className="log-message-content"
                         sx={{
                           flex: 1,
-                          minWidth: 260,
+                          minWidth: wrapLines ? 0 : 260,
+                          fontFamily: 'inherit',
+                          fontSize: '0.75rem',
+                          lineHeight: 1.45,
                           color: item.level === 'ERROR' ? '#FFA198' : '#C9D1D9',
-                          wordBreak: 'break-word',
+                          whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
+                          wordBreak: wrapLines ? 'break-all' : 'normal',
+                          overflowWrap: wrapLines ? 'anywhere' : 'normal',
                         }}
                       >
                         {renderMessageContent(item.message, searchTerm)}
