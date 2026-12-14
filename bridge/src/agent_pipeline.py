@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 from .config import BridgeConfig
 from .fee_model import MoomooFeeModel
 from .hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price as _resolve_market_price
-from .moomoo_client import get_moomoo_client
+from .moomoo_client import get_moomoo_client, _evaluate_security_tradability
 from .paperclip_dispatcher import (
     ACTIVE_REMOTE_STATUSES,
     HAZIQ_AGENT_ID,
@@ -90,6 +90,65 @@ def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, floa
     nominal_price = float(pos.get("nominal_price", 0.0) or 0.0)
     live_price = nominal_price if nominal_price > 0 else cost_price
     return live_price, cost_price, nominal_price
+
+
+def _assess_position_sellability(
+    pos: Optional[Dict[str, Any]],
+    exit_side: str = "SELL",
+    client: Any = None,
+) -> tuple[bool, Optional[str], Optional[int]]:
+    """
+    Determine whether an existing position can be analyzed/exited on `exit_side`.
+    Returns (is_allowed, skip_reason, can_sell_qty).
+    """
+    if not pos:
+        return False, "missing position metadata", None
+
+    trad = _evaluate_security_tradability(
+        sec_status=pos.get("sec_status"),
+        stock_status=pos.get("stock_status"),
+        suspension=pos.get("suspension"),
+        delisting=pos.get("delisting"),
+        stock_name=pos.get("stock_name"),
+    )
+    is_delisted = bool(pos.get("is_delisted")) or trad["is_delisted"]
+    is_suspended = bool(pos.get("is_suspended")) or trad["is_suspended"]
+    is_tradable = (pos.get("is_tradable") is not False) and trad["is_tradable"]
+
+    has_explicit_tradability = any(
+        k in pos for k in ("is_delisted", "is_tradable", "sec_status", "stock_status", "suspension", "delisting")
+    )
+    symbol = str(pos.get("code") or pos.get("symbol") or "").strip()
+    if (
+        not is_delisted
+        and not is_suspended
+        and is_tradable
+        and not has_explicit_tradability
+        and symbol
+        and client is not None
+        and hasattr(client, "get_security_tradability")
+    ):
+        try:
+            if not hasattr(client, "is_connected") or client.is_connected():
+                c_trad = client.get_security_tradability(symbol)
+                if isinstance(c_trad, dict):
+                    is_delisted = bool(c_trad.get("is_delisted"))
+                    is_suspended = bool(c_trad.get("is_suspended"))
+                    is_tradable = c_trad.get("is_tradable", True) is not False
+        except Exception:
+            pass
+
+    raw_can_sell = pos.get("can_sell_qty")
+    can_sell_qty: Optional[int] = int(raw_can_sell) if raw_can_sell is not None else None
+
+    if is_delisted:
+        return False, f"delisted security ({pos.get('sec_status') or pos.get('stock_name') or 'DELISTED'})", can_sell_qty
+    if is_suspended or not is_tradable:
+        return False, f"non-tradable/suspended security ({pos.get('sec_status') or 'SUSPENDED'})", can_sell_qty
+    if exit_side == "SELL" and can_sell_qty is not None and can_sell_qty <= 0:
+        return False, f"can_sell_qty={can_sell_qty} <= 0", can_sell_qty
+
+    return True, None, can_sell_qty
 
 
 class AgentPipeline:
@@ -1916,6 +1975,10 @@ class AgentPipeline:
                         live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
                         cand_copy["is_held"] = True
                         cand_copy["held_qty"] = int(b_pos.get("qty", 0))
+                        cand_copy["can_sell_qty"] = b_pos.get("can_sell_qty")
+                        cand_copy["is_delisted"] = bool(b_pos.get("is_delisted"))
+                        cand_copy["is_tradable"] = b_pos.get("is_tradable", True)
+                        cand_copy["sec_status"] = b_pos.get("sec_status")
                         cand_copy["cost_price"] = b_cost
                         cand_copy["nominal_price"] = b_nominal
                         if not cand_copy.get("price") or float(cand_copy.get("price") or 0.0) <= 0:
@@ -1929,6 +1992,16 @@ class AgentPipeline:
                 for b_code, b_pos in held_positions_dict.items():
                     if b_code not in seen_symbols:
                         b_qty = int(b_pos.get("qty", 0))
+                        b_exit_side = "BUY" if b_qty < 0 else "SELL"
+                        allowed, skip_reason, b_can_sell = _assess_position_sellability(
+                            b_pos, exit_side=b_exit_side, client=client
+                        )
+                        if not allowed:
+                            logger.info(
+                                "[AgentPipeline] Skipping %s SELL/monitoring candidate: %s",
+                                b_code, skip_reason,
+                            )
+                            continue
                         live_price, b_cost, b_nominal = _extract_position_prices(b_pos)
                         cycle_candidates.append({
                             "symbol": b_code,
@@ -1937,6 +2010,10 @@ class AgentPipeline:
                             "nominal_price": b_nominal,
                             "is_held": True,
                             "held_qty": b_qty,
+                            "can_sell_qty": b_can_sell,
+                            "is_delisted": bool(b_pos.get("is_delisted")),
+                            "is_tradable": b_pos.get("is_tradable", True),
+                            "sec_status": b_pos.get("sec_status"),
                             "trading_mode": mode,
                             "is_monitoring_only": True,
                             "flow_type": "SELL",
@@ -1954,6 +2031,21 @@ class AgentPipeline:
                 is_sell = bool(cand_copy.get("is_held")) and not bool(cand_copy.get("allow_scale_in"))
                 if is_buying_paused and not is_sell:
                     continue
+                if is_sell:
+                    b_pos = held_positions_dict.get(sym, cand_copy)
+                    b_qty = int(b_pos.get("qty", cand_copy.get("held_qty", 1)) or 1)
+                    b_exit_side = "BUY" if b_qty < 0 else "SELL"
+                    allowed, skip_reason, b_can_sell = _assess_position_sellability(
+                        b_pos, exit_side=b_exit_side, client=client
+                    )
+                    if not allowed:
+                        logger.info(
+                            "[AgentPipeline] Skipping explicit %s SELL candidate: %s",
+                            sym, skip_reason,
+                        )
+                        continue
+                    if "can_sell_qty" not in cand_copy and b_can_sell is not None:
+                        cand_copy["can_sell_qty"] = b_can_sell
                 cand_copy["flow_type"] = "SELL" if is_sell else "BUY"
                 cycle_candidates.append(cand_copy)
             watchlist_candidates_count = len([c for c in cycle_candidates if c.get("flow_type") == "BUY"])
@@ -2697,12 +2789,45 @@ class AgentPipeline:
         is_short = pos_qty < 0
         abs_qty = abs(pos_qty)
         exit_side = "BUY" if is_short else "SELL"
-        exit_qty = min(abs(quantity), abs_qty) if quantity and abs(quantity) > 0 else abs_qty
+        allowed, skip_reason, can_sell_qty = _assess_position_sellability(
+            matching_pos, exit_side=exit_side, client=client
+        )
+        if not allowed:
+            logger.warning(
+                "[AgentPipeline] Rejecting exit %s for %s (%s): %s",
+                reason, symbol, exit_side, skip_reason,
+            )
+            return {
+                "success": False,
+                "symbol": symbol,
+                "reason": reason,
+                "status": "REJECTED",
+                "message": f"Exit rejected for {symbol}: {skip_reason}."
+            }
+
+        max_exit_qty = abs_qty
+        if exit_side == "SELL" and can_sell_qty is not None and can_sell_qty > 0:
+            max_exit_qty = min(abs_qty, can_sell_qty)
+        exit_qty = min(abs(quantity), max_exit_qty) if quantity and abs(quantity) > 0 else max_exit_qty
         current_price = exit_price or fallback_price or 10.0
         quote_price = None
         if not exit_price and client and hasattr(client, "is_connected") and client.is_connected():
             try:
                 quote = client.get_stock_quote(symbol)
+                if isinstance(quote, dict):
+                    q_allowed, q_skip_reason, _ = _assess_position_sellability(quote, exit_side=exit_side)
+                    if not q_allowed:
+                        logger.warning(
+                            "[AgentPipeline] Rejecting exit %s for %s (%s) via quote tradability: %s",
+                            reason, symbol, exit_side, q_skip_reason,
+                        )
+                        return {
+                            "success": False,
+                            "symbol": symbol,
+                            "reason": reason,
+                            "status": "REJECTED",
+                            "message": f"Exit rejected for {symbol}: {q_skip_reason}."
+                        }
                 if quote and (quote.get("cur_price") or quote.get("price")):
                     quote_price = _resolve_market_price(quote.get("cur_price"), quote.get("price"))
                     if quote_price is not None:
@@ -3053,11 +3178,27 @@ class AgentPipeline:
             entry_side = "SELL" if is_short else "BUY"
             exit_side = "BUY" if is_short else "SELL"
 
+            allowed, skip_reason, _ = _assess_position_sellability(pos, exit_side=exit_side, client=client)
+            if not allowed:
+                logger.info(
+                    "[L4 Exit Sentinel] Skipping %s (%s): %s.",
+                    symbol, "SHORT" if is_short else "LONG", skip_reason,
+                )
+                continue
+
             if mock_market_prices and symbol in mock_market_prices:
                 current_price = float(mock_market_prices[symbol])
             elif client and hasattr(client, "is_connected") and client.is_connected():
                 try:
                     q = client.get_stock_quote(symbol)
+                    if isinstance(q, dict):
+                        q_allowed, q_skip_reason, _ = _assess_position_sellability(q, exit_side=exit_side)
+                        if not q_allowed:
+                            logger.info(
+                                "[L4 Exit Sentinel] Skipping %s (%s) via quote tradability: %s.",
+                                symbol, "SHORT" if is_short else "LONG", q_skip_reason,
+                            )
+                            continue
                     if q and (q.get("cur_price") or q.get("price")):
                         current_price = float(q.get("cur_price") or q.get("price"))
                 except Exception:
