@@ -301,7 +301,7 @@ export const DOC_TOPICS = [
           {
             label: '30-Day K-Line Quota Budget',
             detail:
-              'Moomoo caps historical K-Line lookups at 100 unique symbols per rolling 30-day window (default 4 new symbols/day) and 15 concurrent real-time symbols (2 slots each = 30 of 100 max slots).',
+              'Moomoo caps historical K-Line lookups at 100 unique symbols per rolling 30-day window (default 4 new symbols/day) and 15 concurrent real-time symbols (2 slots each = 30 of 100 max slots). Note: the OpenD startup log line "User Quota: Subscription Quota: 100, Historical Candlestick Quota: 100" prints the account total maximum quota limits, whereas the Dashboard/Quota page displays the real-time remaining 30-day rolling K-Line quota from OpenQuoteContext.get_history_kl_quota(get_detail=True) (e.g., 100 total - 16 used = 84 left).',
           },
         ],
       },
@@ -985,6 +985,11 @@ export const DOC_TOPICS = [
               'K-Line Quota at 100/100',
               'You hit the rolling 30-day allowance of 100 unique symbols for historical candle data.',
               'Open the Quota page to see which symbols expire soonest. Old symbols drop off automatically after 30 days; existing symbols keep working.',
+            ],
+            [
+              'OpenD Log Shows Quota 100, Dashboard Shows Lower (e.g., 84 Left)',
+              'The OpenD startup log ("User Quota: Subscription Quota: 100, Historical Candlestick Quota: 100") prints your account’s total maximum limits, while the Dashboard reads real-time remaining 30-day K-Line quota via get_history_kl_quota(get_detail=True) (e.g., 100 total - 16 used = 84 left).',
+              'This is expected behavior and no fix is needed. Open the Quota page if you want to inspect the active symbols currently using the 30-day allowance.',
             ],
             [
               'Orders Blocked (HTTP 422 / 409 / 503)',
