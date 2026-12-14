@@ -380,6 +380,50 @@ class CloudScreener:
             funnel.lane_setup_candidates = len(qualifying)
         return qualifying
 
+    def _get_remaining_kline_quota_safe(self) -> Optional[int]:
+        """Safely reads remaining 30-day K-line quota, returning None for mocked/legacy trackers."""
+        get_rem = getattr(self.quota_tracker, "get_remaining_kline_quota", None)
+        if not callable(get_rem):
+            return None
+        try:
+            rem_val = get_rem()
+            if isinstance(rem_val, (int, float)) and not isinstance(rem_val, bool):
+                return max(0, int(rem_val))
+        except Exception:
+            return None
+        return None
+
+    def _is_symbol_active_safe(self, symbol: str) -> bool:
+        """Safely checks if symbol is already in OpenD's 30-day active K-line list."""
+        is_active_fn = getattr(self.quota_tracker, "is_symbol_active", None)
+        if not callable(is_active_fn):
+            return False
+        try:
+            res = is_active_fn(symbol)
+            return res if isinstance(res, bool) else False
+        except Exception:
+            return False
+
+    def _can_admit_in_cycle(
+        self,
+        symbol: str,
+        remaining_quota: Optional[int],
+        new_symbols_admitted: int,
+    ) -> Tuple[bool, int]:
+        """
+        Checks whether a symbol can be admitted in the current L0 cycle without
+        burning 30-day K-line quota. Returns (admitted, updated_new_symbols_admitted).
+        """
+        if not self.quota_tracker.can_request_symbol(symbol):
+            return False, new_symbols_admitted
+
+        if remaining_quota is not None and not self._is_symbol_active_safe(symbol):
+            if new_symbols_admitted >= remaining_quota:
+                return False, new_symbols_admitted
+            return True, new_symbols_admitted + 1
+
+        return True, new_symbols_admitted
+
     def enrich_kline_gate(
         self,
         momentum_candidates: List[Dict[str, Any]],
@@ -390,7 +434,7 @@ class CloudScreener:
         """
         Stage 3: Top-tier K-line enrichment gate with quota budgeting.
         Takes Top 3-5 candidates from each lane.
-        Enforces strict quota tracker checks (100 symbols / 30 rolling days).
+        Enforces quota budget checks without writing phantom K-line burns.
         """
         max_per_lane = ScreenerConfig.MAX_CANDIDATES_PER_LANE
         top_momentum = momentum_candidates[:max_per_lane]
@@ -406,12 +450,16 @@ class CloudScreener:
 
         final_stocks: List[WatchlistStock] = []
         kline_count = 0
+        remaining_quota = self._get_remaining_kline_quota_safe()
+        new_symbols_admitted = 0
 
         for item in selected_candidates:
             symbol = item["symbol"]
 
-            # Quota Check & Record
-            if not self.quota_tracker.can_request_symbol(symbol):
+            admitted, new_symbols_admitted = self._can_admit_in_cycle(
+                symbol, remaining_quota, new_symbols_admitted
+            )
+            if not admitted:
                 logger.warning("Quota full. Skipping K-line enrichment for %s", symbol)
                 if funnel:
                     funnel.dropped_reasons.append({
@@ -423,12 +471,7 @@ class CloudScreener:
                     })
                 continue
 
-            try:
-                self.quota_tracker.record_symbol_request(symbol)
-                kline_count += 1
-            except QuotaExceededError:
-                logger.warning("Quota exceeded while adding %s", symbol)
-                break
+            kline_count += 1
 
             interest_zone = None
             if self.trading_mode == "SWING":
@@ -474,6 +517,9 @@ class CloudScreener:
         """Legacy Stage 3 compatibility method."""
         sorted_candidates = sorted(stage2_stocks, key=lambda x: x.get("rs_spy", 0.0), reverse=True)
         final_list: List[WatchlistStock] = []
+        remaining_quota = self._get_remaining_kline_quota_safe()
+        new_symbols_admitted = 0
+
         for item in sorted_candidates:
             if len(final_list) >= max_candidates:
                 break
@@ -481,26 +527,25 @@ class CloudScreener:
             rvol_15m = float(item.get("rvol_15m", 1.0))
             if rvol_15m < 1.5:
                 continue
-            if not self.quota_tracker.can_request_symbol(symbol):
+            admitted, new_symbols_admitted = self._can_admit_in_cycle(
+                symbol, remaining_quota, new_symbols_admitted
+            )
+            if not admitted:
                 continue
-            try:
-                self.quota_tracker.record_symbol_request(symbol)
-                final_list.append(WatchlistStock(
-                    symbol=symbol,
-                    name=item.get("name", symbol),
-                    price=float(item["price"]),
-                    change_pct=float(item["change_pct"]),
-                    adv_20=float(item["adv_20"]),
-                    rs_spy=float(item["rs_spy"]),
-                    rvol_15m=rvol_15m,
-                    lane=LaneEnum.MOMENTUM.value,
-                    lane_score=80.0,
-                    setup_metrics=None,
-                    status="READY_FOR_ANALYSIS",
-                    exchange=item.get("exchange")
-                ))
-            except QuotaExceededError:
-                break
+            final_list.append(WatchlistStock(
+                symbol=symbol,
+                name=item.get("name", symbol),
+                price=float(item["price"]),
+                change_pct=float(item["change_pct"]),
+                adv_20=float(item["adv_20"]),
+                rs_spy=float(item["rs_spy"]),
+                rvol_15m=rvol_15m,
+                lane=LaneEnum.MOMENTUM.value,
+                lane_score=80.0,
+                setup_metrics=None,
+                status="READY_FOR_ANALYSIS",
+                exchange=item.get("exchange")
+            ))
         return final_list
 
     def process_and_save(
