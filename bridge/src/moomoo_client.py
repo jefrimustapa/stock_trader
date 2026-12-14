@@ -404,6 +404,66 @@ class SubscriptionManager:
             }
 
 
+def _is_truthy_flag(val: Any) -> bool:
+    """Safely interpret boolean/numeric/string flags without treating NaN as True."""
+    if val is None:
+        return False
+    if isinstance(val, float) and math.isnan(val):
+        return False
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    s = str(val).strip().lower()
+    if s in ("", "none", "nan", "na", "<na>", "null", "false", "0", "no"):
+        return False
+    return s in ("true", "1", "yes")
+
+
+def _clean_status_str(val: Any) -> str:
+    """Normalize status/name string while filtering NaN/None representations."""
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return ""
+    s = str(val).strip()
+    return "" if s.lower() in ("nan", "none", "<na>", "null") else s
+
+
+def _evaluate_security_tradability(
+    sec_status: Any = None,
+    stock_status: Any = None,
+    suspension: Any = None,
+    delisting: Any = None,
+    stock_name: Any = None,
+) -> Dict[str, Any]:
+    """Evaluate delisted, suspended, and tradable state from broker metadata."""
+    norm_sec = _clean_status_str(sec_status).upper()
+    norm_stock = _clean_status_str(stock_status).upper()
+    name_upper = _clean_status_str(stock_name).upper()
+
+    is_delisted = (
+        "(DELISTED)" in name_upper
+        or _is_truthy_flag(delisting)
+        or any(tok in val for val in (norm_sec, norm_stock) for tok in ("DELIST", "EXPIRED", "WITHDRAWN"))
+    )
+    is_suspended = (
+        _is_truthy_flag(suspension)
+        or any(tok in val for val in (norm_sec, norm_stock) for tok in ("SUSPEND", "HALT"))
+    )
+    non_tradable_status = any(
+        tok in val for val in (norm_sec, norm_stock) for tok in ("NON_TRADABLE", "UNTRADABLE", "DISABLED", "CLOSED")
+    )
+    is_tradable = not (is_delisted or is_suspended or non_tradable_status)
+    effective_status = norm_sec or norm_stock or (
+        "DELISTED" if is_delisted else ("SUSPENDED" if is_suspended else "NORMAL")
+    )
+    return {
+        "is_delisted": is_delisted,
+        "is_suspended": is_suspended,
+        "is_tradable": is_tradable,
+        "sec_status": effective_status,
+    }
+
+
 class MoomooClient:
     """
     Gateway client wrapping Moomoo OpenAPI SDK / OpenD daemon.
@@ -752,6 +812,56 @@ class MoomooClient:
             logger.warning("Failed to fetch US market status from Moomoo OpenD: %s", exc)
             return self.map_us_market_state("UNAVAILABLE", source="unavailable")
 
+    def get_security_tradability(self, symbol: str) -> Dict[str, Any]:
+        """
+        Queries OpenD quote context (snapshot / basicinfo) to determine if a security
+        is tradable, delisted, or suspended. Falls back to stock_name '(Delisted)' check.
+        """
+        norm_sym = symbol.strip().upper()
+        if "." not in norm_sym:
+            norm_sym = f"US.{norm_sym}"
+
+        ctx = self.get_quote_context()
+        if ctx is not None and hasattr(ctx, "get_market_snapshot"):
+            try:
+                ret, data = ctx.get_market_snapshot([norm_sym])
+                if ret == RET_OK and data is not None and hasattr(data, "empty") and not data.empty:
+                    row = data.iloc[0]
+                    tradability = _evaluate_security_tradability(
+                        sec_status=row.get("sec_status"),
+                        stock_status=row.get("stock_status"),
+                        suspension=row.get("suspension"),
+                        delisting=row.get("delisting"),
+                        stock_name=row.get("stock_name") or row.get("name"),
+                    )
+                    return {"symbol": norm_sym, **tradability}
+            except Exception as e:
+                logger.warning("get_security_tradability snapshot failed for %s: %s", norm_sym, e)
+
+        if ctx is not None and hasattr(ctx, "get_stock_basicinfo") and Market is not None:
+            try:
+                ret, data = ctx.get_stock_basicinfo(Market.US, SecurityType.STOCK, [norm_sym]) if "SecurityType" in globals() else (None, None)
+                if ret == RET_OK and data is not None and hasattr(data, "empty") and not data.empty:
+                    row = data.iloc[0]
+                    tradability = _evaluate_security_tradability(
+                        sec_status=row.get("sec_status"),
+                        stock_status=row.get("stock_status"),
+                        suspension=row.get("suspension"),
+                        delisting=row.get("delisting"),
+                        stock_name=row.get("stock_name") or row.get("name"),
+                    )
+                    return {"symbol": norm_sym, **tradability}
+            except Exception as e:
+                logger.warning("get_security_tradability basicinfo failed for %s: %s", norm_sym, e)
+
+        return {
+            "symbol": norm_sym,
+            "is_delisted": False,
+            "is_suspended": False,
+            "is_tradable": True,
+            "sec_status": "UNKNOWN",
+        }
+
     def get_stock_quote(self, symbol: str) -> Dict[str, Any]:
         """
         Fetches latest stock quote price via OpenQuoteContext snapshot,
@@ -767,9 +877,18 @@ class MoomooClient:
                 ret, data = ctx.get_market_snapshot([norm_sym])
                 if ret == RET_OK and data is not None and not data.empty:
                     row = data.iloc[0]
+                    tradability = _evaluate_security_tradability(
+                        sec_status=row.get("sec_status"),
+                        stock_status=row.get("stock_status"),
+                        suspension=row.get("suspension"),
+                        delisting=row.get("delisting"),
+                        stock_name=row.get("stock_name") or row.get("name"),
+                    )
                     price = float(row.get("last_price") or row.get("cur_price") or row.get("nominal_price") or 0.0)
                     if price > 0:
-                        return {"symbol": norm_sym, "cur_price": price, "price": price}
+                        return {"symbol": norm_sym, "cur_price": price, "price": price, **tradability}
+                    if not tradability["is_tradable"]:
+                        return {"symbol": norm_sym, "cur_price": 0.0, "price": 0.0, **tradability}
             except Exception as e:
                 logger.warning("get_market_snapshot failed for %s: %s", norm_sym, e)
 
@@ -1437,19 +1556,70 @@ class MoomooClient:
         positions: List[Dict[str, Any]] = []
         if df_pos is not None and not df_pos.empty:
             for _, row in df_pos.iterrows():
+                stock_name = str(row.get("stock_name", ""))
+                tradability = _evaluate_security_tradability(
+                    sec_status=row.get("sec_status"),
+                    stock_status=row.get("stock_status"),
+                    suspension=row.get("suspension"),
+                    delisting=row.get("delisting"),
+                    stock_name=stock_name,
+                )
+                raw_can_sell = row.get("can_sell_qty", 0)
+                if raw_can_sell is None or (isinstance(raw_can_sell, float) and math.isnan(raw_can_sell)):
+                    can_sell_qty = 0
+                else:
+                    can_sell_qty = int(raw_can_sell)
                 positions.append({
                     "position_id": str(row.get("position_id", "")),
                     "code": str(row.get("code", "")),
-                    "stock_name": str(row.get("stock_name", "")),
+                    "stock_name": stock_name,
                     "qty": int(row.get("qty", 0)),
-                    "can_sell_qty": int(row.get("can_sell_qty", 0)),
+                    "can_sell_qty": can_sell_qty,
                     "cost_price": float(row.get("cost_price", 0.0)),
                     "nominal_price": float(row.get("nominal_price", 0.0)),
                     "pl_val": float(row.get("pl_val", 0.0) or 0.0),
                     "pl_ratio": float(row.get("pl_ratio", 0.0) or 0.0),
-                    "today_pl_val": float(row.get("today_pl_val", 0.0) or 0.0)
+                    "today_pl_val": float(row.get("today_pl_val", 0.0) or 0.0),
+                    **tradability,
                 })
         return positions
+
+    def _enrich_positions_tradability(self, positions: List[Dict[str, Any]]) -> None:
+        """Best-effort enrichment of position tradability from market snapshot."""
+        if not positions:
+            return
+        ctx = self.get_quote_context()
+        if ctx is None or not hasattr(ctx, "get_market_snapshot"):
+            return
+        codes = [str(p.get("code", "")).strip() for p in positions if p.get("code")]
+        if not codes:
+            return
+        try:
+            ret, snap_df = ctx.get_market_snapshot(codes)
+            if ret != RET_OK or snap_df is None or not hasattr(snap_df, "iterrows") or snap_df.empty:
+                return
+            snap_by_code = {}
+            for _, srow in snap_df.iterrows():
+                scode = str(srow.get("code", "")).strip().upper()
+                if scode:
+                    snap_by_code[scode] = _evaluate_security_tradability(
+                        sec_status=srow.get("sec_status"),
+                        stock_status=srow.get("stock_status"),
+                        suspension=srow.get("suspension"),
+                        delisting=srow.get("delisting"),
+                        stock_name=srow.get("stock_name") or srow.get("name"),
+                    )
+            for pos in positions:
+                pcode = str(pos.get("code", "")).strip().upper()
+                snap_info = snap_by_code.get(pcode)
+                if snap_info:
+                    pos["is_delisted"] = bool(pos.get("is_delisted")) or snap_info["is_delisted"]
+                    pos["is_suspended"] = bool(pos.get("is_suspended")) or snap_info["is_suspended"]
+                    pos["is_tradable"] = bool(pos.get("is_tradable", True)) and snap_info["is_tradable"]
+                    if snap_info["sec_status"] != "NORMAL" or pos.get("sec_status") == "NORMAL":
+                        pos["sec_status"] = snap_info["sec_status"]
+        except Exception as e:
+            logger.debug("Snapshot tradability enrichment skipped: %s", e)
 
     def _mark_positions_stale(self, reason: str) -> List[Dict[str, Any]]:
         """Record stale fallback metadata and return cached positions."""
@@ -1463,6 +1633,7 @@ class MoomooClient:
     def _record_positions_success(self, df_pos: Any) -> List[Dict[str, Any]]:
         """Update live position cache and clear stale flags after a successful query."""
         positions = self._parse_positions_df(df_pos)
+        self._enrich_positions_tradability(positions)
         now_iso = datetime.now(timezone.utc).isoformat()
         self._last_positions = positions
         self._consecutive_position_failures = 0
