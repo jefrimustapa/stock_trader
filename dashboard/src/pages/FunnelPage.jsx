@@ -88,6 +88,8 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
 
   const finalCount = funnel.final_watchlist_count ?? rawWatchlist.length;
   const activeTradingMode = String(funnel.trading_mode || watchlist.trading_mode || activeConfig?.trading_mode || '').toUpperCase();
+  const maxPerLane = activeConfig?.max_candidates_per_lane;
+  const laneQuotaPhrase = maxPerLane ? `top ${maxPerLane} candidates per lane` : 'top 3-5 candidates per lane';
   const universeCount = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
   const conversionPct = universeCount > 0 ? ((finalCount / universeCount) * 100).toFixed(2) : '0.00';
 
@@ -126,10 +128,10 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
       color: sneatTokens.primary.main,
       bg: sneatTokens.primary.soft,
       desc: activeTradingMode === 'DAY'
-        ? 'High-precision K-line retrieval for top 3-5 candidates per lane (Momentum lane prioritized).'
+        ? `High-precision K-line retrieval for ${laneQuotaPhrase} (Momentum lane prioritized).`
         : activeTradingMode === 'SWING'
-          ? 'High-precision K-line retrieval for top 3-5 candidates per lane (RS Setup lane prioritized).'
-          : 'High-precision K-line candlestick retrieval for top 3-5 candidates per lane to optimize API quota.',
+          ? `High-precision K-line retrieval for ${laneQuotaPhrase} (RS Setup lane prioritized).`
+          : `High-precision K-line candlestick retrieval for ${laneQuotaPhrase} to optimize API quota.`,
       badge: 'Quota Optimized',
     },
     {

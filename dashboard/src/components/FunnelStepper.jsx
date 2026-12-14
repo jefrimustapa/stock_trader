@@ -83,7 +83,11 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
 
   const stage1Count = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
   const cloudMaxResults = funnel.cloud_max_results;
-  const activeTradingMode = String(funnel.trading_mode || watchlist.trading_mode || activeConfig?.trading_mode || '').toUpperCase();
+  const scanTradingMode = String(funnel.trading_mode || watchlist.trading_mode || '').toUpperCase();
+  const configuredTradingMode = String(activeConfig?.trading_mode || '').toUpperCase();
+  const activeTradingMode = scanTradingMode || configuredTradingMode;
+  const maxPerLane = activeConfig?.max_candidates_per_lane;
+  const laneQuotaText = maxPerLane ? `Up to ${maxPerLane}/lane` : 'API quota 3-5/lane';
   const stage2Count = funnel.stage0_quality_passed ?? funnel.stage2_quality ?? (watchlist.stage1_passed || 0);
   const stage3Count = (funnel.lane_momentum_candidates !== undefined || funnel.lane_setup_candidates !== undefined)
     ? ((funnel.lane_momentum_candidates || 0) + (funnel.lane_setup_candidates || 0))
@@ -131,10 +135,10 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       count: stage4Count,
       unit: 'Top Candidates',
       desc: activeTradingMode === 'DAY'
-        ? 'API quota 3-5/lane (Momentum first)'
+        ? `${laneQuotaText} (Momentum first)`
         : activeTradingMode === 'SWING'
-          ? 'API quota 3-5/lane (RS Setup first)'
-          : 'API quota 3-5 symbols per lane',
+          ? `${laneQuotaText} (RS Setup first)`
+          : (maxPerLane ? `Up to ${maxPerLane} symbols per lane` : 'API quota 3-5 symbols per lane'),
       ratio: 'Focused API Quota',
       color: sneatTokens.primary.main,
       bg: sneatTokens.primary.soft,
@@ -209,7 +213,11 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
             <Chip
               data-testid="funnel-trading-mode-badge"
               size="small"
-              label={`Mode: ${activeTradingMode}`}
+              label={
+                scanTradingMode && configuredTradingMode && scanTradingMode !== configuredTradingMode
+                  ? `Last Scan: ${scanTradingMode} (Settings: ${configuredTradingMode})`
+                  : `Mode: ${activeTradingMode}`
+              }
               sx={{
                 fontWeight: 700,
                 fontSize: '0.72rem',

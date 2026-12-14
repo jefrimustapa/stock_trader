@@ -49,8 +49,10 @@ assert.ok(
 );
 assert.ok(
   src.includes('getStage0Summary(activeConfig, status, activeTradingMode)') &&
-  src.includes('getStage3Summary(activeConfig, status, activeTradingMode)'),
-  'FunnelStepper must pass activeTradingMode into Stage 2/3 summary formatters'
+  src.includes('getStage3Summary(activeConfig, status, activeTradingMode)') &&
+  src.includes('activeConfig?.max_candidates_per_lane') &&
+  src.includes('Last Scan: ${scanTradingMode} (Settings: ${configuredTradingMode})'),
+  'FunnelStepper must pass activeTradingMode, read max_candidates_per_lane, and clarify scan vs settings mode mismatch'
 );
 
 const formattersPath = path.join(__dirname, '..', 'dashboard', 'src', 'utils', 'formatters.js');
