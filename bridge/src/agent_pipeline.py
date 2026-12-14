@@ -29,6 +29,8 @@ from .fee_model import MoomooFeeModel
 from .hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price as _resolve_market_price
 from .moomoo_client import get_moomoo_client
 from .paperclip_dispatcher import (
+    ACTIVE_REMOTE_STATUSES,
+    HAZIQ_AGENT_ID,
     get_dispatcher,
     PaperclipDispatcher,
     format_agent_tag,
@@ -37,6 +39,18 @@ from .paperclip_dispatcher import (
 
 logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
+
+_L1_PENDING_STATUSES = ("PENDING_L1", "L1_TARIQ_RECEIVED", "L1_NAWWAR_RECEIVED")
+_L2_READY_STATUSES = ("L1_PASSED", "L1_SELL_EVALUATED")
+_NON_TERMINAL_CANDIDATE_STATUSES = (
+    "PENDING_L1",
+    "L1_TARIQ_RECEIVED",
+    "L1_NAWWAR_RECEIVED",
+    "L1_PASSED",
+    "L1_SELL_EVALUATED",
+    "L2_PASSED",
+)
+_DISPATCH_FAILURE_STATUSES = ("ERROR", "SKIPPED", "SKIPPED_RUNNING", "IN_PROGRESS_SKIPPED")
 
 
 def normalize_sentiment(raw_score: float) -> float:
@@ -248,7 +262,8 @@ class AgentPipeline:
                     trading_mode TEXT DEFAULT 'DAY',
                     watchlist_candidates INTEGER DEFAULT 0,
                     monitored_positions INTEGER DEFAULT 0,
-                    is_buying_paused INTEGER DEFAULT 0
+                    is_buying_paused INTEGER DEFAULT 0,
+                    dispatch_error TEXT
                 )
             """)
             conn.execute("""
@@ -341,6 +356,8 @@ class AgentPipeline:
                 conn.execute("ALTER TABLE simulation_cycles ADD COLUMN monitored_positions INTEGER DEFAULT 0")
             if "is_buying_paused" not in sim_cols:
                 conn.execute("ALTER TABLE simulation_cycles ADD COLUMN is_buying_paused INTEGER DEFAULT 0")
+            if "dispatch_error" not in sim_cols:
+                conn.execute("ALTER TABLE simulation_cycles ADD COLUMN dispatch_error TEXT")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS pipeline_candidates (
@@ -1459,11 +1476,97 @@ class AgentPipeline:
     # =========================================================================
     @staticmethod
     def _is_us_market_hours(now_ny: datetime) -> bool:
-        """Returns True if now_ny is within US regular trading window (09:45 - 15:45 NY, Mon-Fri)."""
+        """Returns True if now_ny is within US regular trading session (09:30 - 16:00 NY, Mon-Fri)."""
         if now_ny.weekday() >= 5:
             return False
         hhmm = now_ny.hour * 100 + now_ny.minute
-        return 945 <= hhmm < 1545
+        return 930 <= hhmm < 1600
+
+    @staticmethod
+    def _is_l1_dispatch_ok(entry: Any) -> bool:
+        """Returns True if a single L1 dispatch response indicates the agent was dispatched/accepted."""
+        if not isinstance(entry, dict) or not entry:
+            return False
+        status = str(entry.get("status") or "").upper()
+        if not status:
+            return False
+        return status not in _DISPATCH_FAILURE_STATUSES
+
+    @staticmethod
+    def _format_l1_dispatch_error(dispatch_res: Dict[str, Any]) -> str:
+        """Formats concise error detail when L1 dispatch fails."""
+        if "error" in dispatch_res:
+            return str(dispatch_res["error"])
+        parts: List[str] = []
+        for key in ("l1_tariq", "l1_nawwar"):
+            entry = dispatch_res.get(key)
+            if isinstance(entry, dict):
+                status = entry.get("status") or "UNKNOWN"
+                detail = entry.get("reason") or entry.get("error") or ""
+                parts.append(f"{key}={status}" + (f" ({detail})" if detail else ""))
+            else:
+                parts.append(f"{key}=MISSING")
+        return "; ".join(parts)
+
+    def _collect_l2_ready_batch(
+        self, conn: sqlite3.Connection, cycle_id: str
+    ) -> tuple[List[Dict[str, Any]], str]:
+        """Collects all L1_PASSED / L1_SELL_EVALUATED candidates in cycle_id for a single L2 Haziq batch."""
+        placeholders = ",".join("?" for _ in _L2_READY_STATUSES)
+        rows = conn.execute(
+            f"""
+            SELECT pc.symbol, pc.flow_type, pc.status,
+                   ad.tariq_analysis, ad.nawwar_analysis
+            FROM pipeline_candidates pc
+            LEFT JOIN agent_deliberations ad
+              ON ad.cycle_id = pc.cycle_id AND ad.symbol = pc.symbol
+            WHERE pc.cycle_id = ? AND pc.status IN ({placeholders})
+            ORDER BY pc.id ASC
+            """,
+            (cycle_id, *_L2_READY_STATUSES),
+        ).fetchall()
+
+        batch: List[Dict[str, Any]] = []
+        has_buy = False
+        has_sell = False
+        for r in rows:
+            ft = str(r["flow_type"] or ("SELL" if r["status"] == "L1_SELL_EVALUATED" else "BUY")).upper()
+            if ft == "SELL":
+                has_sell = True
+            else:
+                has_buy = True
+            try:
+                tariq_d = json.loads(r["tariq_analysis"]) if r["tariq_analysis"] else {}
+            except (ValueError, TypeError):
+                tariq_d = {}
+            try:
+                nawwar_d = json.loads(r["nawwar_analysis"]) if r["nawwar_analysis"] else {}
+            except (ValueError, TypeError):
+                nawwar_d = {}
+            batch.append({
+                "symbol": r["symbol"],
+                "flow_type": ft,
+                "tariq": tariq_d,
+                "nawwar": nawwar_d,
+            })
+
+        batch_flow_type = "MIXED" if (has_buy and has_sell) else ("SELL" if has_sell else "BUY")
+        return batch, batch_flow_type
+
+    def _is_haziq_idle(self, cycle_id: str) -> bool:
+        """Checks remote Paperclip status for Haziq; returns False only if actively running/queued."""
+        dispatcher = getattr(self, "dispatcher", None)
+        if dispatcher is None or not hasattr(dispatcher, "get_agent_status"):
+            return True
+        try:
+            info = dispatcher.get_agent_status(HAZIQ_AGENT_ID, cycle_id=cycle_id)
+        except Exception as e:
+            logger.warning("[AgentPipeline] Failed to check Haziq status for reconciler cycle=%s: %s", cycle_id, e)
+            return False
+        if not isinstance(info, dict):
+            return True
+        remote_status = str(info.get("status") or "").lower()
+        return remote_status not in ACTIVE_REMOTE_STATUSES
 
     def dispatch_pipeline_cycle(
         self,
@@ -1494,7 +1597,7 @@ class AgentPipeline:
             logger.info("[AgentPipeline] Outside US market hours (%s NY). Skipping pipeline dispatch.", now_ny.strftime("%H:%M"))
             return {
                 "status": "MARKET_CLOSED",
-                "message": "Outside US market hours (09:45 - 15:45 NY).",
+                "message": "Outside US market hours (09:30 - 16:00 NY).",
                 "candidates_dispatched": 0,
             }
 
@@ -1546,6 +1649,65 @@ class AgentPipeline:
                 age_seconds = None
 
             if age_seconds is not None and age_seconds < stale_timeout:
+                cand_total_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM pipeline_candidates WHERE cycle_id = ?",
+                    (active_cycle_id,),
+                ).fetchone()
+                cand_total = int(cand_total_row["cnt"]) if cand_total_row else 0
+
+                if cand_total > 0:
+                    non_term_ph = ",".join("?" for _ in _NON_TERMINAL_CANDIDATE_STATUSES)
+                    non_term_row = conn.execute(
+                        f"SELECT COUNT(*) AS cnt FROM pipeline_candidates WHERE cycle_id = ? AND status IN ({non_term_ph})",
+                        (active_cycle_id, *_NON_TERMINAL_CANDIDATE_STATUSES),
+                    ).fetchone()
+                    if non_term_row and int(non_term_row["cnt"]) == 0:
+                        logger.info(
+                            "[AgentPipeline] Active cycle %s has all %d candidates in terminal state; marking COMPLETED.",
+                            active_cycle_id,
+                            cand_total,
+                        )
+                        conn.execute(
+                            "UPDATE simulation_cycles SET status = 'COMPLETED' WHERE cycle_id = ? AND status = 'DISPATCHED_TO_PAPERCLIP'",
+                            (active_cycle_id,),
+                        )
+                        conn.commit()
+                        return None
+
+                    l1_ph = ",".join("?" for _ in _L1_PENDING_STATUSES)
+                    l1_rem_row = conn.execute(
+                        f"SELECT COUNT(*) AS cnt FROM pipeline_candidates WHERE cycle_id = ? AND status IN ({l1_ph})",
+                        (active_cycle_id, *_L1_PENDING_STATUSES),
+                    ).fetchone()
+                    if l1_rem_row and int(l1_rem_row["cnt"]) == 0:
+                        l2_batch, batch_flow_type = self._collect_l2_ready_batch(conn, active_cycle_id)
+                        if l2_batch and getattr(self, "dispatcher", None) and self._is_haziq_idle(active_cycle_id):
+                            logger.info(
+                                "[AgentPipeline] Reconciler re-triggering L2 Haziq handoff for cycle %s (%d symbols, flow=%s).",
+                                active_cycle_id,
+                                len(l2_batch),
+                                batch_flow_type,
+                            )
+                            reconcile_res = self.dispatcher.aggregate_and_wake_haziq(
+                                l2_batch,
+                                cycle_id=active_cycle_id,
+                                flow_type=batch_flow_type,
+                            )
+                            return {
+                                "status": "CYCLE_PENDING_SKIPPED",
+                                "active_cycle_id": active_cycle_id,
+                                "active_cycle_created_at": active_created_at,
+                                "age_seconds": round(age_seconds, 1),
+                                "stale_timeout_seconds": stale_timeout,
+                                "reconciled_l2_handoff": True,
+                                "reconcile_result": reconcile_res,
+                                "message": (
+                                    f"Previous cycle {active_cycle_id} had stalled L2 candidates; "
+                                    f"re-triggered Haziq handoff for {len(l2_batch)} symbol(s)."
+                                ),
+                                "candidates_dispatched": 0,
+                            }
+
                 logger.info(
                     "[AgentPipeline] Active cycle %s is still DISPATCHED_TO_PAPERCLIP (age=%.1fs < %ds). Skipping new dispatch.",
                     active_cycle_id,
@@ -1744,6 +1906,8 @@ class AgentPipeline:
             conn.commit()
 
         dispatch_res: Dict[str, Any] = {"skipped": True}
+        cycle_status = "DISPATCHED_TO_PAPERCLIP"
+        dispatch_error: Optional[str] = None
         ticker_label = ",".join(str(c.get("symbol", "")).strip() for c in cycle_candidates if c.get("symbol")) or "N/A"
         if is_buying_paused:
             logger.info(
@@ -1766,6 +1930,27 @@ class AgentPipeline:
                     e,
                 )
                 dispatch_res = {"error": str(e)}
+
+            if not isinstance(dispatch_res, dict):
+                dispatch_res = {"error": f"Unexpected dispatch result type: {type(dispatch_res).__name__}"}
+
+            has_exception = "error" in dispatch_res
+            tariq_ok = self._is_l1_dispatch_ok(dispatch_res.get("l1_tariq"))
+            nawwar_ok = self._is_l1_dispatch_ok(dispatch_res.get("l1_nawwar"))
+            if has_exception or (not tariq_ok and not nawwar_ok):
+                cycle_status = "DISPATCH_FAILED"
+                dispatch_error = self._format_l1_dispatch_error(dispatch_res)
+                logger.error(
+                    "[AgentPipeline] Cycle %s transitioned to DISPATCH_FAILED: %s",
+                    cycle_id,
+                    dispatch_error,
+                )
+                with self._get_connection() as conn:
+                    conn.execute(
+                        "UPDATE simulation_cycles SET status = 'DISPATCH_FAILED', dispatch_error = ? WHERE cycle_id = ?",
+                        (dispatch_error, cycle_id),
+                    )
+                    conn.commit()
         else:
             logger.info(
                 "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] SKIPPED_WAKE_DISABLED %s wake_agents=%s",
@@ -1773,10 +1958,10 @@ class AgentPipeline:
                 wake_agents,
             )
 
-        return {
+        result_payload: Dict[str, Any] = {
             "cycle_id": cycle_id,
             "created_at": now_utc.isoformat(),
-            "status": "DISPATCHED_TO_PAPERCLIP",
+            "status": cycle_status,
             "flow_type": flow_type,
             "account_equity": account_equity,
             "new_stock_buying_limit": new_stock_buying_limit,
@@ -1787,6 +1972,9 @@ class AgentPipeline:
             "candidates": cycle_candidates,
             "dispatch": dispatch_res,
         }
+        if dispatch_error is not None:
+            result_payload["dispatch_error"] = dispatch_error
+        return result_payload
 
     def get_pending_candidates(
         self,
@@ -2043,20 +2231,16 @@ class AgentPipeline:
 
             order_result = None
             wake_result = None
+            l1_just_completed = False
 
             if agent_key in ("tariq", "nawwar"):
                 if tariq_data and nawwar_data:
+                    l1_just_completed = True
                     l1_passed = bool(tariq_data.get("passed")) and bool(nawwar_data.get("passed"))
                     if flow_type == "SELL":
                         stage_reached = "L1_SELL_EVALUATED"
                         final_decision = "PENDING_L2_HAZIQ_EXIT_EVAL"
-                        if wake_next and getattr(self, "dispatcher", None):
-                            wake_result = self.dispatcher.aggregate_and_wake_haziq(
-                                [{"symbol": sym, "tariq": tariq_data, "nawwar": nawwar_data}],
-                                cycle_id=cycle_id,
-                                flow_type="SELL",
-                            )
-                        else:
+                        if not (wake_next and getattr(self, "dispatcher", None)):
                             logger.info(
                                 "[Haziq] [L2] SKIPPED_HANDOFF %s reason=wake_next_disabled flow_type=SELL",
                                 format_log_context(run_id=cycle_id, ticker=ticker_label),
@@ -2068,13 +2252,7 @@ class AgentPipeline:
                             "UPDATE simulation_cycles SET passed_l1 = passed_l1 + 1 WHERE cycle_id = ?",
                             (cycle_id,),
                         )
-                        if wake_next and getattr(self, "dispatcher", None):
-                            wake_result = self.dispatcher.aggregate_and_wake_haziq(
-                                [{"symbol": sym, "tariq": tariq_data, "nawwar": nawwar_data}],
-                                cycle_id=cycle_id,
-                                flow_type="BUY",
-                            )
-                        else:
+                        if not (wake_next and getattr(self, "dispatcher", None)):
                             logger.info(
                                 "[Haziq] [L2] SKIPPED_HANDOFF %s reason=wake_next_disabled flow_type=BUY",
                                 format_log_context(run_id=cycle_id, ticker=ticker_label),
@@ -2238,25 +2416,56 @@ class AgentPipeline:
                     "UPDATE pipeline_candidates SET status = ? WHERE cycle_id = ? AND symbol = ?",
                     (stage_reached, cycle_id, sym),
                 )
-                non_terminal = (
-                    "PENDING_L1",
-                    "L1_TARIQ_RECEIVED",
-                    "L1_NAWWAR_RECEIVED",
-                    "L1_PASSED",
-                    "L1_SELL_EVALUATED",
-                    "L2_PASSED",
-                )
-                placeholders = ",".join("?" for _ in non_terminal)
+                placeholders = ",".join("?" for _ in _NON_TERMINAL_CANDIDATE_STATUSES)
                 remaining_row = conn.execute(
                     f"SELECT COUNT(*) AS cnt FROM pipeline_candidates WHERE cycle_id = ? AND status IN ({placeholders})",
-                    (cycle_id, *non_terminal),
+                    (cycle_id, *_NON_TERMINAL_CANDIDATE_STATUSES),
                 ).fetchone()
                 if remaining_row and remaining_row["cnt"] == 0:
                     conn.execute(
                         "UPDATE simulation_cycles SET status = 'COMPLETED' WHERE cycle_id = ? AND status = 'DISPATCHED_TO_PAPERCLIP'",
                         (cycle_id,),
                     )
-            conn.commit()
+
+                if l1_just_completed and wake_next and getattr(self, "dispatcher", None):
+                    l1_ph = ",".join("?" for _ in _L1_PENDING_STATUSES)
+                    l1_rem_row = conn.execute(
+                        f"SELECT COUNT(*) AS cnt FROM pipeline_candidates WHERE cycle_id = ? AND status IN ({l1_ph})",
+                        (cycle_id, *_L1_PENDING_STATUSES),
+                    ).fetchone()
+                    if l1_rem_row and int(l1_rem_row["cnt"]) == 0:
+                        l2_batch, batch_flow_type = self._collect_l2_ready_batch(conn, cycle_id)
+                        if l2_batch:
+                            conn.commit()
+                            wake_result = self.dispatcher.aggregate_and_wake_haziq(
+                                l2_batch,
+                                cycle_id=cycle_id,
+                                flow_type=batch_flow_type,
+                            )
+                        else:
+                            conn.commit()
+                    else:
+                        logger.info(
+                            "[Haziq] [L2] DEFERRED_L1_BARRIER %s remaining_l1=%d",
+                            format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            int(l1_rem_row["cnt"]) if l1_rem_row else 0,
+                        )
+                        conn.commit()
+                else:
+                    conn.commit()
+            else:
+                conn.commit()
+                if (
+                    l1_just_completed
+                    and stage_reached in _L2_READY_STATUSES
+                    and wake_next
+                    and getattr(self, "dispatcher", None)
+                ):
+                    wake_result = self.dispatcher.aggregate_and_wake_haziq(
+                        [{"symbol": sym, "flow_type": flow_type, "tariq": tariq_data, "nawwar": nawwar_data}],
+                        cycle_id=cycle_id,
+                        flow_type=flow_type,
+                    )
 
         duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
         logger.info(

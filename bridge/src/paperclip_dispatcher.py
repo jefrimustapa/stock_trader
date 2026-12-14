@@ -690,6 +690,16 @@ class PaperclipDispatcher:
         if flow_type == "SELL":
             analysis_example = '{"agent": "Haziq", "held_action": "HOLD", "reason": "Maintain position"}'
             decision_note = 'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`).'
+        elif flow_type == "MIXED":
+            analysis_example = (
+                '{"agent": "Haziq", "passed": true, "s_total": 86.0, '
+                '"entry_price": 145.0, "stop_loss_price": 135.0, "take_profit_price": 165.0, '
+                '"quantity": 10, "rationale": "BUY synthesis summary"}'
+            )
+            decision_note = (
+                'This batch is `MIXED`. For `BUY` candidates, set `"passed": true/false` with `s_total`, sizing, SL, and TP. '
+                'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`).'
+            )
         else:
             analysis_example = (
                 '{"agent": "Haziq", "passed": true, "s_total": 86.0, '
