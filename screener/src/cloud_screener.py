@@ -525,6 +525,12 @@ class CloudScreener:
             trading_mode=self.trading_mode,
             cloud_raw_returned=len(raw_stocks) + cloud_skipped_count + otc_filtered_count if source != "OPEND_UNAVAILABLE" else 0,
             cloud_max_results=ScreenerConfig.MAX_CLOUD_RESULTS,
+            max_candidates_per_lane=ScreenerConfig.MAX_CANDIDATES_PER_LANE,
+            min_price=ScreenerConfig.CLOUD_MIN_PRICE,
+            min_market_cap=ScreenerConfig.CLOUD_MIN_MARKET_CAP,
+            min_volume=ScreenerConfig.CLOUD_MIN_ADV20,
+            min_rvol=ScreenerConfig.MOM_MIN_RVOL,
+            max_rvol=ScreenerConfig.MOM_MAX_RVOL,
             cloud_skipped_incomplete=cloud_skipped_count if source != "OPEND_UNAVAILABLE" else 0,
             otc_filtered_count=otc_filtered_count if source != "OPEND_UNAVAILABLE" else 0
         )

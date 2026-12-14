@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import {
   Card,
   CardContent,
@@ -17,63 +17,9 @@ import AltRouteIcon from '@mui/icons-material/AltRoute';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import { sneatTokens } from '../theme';
-import { apiFetch } from '../utils/apiFetch';
 import { getStage0Summary, getStage3Summary } from '../utils/formatters';
 
-export function FunnelStepper({ dataPayload, screenerConfig, configLoading, configError }) {
-  const [localConfig, setLocalConfig] = useState(
-    screenerConfig || dataPayload?.screenerConfig || null
-  );
-  const [loading, setLoading] = useState(
-    screenerConfig !== undefined
-      ? Boolean(configLoading)
-      : (dataPayload?.screenerConfig ? false : true)
-  );
-  const [error, setError] = useState(Boolean(configError));
-
-  useEffect(() => {
-    if (screenerConfig !== undefined) {
-      setLocalConfig(screenerConfig);
-      setLoading(Boolean(configLoading));
-      setError(Boolean(configError));
-      return;
-    }
-    if (dataPayload?.screenerConfig) {
-      setLocalConfig(dataPayload.screenerConfig);
-      setLoading(false);
-      setError(false);
-      return;
-    }
-    let isMounted = true;
-    async function fetchConfig() {
-      try {
-        setLoading(true);
-        const res = await apiFetch('/api/screener/config');
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (isMounted) {
-          setLocalConfig(data?.config || null);
-          setError(false);
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(true);
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    }
-    fetchConfig();
-    return () => {
-      isMounted = false;
-    };
-  }, [screenerConfig, configLoading, configError, dataPayload?.screenerConfig]);
-
-  const activeConfig = screenerConfig !== undefined ? screenerConfig : (localConfig || dataPayload?.screenerConfig);
-  const status = loading ? 'loading' : (error || !activeConfig ? 'error' : 'ready');
-
+export function FunnelStepper({ dataPayload }) {
   const watchlist = dataPayload?.watchlist || {};
   const funnel = watchlist.funnel || {};
 
@@ -84,10 +30,18 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
   const stage1Count = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
   const cloudMaxResults = funnel.cloud_max_results;
   const scanTradingMode = String(funnel.trading_mode || watchlist.trading_mode || '').toUpperCase();
-  const configuredTradingMode = String(activeConfig?.trading_mode || '').toUpperCase();
-  const activeTradingMode = scanTradingMode || configuredTradingMode;
-  const descMode = activeTradingMode;
-  const maxPerLane = activeConfig?.max_candidates_per_lane;
+  const descMode = scanTradingMode;
+  const scanConfig = {
+    trading_mode: scanTradingMode || undefined,
+    max_candidates_per_lane: funnel.max_candidates_per_lane,
+    min_price: funnel.min_price,
+    min_market_cap: funnel.min_market_cap,
+    min_volume: funnel.min_volume,
+    min_rvol: funnel.min_rvol,
+    max_rvol: funnel.max_rvol,
+  };
+  const status = 'ready';
+  const maxPerLane = scanConfig.max_candidates_per_lane;
   const laneQuotaText = maxPerLane ? `Up to ${maxPerLane}/lane` : 'API quota 3-5/lane';
   const stage2Count = funnel.stage0_quality_passed ?? funnel.stage2_quality ?? (watchlist.stage1_passed || 0);
   const stage3Count = (funnel.lane_momentum_candidates !== undefined || funnel.lane_setup_candidates !== undefined)
@@ -113,7 +67,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Quality Gate',
       count: stage2Count,
       unit: 'Symbols',
-      desc: getStage0Summary(activeConfig, status, descMode),
+      desc: getStage0Summary(scanConfig, status, descMode),
       ratio: stage1Count > 0 ? `${((stage2Count / stage1Count) * 100).toFixed(1)}% Passed` : '16.7% Passed',
       color: sneatTokens.info.main,
       bg: sneatTokens.info.soft,
@@ -124,7 +78,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Dual-Lane',
       count: stage3Count,
       unit: 'Candidates',
-      desc: getStage3Summary(activeConfig, status, descMode),
+      desc: getStage3Summary(scanConfig, status, descMode),
       ratio: stage2Count > 0 ? `${((stage3Count / stage2Count) * 100).toFixed(1)}% Dual-Lane` : '3.4% Candidates',
       color: sneatTokens.warning.main,
       bg: sneatTokens.warning.soft,
@@ -210,22 +164,18 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
               </Typography>
             </Box>
           </Box>
-          {activeTradingMode && (
+          {scanTradingMode && (
             <Chip
               data-testid="funnel-trading-mode-badge"
               size="small"
-              label={
-                scanTradingMode && configuredTradingMode && scanTradingMode !== configuredTradingMode
-                  ? `Last Scan: ${scanTradingMode} (Next: ${configuredTradingMode})`
-                  : `Last Scan: ${activeTradingMode}`
-              }
+              label={`Last Scan: ${scanTradingMode}`}
               sx={{
                 fontWeight: 700,
                 fontSize: '0.72rem',
                 borderRadius: '6px',
-                backgroundColor: activeTradingMode === 'SWING' ? sneatTokens.info.soft : sneatTokens.warning.soft,
-                color: activeTradingMode === 'SWING' ? sneatTokens.info.main : sneatTokens.warning.main,
-                border: `1px solid ${activeTradingMode === 'SWING' ? sneatTokens.info.main : sneatTokens.warning.main}40`,
+                backgroundColor: scanTradingMode === 'SWING' ? sneatTokens.info.soft : sneatTokens.warning.soft,
+                color: scanTradingMode === 'SWING' ? sneatTokens.info.main : sneatTokens.warning.main,
+                border: `1px solid ${scanTradingMode === 'SWING' ? sneatTokens.info.main : sneatTokens.warning.main}40`,
               }}
             />
           )}
