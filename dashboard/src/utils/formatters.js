@@ -39,7 +39,12 @@ export function formatCompactNumber(val, prefix = '') {
   return `${sign}${prefix}${abs % 1 === 0 ? abs.toFixed(0) : abs.toFixed(2)}`;
 }
 
-export function getStage0Summary(config, status) {
+function resolveTradingMode(config, tradingMode) {
+  const mode = String(tradingMode || config?.trading_mode || '').trim().toUpperCase();
+  return mode === 'DAY' || mode === 'SWING' ? mode : '';
+}
+
+export function getStage0Summary(config, status, tradingMode) {
   if (status === 'loading') {
     return 'Loading screener settings...';
   }
@@ -49,10 +54,12 @@ export function getStage0Summary(config, status) {
   const price = formatPrice(config.min_price);
   const cap = formatCompactNumber(config.min_market_cap, '$');
   const adv = formatCompactNumber(config.min_volume);
-  return `Price >= ${price}, Cap >= ${cap}, ADV >= ${adv}`;
+  const mode = resolveTradingMode(config, tradingMode);
+  const w52 = mode === 'DAY' ? ', 52W >= -0.65' : mode === 'SWING' ? ', 52W >= -0.25' : '';
+  return `Price >= ${price}, Cap >= ${cap}, ADV >= ${adv}${w52}`;
 }
 
-export function getStage0Detail(config, status) {
+export function getStage0Detail(config, status, tradingMode) {
   if (status === 'loading') {
     return 'Filter penny stocks, micro-caps, and thin liquidity (loading settings...).';
   }
@@ -62,15 +69,24 @@ export function getStage0Detail(config, status) {
   const price = formatPrice(config.min_price);
   const cap = formatCompactNumber(config.min_market_cap, '$');
   const adv = formatCompactNumber(config.min_volume);
-  return `Filter penny stocks, micro-caps, and thin liquidity (Price >= ${price}, Market Cap >= ${cap}, ADV >= ${adv}).`;
+  const mode = resolveTradingMode(config, tradingMode);
+  const w52 = mode === 'DAY' ? ', 52W High >= -0.65' : mode === 'SWING' ? ', 52W High >= -0.25' : '';
+  return `Filter penny stocks, micro-caps, and thin liquidity (Price >= ${price}, Market Cap >= ${cap}, ADV >= ${adv}${w52}).`;
 }
 
-export function getStage3Summary(config, status) {
+export function getStage3Summary(config, status, tradingMode) {
   if (status === 'loading') {
     return 'Momentum & RS Setup vs SPY (loading...)';
   }
   if (status === 'error' || !config) {
     return 'Momentum & RS Setup vs SPY';
+  }
+  const mode = resolveTradingMode(config, tradingMode);
+  if (mode === 'DAY') {
+    return 'Momentum (RVOL >= 1.5x, Range >= 3%) & RS Setup';
+  }
+  if (mode === 'SWING') {
+    return 'RS Setup & Momentum (RVOL >= 1.3x)';
   }
   if (config.min_rvol !== undefined && config.min_rvol !== null) {
     return `Momentum (RVOL >= ${config.min_rvol}x) & RS Setup vs SPY`;
@@ -78,12 +94,19 @@ export function getStage3Summary(config, status) {
   return 'Momentum & RS Setup vs SPY';
 }
 
-export function getStage3Detail(config, status) {
+export function getStage3Detail(config, status, tradingMode) {
   if (status === 'loading') {
     return 'Quantitative separation: Momentum or RS Setup (loading settings...).';
   }
   if (status === 'error' || !config) {
     return 'Quantitative separation: Momentum (strong trend & high RVOL) or RS Setup (tight consolidation near 52W high).';
+  }
+  const mode = resolveTradingMode(config, tradingMode);
+  if (mode === 'DAY') {
+    return 'DAY mode: Momentum (RVOL >= 1.5x, intraday range >= 3%) prioritized over RS Setup.';
+  }
+  if (mode === 'SWING') {
+    return 'SWING mode: RS Setup (52W >= -0.25) prioritized over Momentum (RVOL >= 1.3x).';
   }
   if (config.min_rvol !== undefined && config.max_rvol !== undefined) {
     return `Quantitative separation: Momentum (strong trend, RVOL ${config.min_rvol}x-${config.max_rvol}x) or RS Setup (tight consolidation near 52W high).`;

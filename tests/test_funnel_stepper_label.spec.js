@@ -47,5 +47,20 @@ assert.ok(
   src.includes("title: 'Quality Gate'") && funnelPageSrc.includes("title: 'Quality Gate'"),
   'Stage 2 card title must be "Quality Gate"'
 );
+assert.ok(
+  src.includes('getStage0Summary(activeConfig, status, activeTradingMode)') &&
+  src.includes('getStage3Summary(activeConfig, status, activeTradingMode)'),
+  'FunnelStepper must pass activeTradingMode into Stage 2/3 summary formatters'
+);
+
+const formattersPath = path.join(__dirname, '..', 'dashboard', 'src', 'utils', 'formatters.js');
+const formattersSrc = fs.readFileSync(formattersPath, 'utf8');
+assert.ok(
+  formattersSrc.includes('52W >= -0.65') &&
+  formattersSrc.includes('52W >= -0.25') &&
+  formattersSrc.includes('Momentum (RVOL >= 1.5x, Range >= 3%) & RS Setup') &&
+  formattersSrc.includes('RS Setup & Momentum (RVOL >= 1.3x)'),
+  'formatters.js must expose mode-specific DAY and SWING stage descriptions'
+);
 
 console.log('PASS: FunnelStepper Stage 1 label, cap, and trading_mode badge contract verified.');

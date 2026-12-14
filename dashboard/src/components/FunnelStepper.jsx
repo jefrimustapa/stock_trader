@@ -108,7 +108,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Quality Gate',
       count: stage2Count,
       unit: 'Symbols',
-      desc: getStage0Summary(activeConfig, status),
+      desc: getStage0Summary(activeConfig, status, activeTradingMode),
       ratio: stage1Count > 0 ? `${((stage2Count / stage1Count) * 100).toFixed(1)}% Passed` : '16.7% Passed',
       color: sneatTokens.info.main,
       bg: sneatTokens.info.soft,
@@ -119,7 +119,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Dual-Lane',
       count: stage3Count,
       unit: 'Candidates',
-      desc: getStage3Summary(activeConfig, status),
+      desc: getStage3Summary(activeConfig, status, activeTradingMode),
       ratio: stage2Count > 0 ? `${((stage3Count / stage2Count) * 100).toFixed(1)}% Dual-Lane` : '3.4% Candidates',
       color: sneatTokens.warning.main,
       bg: sneatTokens.warning.soft,
@@ -130,7 +130,11 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Enriched K-Line',
       count: stage4Count,
       unit: 'Top Candidates',
-      desc: 'API quota 3-5 symbols per lane',
+      desc: activeTradingMode === 'DAY'
+        ? 'API quota 3-5/lane (Momentum first)'
+        : activeTradingMode === 'SWING'
+          ? 'API quota 3-5/lane (RS Setup first)'
+          : 'API quota 3-5 symbols per lane',
       ratio: 'Focused API Quota',
       color: sneatTokens.primary.main,
       bg: sneatTokens.primary.soft,

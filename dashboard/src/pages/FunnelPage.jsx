@@ -87,6 +87,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
     : (Array.isArray(watchlist.watchlist) ? watchlist.watchlist : (watchlist.items || []));
 
   const finalCount = funnel.final_watchlist_count ?? rawWatchlist.length;
+  const activeTradingMode = String(funnel.trading_mode || watchlist.trading_mode || activeConfig?.trading_mode || '').toUpperCase();
   const universeCount = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
   const conversionPct = universeCount > 0 ? ((finalCount / universeCount) * 100).toFixed(2) : '0.00';
 
@@ -106,7 +107,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
       icon: <VerifiedUserIcon sx={{ fontSize: 18 }} />,
       color: sneatTokens.info.main,
       bg: sneatTokens.info.soft,
-      desc: getStage0Detail(activeConfig, status),
+      desc: getStage0Detail(activeConfig, status, activeTradingMode),
       badge: 'Baseline Filters',
     },
     {
@@ -115,7 +116,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
       icon: <AltRouteIcon sx={{ fontSize: 18 }} />,
       color: sneatTokens.warning.main,
       bg: sneatTokens.warning.soft,
-      desc: getStage3Detail(activeConfig, status),
+      desc: getStage3Detail(activeConfig, status, activeTradingMode),
       badge: 'RS vs SPY',
     },
     {
@@ -124,7 +125,11 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
       icon: <ShowChartIcon sx={{ fontSize: 18 }} />,
       color: sneatTokens.primary.main,
       bg: sneatTokens.primary.soft,
-      desc: 'High-precision K-line candlestick retrieval for top 3-5 candidates per lane to optimize API quota.',
+      desc: activeTradingMode === 'DAY'
+        ? 'High-precision K-line retrieval for top 3-5 candidates per lane (Momentum lane prioritized).'
+        : activeTradingMode === 'SWING'
+          ? 'High-precision K-line retrieval for top 3-5 candidates per lane (RS Setup lane prioritized).'
+          : 'High-precision K-line candlestick retrieval for top 3-5 candidates per lane to optimize API quota.',
       badge: 'Quota Optimized',
     },
     {
