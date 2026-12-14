@@ -82,6 +82,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
     : (Array.isArray(watchlist.watchlist) ? watchlist.watchlist : (watchlist.items || []));
 
   const stage1Count = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
+  const cloudMaxResults = funnel.cloud_max_results;
   const stage2Count = funnel.stage0_quality_passed ?? funnel.stage2_quality ?? (watchlist.stage1_passed || 0);
   const stage3Count = (funnel.lane_momentum_candidates !== undefined || funnel.lane_setup_candidates !== undefined)
     ? ((funnel.lane_momentum_candidates || 0) + (funnel.lane_setup_candidates || 0))
@@ -95,8 +96,8 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Cloud Universe',
       count: stage1Count,
       unit: 'Symbols',
-      desc: 'All active US stocks on Moomoo',
-      ratio: '100% Market',
+      desc: cloudMaxResults ? 'US stocks sorted by 20D avg vol' : 'Scanned US stocks on Moomoo',
+      ratio: cloudMaxResults ? `Cap: ${cloudMaxResults.toLocaleString()}` : 'Scanned Universe',
       color: sneatTokens.secondary.main,
       bg: sneatTokens.secondary.soft,
       icon: <CloudQueueIcon sx={{ fontSize: 20 }} />,
@@ -282,8 +283,8 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
                       {step.title}
                     </Typography>
                     <Typography
-                      id={step.stage === 'Stage 2' || step.stage === 'Peringkat 2' ? 'funnel-stage2-desc' : undefined}
-                      data-testid={step.stage === 'Stage 2' || step.stage === 'Peringkat 2' ? 'funnel-stage2-desc' : undefined}
+                      id={step.stage === 'Stage 1' ? 'funnel-stage1-desc' : (step.stage === 'Stage 2' || step.stage === 'Peringkat 2' ? 'funnel-stage2-desc' : undefined)}
+                      data-testid={step.stage === 'Stage 1' ? 'funnel-stage1-desc' : (step.stage === 'Stage 2' || step.stage === 'Peringkat 2' ? 'funnel-stage2-desc' : undefined)}
                       variant="caption"
                       sx={{
                         color: 'text.secondary',
@@ -302,7 +303,11 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
 
                   {/* Ratio / Conversion Footer */}
                   <Box sx={{ mt: 1.5, pt: 1, borderTop: 1, borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Typography variant="caption" sx={{ fontSize: '0.68rem', fontWeight: 700, color: step.color }}>
+                    <Typography
+                      data-testid={step.stage === 'Stage 1' ? 'funnel-stage1-ratio' : undefined}
+                      variant="caption"
+                      sx={{ fontSize: '0.68rem', fontWeight: 700, color: step.color }}
+                    >
                       {step.ratio}
                     </Typography>
                     {idx < steps.length - 1 ? (

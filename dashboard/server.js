@@ -448,6 +448,7 @@ const SCREENER_CONFIG_LIMITS = {
     min_rvol: { min: 0.0, max: 50.0 },
     max_rvol: { min: 0.1, max: 100.0 },
     max_candidates_per_lane: { min: 1, max: 20 },
+    max_cloud_results: { min: 100, max: 10000, default: 1000 },
     max_buying_power: { min: 50.0, max: 100000000.0, default: 100000.0 },
     agent_orders_per_page: { options: [5, 10, 25, 50], default: 10 },
     agent_dispatch_interval_seconds: { min: 10, max: 3600, default: 60 }
@@ -555,11 +556,17 @@ function getScreenerDb() {
             screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN mode_exit_enforcement_enabled INTEGER NOT NULL DEFAULT 0 CHECK (mode_exit_enforcement_enabled IN (0, 1));');
         }
 
+        // Migration check: ensure max_cloud_results exists in screener_config (HOM-769)
+        const hasMaxCloudResults = tableCols.some(col => col.name === 'max_cloud_results');
+        if (!hasMaxCloudResults) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN max_cloud_results INTEGER NOT NULL DEFAULT 1000 CHECK (max_cloud_results >= 100 AND max_cloud_results <= 10000);');
+        }
+
         const row = screenerDbInstance.prepare('SELECT * FROM screener_config WHERE id = 1').get();
         if (!row) {
             const initStmt = screenerDbInstance.prepare(`
-                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by)
-                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 100000.0, 10, 0, 'DAY', 1, 60, 0, ?, 'system')
+                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by)
+                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 1000, 100000.0, 10, 0, 'DAY', 1, 60, 0, ?, 'system')
             `);
             initStmt.run(new Date().toISOString());
         }
@@ -570,7 +577,7 @@ function getScreenerDb() {
 app.get('/api/screener/config', authenticateDashboard, (req, res) => {
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!row) {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
@@ -582,6 +589,7 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
                 min_rvol: Number(row.min_rvol),
                 max_rvol: Number(row.max_rvol),
                 max_candidates_per_lane: Number(row.max_candidates_per_lane ?? 5),
+                max_cloud_results: Number(row.max_cloud_results ?? 1000),
                 max_buying_power: Number(row.max_buying_power ?? 100000.0),
                 agent_orders_per_page: Number(row.agent_orders_per_page ?? 10),
                 pause_buying: Boolean(row.pause_buying === 1),
@@ -635,7 +643,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         }
         const body = req.body;
         const db = getScreenerDb();
-        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!current) {
             return res.status(500).json({ error: 'Original screener configuration not found' });
         }
@@ -646,6 +654,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         let newMinRvol = current.min_rvol;
         let newMaxRvol = current.max_rvol;
         let newMaxCandidatesPerLane = current.max_candidates_per_lane ?? 5;
+        let newMaxCloudResults = current.max_cloud_results ?? 1000;
         let newMaxBuyingPower = current.max_buying_power ?? 100000.0;
         let newAgentOrdersPerPage = current.agent_orders_per_page ?? 10;
         let newPauseBuying = current.pause_buying ?? 0;
@@ -747,6 +756,18 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newMaxCandidatesPerLane = val;
         }
 
+        if (body.max_cloud_results !== undefined) {
+            const parsed = parseStrictIntegerField(body.max_cloud_results, 'Cloud scan cap');
+            if (parsed.error) return res.status(400).json({ error: parsed.error });
+            const val = parsed.value;
+            if (val < SCREENER_CONFIG_LIMITS.max_cloud_results.min || val > SCREENER_CONFIG_LIMITS.max_cloud_results.max) {
+                return res.status(400).json({
+                    error: `Cloud scan cap must be between ${SCREENER_CONFIG_LIMITS.max_cloud_results.min.toLocaleString()} and ${SCREENER_CONFIG_LIMITS.max_cloud_results.max.toLocaleString()} stocks.`
+                });
+            }
+            newMaxCloudResults = val;
+        }
+
         if (body.max_buying_power !== undefined) {
             const parsed = parseStrictNumericField(body.max_buying_power, 'Maximum buying power');
             if (parsed.error) return res.status(400).json({ error: parsed.error });
@@ -789,6 +810,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newMinRvol !== current.min_rvol ||
             newMaxRvol !== current.max_rvol ||
             newMaxCandidatesPerLane !== (current.max_candidates_per_lane ?? 5) ||
+            newMaxCloudResults !== (current.max_cloud_results ?? 1000) ||
             newMaxBuyingPower !== (current.max_buying_power ?? 100000.0) ||
             newAgentOrdersPerPage !== (current.agent_orders_per_page ?? 10) ||
             newPauseBuying !== (current.pause_buying ?? 0) ||
@@ -807,6 +829,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                     min_rvol: current.min_rvol,
                     max_rvol: current.max_rvol,
                     max_candidates_per_lane: current.max_candidates_per_lane ?? 5,
+                    max_cloud_results: current.max_cloud_results ?? 1000,
                     max_buying_power: current.max_buying_power ?? 100000.0,
                     agent_orders_per_page: current.agent_orders_per_page ?? 10,
                     pause_buying: Boolean((current.pause_buying ?? 0) === 1),
@@ -830,6 +853,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             min_rvol: current.min_rvol,
             max_rvol: current.max_rvol,
             max_candidates_per_lane: current.max_candidates_per_lane ?? 5,
+            max_cloud_results: current.max_cloud_results ?? 1000,
             max_buying_power: current.max_buying_power ?? 100000.0,
             agent_orders_per_page: current.agent_orders_per_page ?? 10,
             pause_buying: current.pause_buying ?? 0,
@@ -845,6 +869,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             min_rvol: newMinRvol,
             max_rvol: newMaxRvol,
             max_candidates_per_lane: newMaxCandidatesPerLane,
+            max_cloud_results: newMaxCloudResults,
             max_buying_power: newMaxBuyingPower,
             agent_orders_per_page: newAgentOrdersPerPage,
             pause_buying: newPauseBuying,
@@ -855,10 +880,10 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
 
         const updateStmt = db.prepare(`
             UPDATE screener_config
-            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, mode_exit_enforcement_enabled = ?, updated_at = ?, updated_by = ?
+            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, mode_exit_enforcement_enabled = ?, updated_at = ?, updated_by = ?
             WHERE id = 1
         `);
-        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newModeExitEnforcement, now, user);
+        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newModeExitEnforcement, now, user);
         process.env.TRADING_MODE = newTradingMode;
 
         const auditStmt = db.prepare(`
@@ -876,6 +901,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                 min_rvol: newMinRvol,
                 max_rvol: newMaxRvol,
                 max_candidates_per_lane: newMaxCandidatesPerLane,
+                max_cloud_results: newMaxCloudResults,
                 max_buying_power: newMaxBuyingPower,
                 agent_orders_per_page: newAgentOrdersPerPage,
                 pause_buying: Boolean(newPauseBuying === 1),
