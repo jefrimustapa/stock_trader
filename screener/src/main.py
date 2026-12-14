@@ -261,16 +261,21 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
             req.add_retrieve_simple(SimpleProperty.VOLUME_RATIO)
             if hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
                 req.add_retrieve_simple(SimpleProperty.PRICE_TO_52W_HIGH)
+            for opt_prop in ("HIGH", "LOW", "OPEN_PRICE", "CHANGE_5MIN"):
+                if hasattr(SimpleProperty, opt_prop):
+                    req.add_retrieve_simple(getattr(SimpleProperty, opt_prop))
         if CumulativeProperty is not None:
             req.add_retrieve_cumulative(CumulativeProperty.AVG_VOLUME, days=20)
 
         # Baseline Institutional Quality Filters (PRICE_CHANGE_RATE is removed 100% from cloud query)
+        mode_preset = ScreenerConfig.get_mode_preset(ScreenerConfig.TRADING_MODE)
+        min_52w = float(mode_preset["cloud_min_price_to_52w_high"])
         req.add_simple_property(name=SimpleProperty.PRICE, lower=ScreenerConfig.CLOUD_MIN_PRICE)
         req.add_simple_property(name=SimpleProperty.MARKET_CAP, lower=ScreenerConfig.CLOUD_MIN_MARKET_CAP)
         if CumulativeProperty is not None and hasattr(CumulativeProperty, "AVG_VOLUME"):
             req.add_cumulative_property(name=CumulativeProperty.AVG_VOLUME, days=20, lower=ScreenerConfig.CLOUD_MIN_ADV20)
         if hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
-            req.add_simple_property(name=SimpleProperty.PRICE_TO_52W_HIGH, lower=ScreenerConfig.CLOUD_MIN_PRICE_TO_52W_HIGH)
+            req.add_simple_property(name=SimpleProperty.PRICE_TO_52W_HIGH, lower=min_52w)
 
         # Sort by 20-day average volume descending so the most liquid candidates come first
         if ScrSortDir is not None and CumulativeProperty is not None and hasattr(req, "set_sort"):
@@ -354,6 +359,10 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                     chg_val = row.get("change_rate") if "change_rate" in row else row.get("change_pct")
                     rvol_val = row.get("volume_ratio") if "volume_ratio" in row else row.get("rvol_15m")
                     dist_52w = row.get("price_to_52w_high", 0.0)
+                    high_val = row.get("high") if "high" in row else row.get("high_price")
+                    low_val = row.get("low") if "low" in row else row.get("low_price")
+                    open_val = row.get("open_price") if "open_price" in row else row.get("open")
+                    chg5m_val = row.get("change_5min")
 
                     missing = []
                     if cur_price is None: missing.append("price")
@@ -390,6 +399,10 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         "rvol_15m": round(rvol_f, 2),
                         "price_to_52w_high": dist_52w_f,
                         "dist_52w": dist_52w_f,
+                        "high": float(high_val) if high_val is not None else None,
+                        "low": float(low_val) if low_val is not None else None,
+                        "open_price": float(open_val) if open_val is not None else None,
+                        "change_5min": float(chg5m_val) if chg5m_val is not None else None,
                         "exchange": exchange
                     })
             elif isinstance(screen_data, (tuple, list)) and len(screen_data) >= 3:
@@ -410,6 +423,10 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                     chg_val = item.get("change_rate") or item.get("change_pct")
                     rvol_val = item.get("volume_ratio") or item.get("rvol_15m")
                     dist_52w = None
+                    high_val = item.get("high") or item.get("high_price")
+                    low_val = item.get("low") or item.get("low_price")
+                    open_val = item.get("open_price") or item.get("open")
+                    chg5m_val = item.get("change_5min")
 
                     for res in item.get("results", []):
                         prop = res.get("property", {})
@@ -423,12 +440,20 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                             name = val
                         elif p_name == 2201:  # SimpleProperty.PRICE
                             cur_price = val
+                        elif p_name == 2202:  # SimpleProperty.OPEN_PRICE
+                            open_val = val
+                        elif p_name == 2204:  # SimpleProperty.HIGH
+                            high_val = val
+                        elif p_name == 2205:  # SimpleProperty.LOW
+                            low_val = val
                         elif p_name == 2301:  # SimpleProperty.MARKET_CAP
                             market_val = val
                         elif p_name == 2206:  # SimpleProperty.PRICE_CHANGE_RATE (decimal ratio -> %)
                             chg_val = float(val) * 100.0 if val is not None else None
                         elif p_name == 2209:  # SimpleProperty.PRICE_TO_52W_HIGH
                             dist_52w = float(val) if val is not None else None
+                        elif p_name == 2213:  # SimpleProperty.CHANGE_5MIN
+                            chg5m_val = float(val) * 100.0 if val is not None else None
                         elif p_name == 2217:  # SimpleProperty.VOLUME_RATIO
                             rvol_val = val
                         elif p_name == 3104:  # CumulativeProperty.AVG_VOLUME
@@ -491,6 +516,10 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         "rvol_15m": round(rvol_f, 2),
                         "price_to_52w_high": dist_52w_f,
                         "dist_52w": dist_52w_f,
+                        "high": float(high_val) if high_val is not None else None,
+                        "low": float(low_val) if low_val is not None else None,
+                        "open_price": float(open_val) if open_val is not None else None,
+                        "change_5min": float(chg5m_val) if chg5m_val is not None else None,
                         "exchange": exchange
                     })
             else:
@@ -546,6 +575,9 @@ def main():
         try:
             # Hot-read active configuration from SQLite database before screening
             active_cfg = ScreenerConfig.load_active_config()
+            active_mode = str(active_cfg.get("trading_mode") or ScreenerConfig.TRADING_MODE or "DAY").upper()
+            screener.trading_mode = active_mode if active_mode in ("DAY", "SWING") else "DAY"
+            mode_preset = ScreenerConfig.get_mode_preset(screener.trading_mode)
             if not active_cfg.get("trading_enabled", True):
                 logger.info("Trading is disabled (trading_enabled=False). Skipping L0 market universe scan cycle.")
                 for _ in range(interval):
@@ -563,13 +595,16 @@ def main():
 
             logger.info("Starting market universe scan cycle...")
             logger.info(
-                "Active Screener Parameters: min_price=$%.2f, min_market_cap=$%.0f, min_adv20=%.0f, min_rvol=%.2f, max_rvol=%.2f, max_candidates_per_lane=%d",
+                "Active Screener Parameters [%s]: min_price=$%.2f, min_market_cap=$%.0f, min_adv20=%.0f, min_52w=%.2f, min_rvol=%.2f, max_rvol=%.2f, max_candidates_per_lane=%d, max_cloud_results=%d",
+                screener.trading_mode,
                 ScreenerConfig.CLOUD_MIN_PRICE,
                 ScreenerConfig.CLOUD_MIN_MARKET_CAP,
                 ScreenerConfig.CLOUD_MIN_ADV20,
+                float(mode_preset["cloud_min_price_to_52w_high"]),
                 ScreenerConfig.MOM_MIN_RVOL,
                 ScreenerConfig.MOM_MAX_RVOL,
-                ScreenerConfig.MAX_CANDIDATES_PER_LANE
+                ScreenerConfig.MAX_CANDIDATES_PER_LANE,
+                ScreenerConfig.MAX_CLOUD_RESULTS
             )
             market_status, is_live = determine_market_status()
             logger.info("Current market session: %s (is_live=%s)", market_status, is_live)

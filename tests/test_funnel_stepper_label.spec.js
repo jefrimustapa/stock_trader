@@ -32,5 +32,9 @@ assert.ok(
   src.includes('funnel-stage1-desc') && src.includes('funnel-stage1-ratio'),
   'FunnelStepper must expose deterministic selectors for Stage 1 desc and ratio'
 );
+assert.ok(
+  src.includes('funnel-trading-mode-badge') && src.includes('funnel.trading_mode'),
+  'FunnelStepper must render active trading_mode badge from funnel.trading_mode'
+);
 
-console.log('PASS: FunnelStepper Stage 1 label and cap contract verified.');
+console.log('PASS: FunnelStepper Stage 1 label, cap, and trading_mode badge contract verified.');

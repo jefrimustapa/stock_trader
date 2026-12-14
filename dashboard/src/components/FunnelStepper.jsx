@@ -83,6 +83,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
 
   const stage1Count = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
   const cloudMaxResults = funnel.cloud_max_results;
+  const activeTradingMode = String(funnel.trading_mode || watchlist.trading_mode || activeConfig?.trading_mode || '').toUpperCase();
   const stage2Count = funnel.stage0_quality_passed ?? funnel.stage2_quality ?? (watchlist.stage1_passed || 0);
   const stage3Count = (funnel.lane_momentum_candidates !== undefined || funnel.lane_setup_candidates !== undefined)
     ? ((funnel.lane_momentum_candidates || 0) + (funnel.lane_setup_candidates || 0))
@@ -200,6 +201,21 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
               </Typography>
             </Box>
           </Box>
+          {activeTradingMode && (
+            <Chip
+              data-testid="funnel-trading-mode-badge"
+              size="small"
+              label={`Mode: ${activeTradingMode}`}
+              sx={{
+                fontWeight: 700,
+                fontSize: '0.72rem',
+                borderRadius: '6px',
+                backgroundColor: activeTradingMode === 'SWING' ? sneatTokens.info.soft : sneatTokens.warning.soft,
+                color: activeTradingMode === 'SWING' ? sneatTokens.info.main : sneatTokens.warning.main,
+                border: `1px solid ${activeTradingMode === 'SWING' ? sneatTokens.info.main : sneatTokens.warning.main}40`,
+              }}
+            />
+          )}
         </Box>
 
         {/* 5-Stage Step Grid */}
