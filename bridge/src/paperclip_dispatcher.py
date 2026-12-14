@@ -661,7 +661,12 @@ class PaperclipDispatcher:
             f"Use header `Authorization: Bearer $PAPERCLIP_BRIDGE_SECRET` for all Bridge requests.\n"
             f"1. Fetch `PENDING_L1` candidates:\n"
             f"   `GET {base}/api/v1/agents/candidates?cycle_id={cycle_id}`\n"
-            f"2. Submit your deliberation for **each** symbol in the cycle:\n"
+            f"2. Valid market & trade read endpoints (do NOT guess other paths):\n"
+            f"   - Kline (OHLCV, S/R, ATR-14): `GET {base}/api/v1/market/candidate-kline?symbol=<SYMBOL>&num=60`\n"
+            f"   - Sentiment & news: `GET {base}/api/v1/market/candidate-sentiment?symbol=<SYMBOL>`\n"
+            f"   - Current positions: `GET {base}/api/v1/trade/positions`\n"
+            f"   - Account balances/buying power: `GET {base}/api/v1/trade/accounts` (plural)\n"
+            f"3. Submit your deliberation for **each** symbol in the cycle:\n"
             f"   `POST {base}/api/v1/agents/deliberations`\n"
             f"   ```json\n"
             f"   {{\n"
@@ -672,7 +677,7 @@ class PaperclipDispatcher:
             f"     \"wake_next\": true\n"
             f"   }}\n"
             f"   ```\n"
-            f"3. Mark this Paperclip task `done` after submitting all symbols.\n"
+            f"4. Mark this Paperclip task `done` after submitting all symbols.\n"
         )
         return title[:180], description
 
@@ -719,8 +724,13 @@ class PaperclipDispatcher:
             f"1. Inspect candidates & L1 deliberations:\n"
             f"   - `GET {base}/api/v1/agents/candidates?cycle_id={cycle_id}`\n"
             f"   - `GET {base}/api/v1/agents/deliberations?cycle_id={cycle_id}`\n"
-            f"2. {decision_note}\n"
-            f"3. Submit L2 decision for each symbol:\n"
+            f"2. Valid market & trade read endpoints (do NOT guess other paths):\n"
+            f"   - Kline (OHLCV, S/R, ATR-14): `GET {base}/api/v1/market/candidate-kline?symbol=<SYMBOL>&num=60`\n"
+            f"   - Sentiment & news: `GET {base}/api/v1/market/candidate-sentiment?symbol=<SYMBOL>`\n"
+            f"   - Current positions: `GET {base}/api/v1/trade/positions`\n"
+            f"   - Account balances/buying power: `GET {base}/api/v1/trade/accounts` (plural)\n"
+            f"3. {decision_note}\n"
+            f"4. Submit L2 decision for each symbol:\n"
             f"   `POST {base}/api/v1/agents/deliberations`\n"
             f"   ```json\n"
             f"   {{\n"
@@ -731,7 +741,7 @@ class PaperclipDispatcher:
             f"     \"wake_next\": true\n"
             f"   }}\n"
             f"   ```\n"
-            f"4. Mark this Paperclip task `done` after submitting.\n"
+            f"5. Mark this Paperclip task `done` after submitting.\n"
         )
         return title[:180], description
 

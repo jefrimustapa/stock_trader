@@ -2027,6 +2027,7 @@ class AgentPipeline:
         mode: str,
     ) -> Dict[str, Any]:
         """Executes an approved L4 BUY order to OpenD (SIMULATE or REAL) and persists to paper_orders."""
+        start_ns = time_mod.monotonic_ns()
         now_utc = datetime.now(timezone.utc)
         client = self.moomoo_client or get_moomoo_client()
         if hasattr(client, "connect") and not client.is_connected():
@@ -2092,11 +2093,11 @@ class AgentPipeline:
         duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
         logger.info(
             "%s COMPLETION %s flow_type=%s stage=%s decision=%s",
-            tag,
-            format_log_context(run_id=cycle_id, ticker=ticker_label, duration_ms=duration_ms),
-            flow_type,
-            stage_reached,
-            final_decision,
+            "[L4 Buy]",
+            format_log_context(run_id=cycle_id, ticker=symbol, duration_ms=duration_ms),
+            "BUY",
+            "L4_BUY_SUBMIT",
+            status_str,
         )
 
         return {
