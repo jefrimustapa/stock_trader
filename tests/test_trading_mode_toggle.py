@@ -49,7 +49,7 @@ class TestTradingModeToggleBVA(unittest.TestCase):
                 min_rvol REAL NOT NULL CHECK (min_rvol >= 0.0),
                 max_rvol REAL NOT NULL CHECK (max_rvol >= min_rvol),
                 max_candidates_per_lane INTEGER NOT NULL DEFAULT 5 CHECK (max_candidates_per_lane >= 1 AND max_candidates_per_lane <= 20),
-                max_buying_power REAL NOT NULL DEFAULT 100000.0 CHECK (max_buying_power >= 500.0),
+                max_buying_power REAL NOT NULL DEFAULT 100000.0 CHECK (max_buying_power >= 50.0),
                 agent_orders_per_page INTEGER NOT NULL DEFAULT 10 CHECK (agent_orders_per_page IN (5, 10, 25, 50)),
                 pause_buying INTEGER NOT NULL DEFAULT 0 CHECK (pause_buying IN (0, 1)),
                 trading_mode TEXT NOT NULL DEFAULT 'DAY' CHECK (trading_mode IN ('DAY', 'SWING')),

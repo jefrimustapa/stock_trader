@@ -406,7 +406,7 @@ class AgentPipeline:
                 row = cursor.fetchone()
                 if row and "max_buying_power" in row.keys() and row["max_buying_power"] is not None:
                     val = float(row["max_buying_power"])
-                    if val >= 500.0:
+                    if val >= 50.0:
                         conn.close()
                         return val
                 conn.close()

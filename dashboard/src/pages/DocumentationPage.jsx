@@ -444,7 +444,7 @@ export const DOC_TOPICS = [
           {
             label: 'Max Buying Power & Lane Caps',
             detail:
-              'Lets you cap available buying ceiling (floor $500.00, default $100,000.00) and max candidates per lane (1–20, default 5).',
+              'Lets you cap available buying ceiling (floor $50.00, default $100,000.00) and max candidates per lane (1–20, default 5).',
           },
         ],
       },

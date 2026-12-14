@@ -448,7 +448,7 @@ const SCREENER_CONFIG_LIMITS = {
     min_rvol: { min: 0.0, max: 50.0 },
     max_rvol: { min: 0.1, max: 100.0 },
     max_candidates_per_lane: { min: 1, max: 20 },
-    max_buying_power: { min: 500.0, max: 100000000.0, default: 100000.0 },
+    max_buying_power: { min: 50.0, max: 100000000.0, default: 100000.0 },
     agent_orders_per_page: { options: [5, 10, 25, 50], default: 10 },
     agent_dispatch_interval_seconds: { min: 10, max: 3600, default: 60 }
 };
@@ -492,10 +492,31 @@ function getScreenerDb() {
             screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN max_candidates_per_lane INTEGER NOT NULL DEFAULT 5 CHECK (max_candidates_per_lane >= 1 AND max_candidates_per_lane <= 20);');
         }
 
-        // Migration check: ensure max_buying_power exists in screener_config (HOM-302)
+        // Migration check: ensure max_buying_power exists in screener_config (HOM-302, floor lowered HOM-734)
         const hasMaxBuyingPower = tableCols.some(col => col.name === 'max_buying_power');
         if (!hasMaxBuyingPower) {
-            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN max_buying_power REAL NOT NULL DEFAULT 100000.0 CHECK (max_buying_power >= 500.0);');
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN max_buying_power REAL NOT NULL DEFAULT 100000.0 CHECK (max_buying_power >= 50.0);');
+        } else {
+            // Rebuild table atomically if legacy CHECK (max_buying_power >= 500.0) constraint is present (HOM-734)
+            const tableSqlRow = screenerDbInstance.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'screener_config'").get();
+            if (tableSqlRow && typeof tableSqlRow.sql === 'string' && /CHECK\s*\(\s*max_buying_power\s*>=\s*500(?:\.0+)?\s*\)/i.test(tableSqlRow.sql)) {
+                const existingCols = tableCols.map(col => `"${col.name}"`).join(', ');
+                const updatedCreateSql = tableSqlRow.sql
+                    .replace(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"?screener_config"?)/i, 'CREATE TABLE screener_config_new')
+                    .replace(/CHECK\s*\(\s*max_buying_power\s*>=\s*500(?:\.0+)?\s*\)/i, 'CHECK (max_buying_power >= 50.0)');
+                screenerDbInstance.exec('BEGIN TRANSACTION;');
+                try {
+                    screenerDbInstance.exec('DROP TABLE IF EXISTS screener_config_new;');
+                    screenerDbInstance.exec(updatedCreateSql);
+                    screenerDbInstance.exec(`INSERT INTO screener_config_new (${existingCols}) SELECT ${existingCols} FROM screener_config;`);
+                    screenerDbInstance.exec('DROP TABLE screener_config;');
+                    screenerDbInstance.exec('ALTER TABLE screener_config_new RENAME TO screener_config;');
+                    screenerDbInstance.exec('COMMIT;');
+                } catch (migErr) {
+                    screenerDbInstance.exec('ROLLBACK;');
+                    throw migErr;
+                }
+            }
         }
 
         // Migration check: ensure agent_orders_per_page exists in screener_config (HOM-305)
