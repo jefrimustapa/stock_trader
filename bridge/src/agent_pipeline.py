@@ -496,7 +496,41 @@ class AgentPipeline:
     # =========================================================================
     # L1: Tariq (Technical Analyst)
     # =========================================================================
-    def evaluate_tariq_technical(self, candidate: Dict[str, Any], trading_mode: Optional[str] = None) -> Dict[str, Any]:
+    def is_us_regular_trading_hours(
+        self,
+        now_ny: Optional[datetime] = None,
+        check_broker_status: bool = True,
+    ) -> Tuple[bool, str]:
+        """Returns (is_open, reason) for US regular trading hours [09:30:00, 16:00:00) ET on weekdays."""
+        dt_ny = now_ny or datetime.now(NY_TZ)
+        if dt_ny.tzinfo is None:
+            dt_ny = dt_ny.replace(tzinfo=NY_TZ)
+        else:
+            dt_ny = dt_ny.astimezone(NY_TZ)
+
+        if check_broker_status and self.moomoo_client is not None and hasattr(self.moomoo_client, "get_us_market_status"):
+            try:
+                mkt_status = self.moomoo_client.get_us_market_status()
+                if isinstance(mkt_status, dict) and "is_open" in mkt_status and not mkt_status["is_open"]:
+                    return False, f"Market state {mkt_status.get('raw_state', 'CLOSED')} (is_open=False)"
+            except Exception as e:
+                logger.debug("get_us_market_status check failed: %s", e)
+
+        if dt_ny.weekday() >= 5:
+            return False, f"Weekend in NY ({dt_ny.strftime('%Y-%m-%d %H:%M:%S')} ET)"
+
+        hms = (dt_ny.hour, dt_ny.minute, dt_ny.second)
+        if not ((9, 30, 0) <= hms < (16, 0, 0)):
+            return False, f"Outside NY trading hours ({dt_ny.strftime('%H:%M:%S')} ET)"
+
+        return True, "OPEN"
+
+    def evaluate_tariq_technical(
+        self,
+        candidate: Dict[str, Any],
+        trading_mode: Optional[str] = None,
+        now_ny: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
         """
         Tariq analyzes Wyckoff accumulation/markup, Elliott wave structure,
         and SMC (Smart Money Concepts) Fair Value Gap (FVG) confluence using
@@ -527,7 +561,26 @@ class AgentPipeline:
         # for buy candidates when pause buying is active, because new purchases are paused and
         # requesting K-lines would exhaust the 30-day quota unnecessarily!
         if not candles and self.moomoo_client is not None:
-            if is_paused and not is_held:
+            is_open_for_kline = True
+            off_reason = ""
+            if now_ny is not None:
+                is_open_for_kline, off_reason = self.is_us_regular_trading_hours(now_ny=now_ny, check_broker_status=True)
+            elif hasattr(self.moomoo_client, "get_us_market_status"):
+                try:
+                    mkt_status = self.moomoo_client.get_us_market_status()
+                    if isinstance(mkt_status, dict) and "is_open" in mkt_status:
+                        is_open_for_kline, off_reason = self.is_us_regular_trading_hours(check_broker_status=True)
+                except Exception:
+                    pass
+
+            if not is_open_for_kline:
+                logger.info(
+                    "[Tariq] %s; skipping Moomoo OpenAPI K-line request for %s to protect 30-day quota.",
+                    off_reason,
+                    symbol,
+                )
+                data_source = "OFF_HOURS_KLINE_SKIPPED"
+            elif is_paused and not is_held:
                 logger.info(
                     "[Tariq] Pause buying is active; skipping Moomoo OpenAPI K-line request for %s to protect 30-day quota.",
                     symbol
