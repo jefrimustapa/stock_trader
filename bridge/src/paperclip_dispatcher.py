@@ -20,7 +20,7 @@ import urllib.request
 import urllib.error
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +147,15 @@ class PaperclipDispatcher:
         self._in_flight_agents: Set[str] = set()
         self._lock = threading.Lock()
         self._is_running: bool = False
-        self._agent_states: Dict[str, Dict[str, Any]] = {
+        self._agent_states: Dict[str, Dict[str, Any]] = self._make_default_agent_states()
+        self._cycle_agent_states: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        self._cycle_state_order: List[str] = []
+        self._max_cycle_states: int = 20
+
+    @staticmethod
+    def _make_default_agent_states() -> Dict[str, Dict[str, Any]]:
+        """Creates a fresh idle agent state map for all registered Paperclip agents."""
+        return {
             key: {
                 "key": key,
                 "agent_id": meta["agent_id"],
@@ -162,6 +170,34 @@ class PaperclipDispatcher:
             for key, meta in AGENT_REGISTRY.items()
         }
 
+    def _get_or_create_cycle_states_locked(self, cycle_id: str) -> Dict[str, Dict[str, Any]]:
+        """Returns per-cycle agent state map, evicting oldest entries beyond _max_cycle_states."""
+        if cycle_id not in self._cycle_agent_states:
+            self._cycle_agent_states[cycle_id] = self._make_default_agent_states()
+            self._cycle_state_order.append(cycle_id)
+            while len(self._cycle_state_order) > self._max_cycle_states:
+                oldest = self._cycle_state_order.pop(0)
+                self._cycle_agent_states.pop(oldest, None)
+        return self._cycle_agent_states[cycle_id]
+
+    @staticmethod
+    def _apply_state_update(
+        entry: Dict[str, Any],
+        status: str,
+        now_iso: str,
+        reason: Optional[str] = None,
+        cycle_id: Optional[str] = None,
+        paperclip_status: Optional[str] = None,
+    ) -> None:
+        entry["status"] = status
+        entry["last_updated_at"] = now_iso
+        if reason is not None:
+            entry["reason"] = reason
+        if cycle_id is not None:
+            entry["last_cycle_id"] = cycle_id
+        if paperclip_status is not None:
+            entry["paperclip_status"] = paperclip_status
+
     def update_agent_state(
         self,
         agent_key_or_id: str,
@@ -172,18 +208,29 @@ class PaperclipDispatcher:
     ) -> None:
         """Updates tracked runtime status for a registered Paperclip agent."""
         key = AGENT_ID_TO_KEY.get(agent_key_or_id, str(agent_key_or_id).lower())
+        now_iso = datetime.now(timezone.utc).isoformat()
         with self._lock:
             if key not in self._agent_states:
                 return
-            entry = self._agent_states[key]
-            entry["status"] = status
-            entry["last_updated_at"] = datetime.now(timezone.utc).isoformat()
-            if reason is not None:
-                entry["reason"] = reason
-            if cycle_id is not None:
-                entry["last_cycle_id"] = cycle_id
-            if paperclip_status is not None:
-                entry["paperclip_status"] = paperclip_status
+            self._apply_state_update(
+                self._agent_states[key],
+                status=status,
+                now_iso=now_iso,
+                reason=reason,
+                cycle_id=cycle_id,
+                paperclip_status=paperclip_status,
+            )
+            if cycle_id:
+                cycle_states = self._get_or_create_cycle_states_locked(cycle_id)
+                if key in cycle_states:
+                    self._apply_state_update(
+                        cycle_states[key],
+                        status=status,
+                        now_iso=now_iso,
+                        reason=reason,
+                        cycle_id=cycle_id,
+                        paperclip_status=paperclip_status,
+                    )
 
     def get_agent_status(
         self,
@@ -244,23 +291,37 @@ class PaperclipDispatcher:
             )
             return {"status": "unknown", "agent_id": agent_id, "error": str(e)}
 
-    def get_agent_states(self, refresh_remote: bool = False) -> Dict[str, Dict[str, Any]]:
-        """Returns a snapshot of per-agent Paperclip statuses, optionally refreshing live state."""
+    def get_agent_states(
+        self,
+        refresh_remote: bool = False,
+        cycle_id: Optional[str] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Returns a snapshot of per-agent Paperclip statuses, optionally scoped to cycle_id."""
         if refresh_remote and self.api_key:
             for key, meta in AGENT_REGISTRY.items():
                 remote = self.get_agent_status(meta["agent_id"], timeout=2.5)
                 remote_status = remote.get("status", "unknown")
                 if remote_status != "unknown":
                     with self._lock:
-                        cur = self._agent_states[key]
-                        cur["paperclip_status"] = remote_status
-                        if remote_status in ACTIVE_REMOTE_STATUSES and cur["status"] not in ("skipped_running", "triggered"):
-                            cur["status"] = "analyzing"
-                            cur["reason"] = f"Paperclip agent {remote_status}"
-                        elif remote_status == "idle" and cur["status"] in ("analyzing", "triggered"):
-                            cur["status"] = "idle"
-                            cur["reason"] = "Idle"
+                        targets = [self._agent_states[key]]
+                        if cycle_id:
+                            cycle_states = self._get_or_create_cycle_states_locked(cycle_id)
+                            if key in cycle_states:
+                                targets.append(cycle_states[key])
+                        for cur in targets:
+                            cur["paperclip_status"] = remote_status
+                            if remote_status in ACTIVE_REMOTE_STATUSES and cur["status"] not in ("skipped_running", "triggered"):
+                                cur["status"] = "analyzing"
+                                cur["reason"] = f"Paperclip agent {remote_status}"
+                            elif remote_status == "idle" and cur["status"] in ("analyzing", "triggered"):
+                                cur["status"] = "idle"
+                                cur["reason"] = "Idle"
         with self._lock:
+            if cycle_id:
+                cycle_states = self._cycle_agent_states.get(cycle_id)
+                if cycle_states is None:
+                    return self._make_default_agent_states()
+                return {k: dict(v) for k, v in cycle_states.items()}
             return {k: dict(v) for k, v in self._agent_states.items()}
 
     def _skip_if_remote_active(
@@ -787,11 +848,22 @@ class PaperclipDispatcher:
         self,
         candidates: List[Dict[str, Any]],
         cycle_id: Optional[str] = None,
-        flow_type: str = "BUY"
+        flow_type: str = "BUY",
+        target_agents: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """
         Wakes L1 Tariq and L1 Nawwar in parallel to evaluate candidates (Buying or Selling) on-demand.
+        When target_agents is provided, only the specified L1 agents are woken.
         """
+        if target_agents is None:
+            target_keys = {"tariq", "nawwar"}
+        else:
+            target_keys = {
+                AGENT_ID_TO_KEY.get(str(t).strip(), str(t).strip().lower())
+                for t in target_agents
+                if str(t).strip()
+            }
+
         symbols = [str(c.get("symbol")).strip() for c in candidates if c.get("symbol")]
         ticker_label = ",".join(symbols) if symbols else "N/A"
         effective_run_id = cycle_id or self.run_id or "none"
@@ -805,10 +877,11 @@ class PaperclipDispatcher:
             )
 
         logger.info(
-            "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] Dispatching L1 %s analysis for %d candidates %s",
+            "[Dispatcher] [Tariq] [L1] [Nawwar] [L1] Dispatching L1 %s analysis for %d candidates %s targets=%s",
             flow_type,
             len(candidates),
             corr,
+            ",".join(sorted(target_keys)) or "none",
         )
         ctx = {
             "cycle_id": cycle_id,
@@ -827,16 +900,24 @@ class PaperclipDispatcher:
             tariq_kwargs.update({"task_title": t_title, "task_description": t_desc})
             nawwar_kwargs.update({"task_title": n_title, "task_description": n_desc})
 
-        res_tariq = self._skip_if_remote_active(
-            TARIQ_AGENT_ID, cycle_id=cycle_id, ticker=ticker_label
-        ) or self.invoke_agent_heartbeat(
-            TARIQ_AGENT_ID, reason="l1_technical_analysis", **tariq_kwargs
-        )
-        res_nawwar = self._skip_if_remote_active(
-            NAWWAR_AGENT_ID, cycle_id=cycle_id, ticker=ticker_label
-        ) or self.invoke_agent_heartbeat(
-            NAWWAR_AGENT_ID, reason="l1_sentiment_analysis", **nawwar_kwargs
-        )
+        if "tariq" in target_keys:
+            res_tariq = self._skip_if_remote_active(
+                TARIQ_AGENT_ID, cycle_id=cycle_id, ticker=ticker_label
+            ) or self.invoke_agent_heartbeat(
+                TARIQ_AGENT_ID, reason="l1_technical_analysis", **tariq_kwargs
+            )
+        else:
+            res_tariq = {"status": "SKIPPED_NOT_TARGETED", "agent_id": TARIQ_AGENT_ID}
+
+        if "nawwar" in target_keys:
+            res_nawwar = self._skip_if_remote_active(
+                NAWWAR_AGENT_ID, cycle_id=cycle_id, ticker=ticker_label
+            ) or self.invoke_agent_heartbeat(
+                NAWWAR_AGENT_ID, reason="l1_sentiment_analysis", **nawwar_kwargs
+            )
+        else:
+            res_nawwar = {"status": "SKIPPED_NOT_TARGETED", "agent_id": NAWWAR_AGENT_ID}
+
         return {
             "l1_tariq": res_tariq,
             "l1_nawwar": res_nawwar,
