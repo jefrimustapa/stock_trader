@@ -48,12 +48,22 @@ def normalize_sentiment(raw_score: float) -> float:
     return round((clamped + 100.0) / 2.0, 2)
 
 
-def calculate_composite_score(tech_score: float, sent_norm: float) -> float:
+def calculate_composite_score(
+    tech_score: float,
+    sent_norm: float,
+    trading_mode: str = "DAY"
+) -> float:
     """
-    Haziq's weighted composite score:
-    S_total = (0.65 * S_tech) + (0.35 * S_sent_norm)
+    Haziq's mode-aware weighted composite score:
+    - DAY:   S_total = (0.80 * S_tech) + (0.20 * S_sent_norm)
+    - SWING: S_total = (0.65 * S_tech) + (0.35 * S_sent_norm)
     """
-    return round((0.65 * float(tech_score)) + (0.35 * float(sent_norm)), 2)
+    mode = str(trading_mode or "DAY").strip().upper()
+    if mode == "SWING":
+        w_tech, w_sent = 0.65, 0.35
+    else:
+        w_tech, w_sent = 0.80, 0.20
+    return round((w_tech * float(tech_score)) + (w_sent * float(sent_norm)), 2)
 
 
 def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, float, float]:
@@ -345,6 +355,28 @@ class AgentPipeline:
                 )
             """)
 
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    migration_key TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                )
+            """)
+
+            # One-time backfill (HOM-732): tag all pre-deployment historical records as SWING
+            # so legacy swing trades do not pollute future DAY mode analytics.
+            mig_key = "hom732_backfill_legacy_swing_v1"
+            already_applied = conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE migration_key = ?",
+                (mig_key,)
+            ).fetchone()
+            if not already_applied:
+                conn.execute("UPDATE paper_orders SET trading_mode = 'SWING'")
+                conn.execute("UPDATE simulation_cycles SET trading_mode = 'SWING'")
+                conn.execute(
+                    "INSERT INTO schema_migrations (migration_key, applied_at) VALUES (?, ?)",
+                    (mig_key, datetime.now(timezone.utc).isoformat())
+                )
+
             conn.commit()
 
     def load_watchlist_candidates(self, max_candidates: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -374,7 +406,7 @@ class AgentPipeline:
                 row = cursor.fetchone()
                 if row and "max_buying_power" in row.keys() and row["max_buying_power"] is not None:
                     val = float(row["max_buying_power"])
-                    if val >= 500.0:
+                    if val >= 50.0:
                         conn.close()
                         return val
                 conn.close()
@@ -487,16 +519,19 @@ class AgentPipeline:
                     if not self.moomoo_client.is_connected():
                         self.moomoo_client.connect()
                     if self.moomoo_client.is_connected():
+                        # Mode-aware K-line interval: DAY uses intraday 15m bars, SWING uses daily bars.
+                        kline_interval = "15m" if mode == "DAY" else "day"
+                        kline_num = 60
                         # 1. Primary: request real historical K-lines from Moomoo OpenAPI (burns 30-day quota)
                         if hasattr(self.moomoo_client, "get_history_kline"):
-                            kl_resp = self.moomoo_client.get_history_kline(symbol, interval="day", num=60)
+                            kl_resp = self.moomoo_client.get_history_kline(symbol, interval=kline_interval, num=kline_num)
                             if kl_resp.get("status") in ("OK", "HEALTHY") and kl_resp.get("candles"):
                                 candles = kl_resp["candles"]
                         if not candles and hasattr(self.moomoo_client, "get_cur_kline_with_sub"):
-                            kl_resp = self.moomoo_client.get_cur_kline_with_sub(symbol, interval="day", num=60)
+                            kl_resp = self.moomoo_client.get_cur_kline_with_sub(symbol, interval=kline_interval, num=kline_num)
                             if kl_resp.get("status") in ("OK", "HEALTHY") and kl_resp.get("candles"):
                                 candles = kl_resp["candles"]
-                                self.moomoo_client.release_kline_subscription(symbol, interval="day")
+                                self.moomoo_client.release_kline_subscription(symbol, interval=kline_interval)
                 except Exception as e:
                     logger.warning("Failed to fetch live K-line for %s: %s", symbol, e)
 
@@ -1003,11 +1038,12 @@ class AgentPipeline:
         new_stock_buying_limit: Optional[float] = None
     ) -> Dict[str, Any]:
         """
-        Haziq combines L1 scores into composite S_total = 0.65*S_tech + 0.35*S_sent_norm.
-        Entry Gate: S_total >= 65.0, S_tech >= 60.0, S_sent_norm >= 80.0.
+        Haziq combines L1 scores into mode-aware composite S_total:
+        - DAY:   0.80*S_tech + 0.20*S_sent_norm; Gate: S_total >= 65.0, S_tech >= 60.0, S_sent_norm >= 50.0.
+        - SWING: 0.65*S_tech + 0.35*S_sent_norm; Gate: S_total >= 65.0, S_tech >= 60.0, S_sent_norm >= 80.0.
         Calculates position sizing:
-        - DAY: 1.5% equity risk, max 20% equity cap, Stop Loss = 1.5*ATR14, TP1 R:R min 1:1.5–1:2.
-        - SWING: 1.0% equity risk (mitigating overnight gap risk), Stop Loss = 1.5*ATR_1H, TP1 R:R min 1:3.
+        - DAY:   <= 1.0% equity risk, max 20% equity cap, Stop Loss = 1.5*ATR14 (intraday), TP1 R:R min 1:2.
+        - SWING: 1.0% equity risk (mitigating overnight gap risk), Stop Loss = 1.5*ATR_14, TP1 R:R min 1:3.
         """
         mode = (trading_mode or candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
         symbol = candidate.get("symbol", "UNKNOWN")
@@ -1016,11 +1052,12 @@ class AgentPipeline:
         s_tech = float(tariq_res.get("s_tech", 0.0))
         s_sent_norm = float(nawwar_res.get("s_sent_norm", 0.0))
 
-        s_total = calculate_composite_score(s_tech, s_sent_norm)
-        passed_entry_gate = (s_total >= 65.0) and (s_tech >= 60.0) and (s_sent_norm >= 80.0)
+        s_total = calculate_composite_score(s_tech, s_sent_norm, trading_mode=mode)
+        sent_gate = 80.0 if mode == "SWING" else 50.0
+        passed_entry_gate = (s_total >= 65.0) and (s_tech >= 60.0) and (s_sent_norm >= sent_gate)
 
-        # Risk parameters: 1.0% for SWING, 1.5% for DAY
-        risk_per_trade_pct = 0.01 if mode == "SWING" else 0.015
+        # Risk parameters: <= 1.0% equity for both DAY and SWING
+        risk_per_trade_pct = 0.01
         max_position_equity_pct = 0.20  # Max 20% position cap
         total_risk_capital = account_equity * risk_per_trade_pct
         max_position_value = account_equity * max_position_equity_pct
@@ -1049,8 +1086,8 @@ class AgentPipeline:
         position_value = round(allocated_shares * price, 2)
         actual_risk_amount = round(allocated_shares * risk_per_share, 2)
 
-        # Targets: SWING min 1:3 R:R, DAY min 1:1.5-1:2 R:R
-        rr_target_mult = 3.0 if mode == "SWING" else 1.5
+        # Targets: SWING min 1:3 R:R, DAY min 1:2 R:R
+        rr_target_mult = 3.0 if mode == "SWING" else 2.0
         tp1_price = round(price + (rr_target_mult * risk_per_share), 2)
         rr_ratio = round((tp1_price - price) / risk_per_share, 2)
 
@@ -2555,6 +2592,74 @@ class AgentPipeline:
             conn.execute("DELETE FROM exit_sentinel_watermarks WHERE symbol = ?", (symbol,))
             conn.commit()
 
+    DAY_EOD_CUTOFF = time(15, 50, 0)
+
+    def cancel_unfilled_day_orders(self, now_ny: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        """
+        Cancels all unfilled (PENDING/SUBMITTED) DAY-mode orders at or after the 15:50 NY EOD cutoff.
+        Never cancels SWING-mode orders.
+        """
+        current_ny = now_ny or datetime.now(NY_TZ)
+        if current_ny.tzinfo is None:
+            current_ny = current_ny.replace(tzinfo=NY_TZ)
+        else:
+            current_ny = current_ny.astimezone(NY_TZ)
+
+        if current_ny.time() < self.DAY_EOD_CUTOFF:
+            return []
+
+        cancelled: List[Dict[str, Any]] = []
+        client = self.moomoo_client or get_moomoo_client()
+        with self._get_connection() as conn:
+            open_day_orders = conn.execute("""
+                SELECT id, order_id, symbol, order_side, quantity, status
+                FROM paper_orders
+                WHERE UPPER(COALESCE(trading_mode, '')) = 'DAY'
+                  AND status IN ('SUBMITTED', 'PENDING')
+                  AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                  AND COALESCE(source, '') != 'AGENT_EARLY_EXIT'
+            """).fetchall()
+
+            for row in open_day_orders:
+                oid = str(row["order_id"])
+                broker_ok = True
+                broker_err = None
+                if client and hasattr(client, "cancel_order") and hasattr(client, "is_connected") and client.is_connected():
+                    try:
+                        c_res = client.cancel_order(oid)
+                        if isinstance(c_res, dict) and not c_res.get("success", True):
+                            broker_ok = False
+                            broker_err = c_res.get("error")
+                    except Exception as e:
+                        broker_ok = False
+                        broker_err = str(e)
+
+                if broker_ok:
+                    conn.execute("""
+                        UPDATE paper_orders
+                        SET status = 'CANCELLED',
+                            message = COALESCE(message, '') || ' [DAY EOD 15:50 NY CANCEL]'
+                        WHERE id = ?
+                    """, (row["id"],))
+                    cancelled.append({
+                        "order_id": oid,
+                        "symbol": row["symbol"],
+                        "order_side": row["order_side"],
+                        "status": "CANCELLED",
+                        "reason": "DAY_EOD_CUTOFF_CANCEL",
+                    })
+                    logger.warning(
+                        "[L4 Exit Sentinel] Cancelled unfilled DAY order %s (%s %s) at %s NY EOD cutoff.",
+                        oid, row["order_side"], row["symbol"], current_ny.strftime("%H:%M:%S")
+                    )
+                else:
+                    logger.error(
+                        "[L4 Exit Sentinel] Failed to cancel unfilled DAY order %s (%s): %s",
+                        oid, row["symbol"], broker_err
+                    )
+            conn.commit()
+        return cancelled
+
     def evaluate_exit_sentinel(
         self,
         mock_market_prices: Optional[Dict[str, float]] = None,
@@ -2564,7 +2669,8 @@ class AgentPipeline:
         """
         L4 Deterministic Exit Sentinel (Sole Execution Owner).
         Monitors active positions against Stop Loss, Take Profit (TP1 50%), Chandelier Trailing Stop,
-        and (when mode_exit_enforcement_enabled=True) DAY 15:45 NY time-exit / SWING >2.5x ATR surge.
+        mode-locked to each position's entry trading_mode (never global dashboard mode).
+        At >= 15:50 NY, cancels unfilled DAY orders and closes open DAY positions. Never auto-flattens SWING.
         Executes automated SELL/BUY-to-cover orders to OpenD when thresholds are reached.
         """
         start_ns = time_mod.monotonic_ns()
@@ -2582,6 +2688,10 @@ class AgentPipeline:
         else:
             current_ny = current_ny.astimezone(NY_TZ)
         default_mode = BridgeConfig.get_trading_mode() if enforce_mode_exit else getattr(self, "trading_mode", BridgeConfig.TRADING_MODE).upper()
+
+        # Hard EOD cutoff (15:50 NY): cancel any unfilled DAY orders before flattening open DAY positions.
+        if current_ny.time() >= self.DAY_EOD_CUTOFF:
+            self.cancel_unfilled_day_orders(now_ny=current_ny)
 
         client = self.moomoo_client or get_moomoo_client()
         positions = client.query_positions() if (client and hasattr(client, "is_connected") and client.is_connected()) else []
@@ -2674,18 +2784,19 @@ class AgentPipeline:
                 logger.info("[L4 Exit Sentinel] Skipping BROKER_IMPORT position %s (excluded by default).", symbol)
                 continue
 
+            # Always lock exit rules to the position's entry trading_mode (never global dashboard mode).
             pos_mode = default_mode
-            if enforce_mode_exit and entry_row and "trading_mode" in entry_row.keys() and entry_row["trading_mode"]:
+            if entry_row and "trading_mode" in entry_row.keys() and entry_row["trading_mode"]:
                 candidate_mode = str(entry_row["trading_mode"]).strip().upper()
                 if candidate_mode in ("DAY", "SWING"):
                     pos_mode = candidate_mode
 
-            # 0. Mode-specific DAY EOD Time-Exit (15:45 America/New_York) when enforcement is enabled
-            if enforce_mode_exit and pos_mode == "DAY" and current_ny.time() >= time(15, 45, 0):
+            # 0. Hard DAY EOD Time-Exit (15:50 America/New_York). Never auto-flattens SWING positions.
+            if pos_mode == "DAY" and current_ny.time() >= self.DAY_EOD_CUTOFF:
                 if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
                     continue
                 logger.warning(
-                    "EXIT SENTINEL DAY TIME-EXIT (15:45 NY): %s (%s) at %s NY. Executing mandatory EOD %s.",
+                    "EXIT SENTINEL DAY TIME-EXIT (15:50 NY): %s (%s) at %s NY. Executing mandatory EOD %s.",
                     symbol, "SHORT" if is_short else "LONG", current_ny.strftime("%H:%M:%S"), exit_side
                 )
                 res = self.execute_position_exit(
@@ -2706,7 +2817,7 @@ class AgentPipeline:
             else:
                 sl_price = round(max(0.01, cost_price - (1.5 * atr)), 2)
 
-            rr_mult = 3.0 if (enforce_mode_exit and pos_mode == "SWING") else 1.5
+            rr_mult = 3.0 if pos_mode == "SWING" else 2.0
             if entry_row and entry_row["take_profit_price"] and float(entry_row["take_profit_price"]) > 0:
                 tp1_price = float(entry_row["take_profit_price"])
             elif is_short:

@@ -280,17 +280,18 @@ export function Layout({
       </Box>
 
       {/* Main Content Area */}
-      <Box sx={{ flexGrow: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <Box sx={{ flex: 1, flexGrow: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflowX: 'hidden' }}>
         {/* Top Header / AppBar */}
         <Paper
           elevation={0}
           sx={{
             py: 1,
-            px: { xs: 1.5, sm: 3 },
+            px: { xs: 1.5, sm: 2.5 },
             display: 'flex',
-            flexWrap: { xs: 'wrap', sm: 'nowrap' },
+            flexWrap: { xs: 'wrap', lg: 'nowrap' },
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: 1,
             borderBottom: `1px solid ${theme.palette.divider}`,
             position: 'sticky',
             top: 0,
@@ -346,21 +347,23 @@ export function Layout({
             </Typography>
           </Box>
 
-          {/* System Status Strip (Row 2 on mobile xs, inline on sm+) */}
+          {/* System Status Strip (Row 2 on narrow/medium viewports, inline on lg+) */}
           <Box
             id="header-status-strip"
             sx={{
               display: 'flex',
               alignItems: 'center',
-              gap: { xs: 0.75, sm: 1.5 },
-              order: { xs: 3, sm: 2 },
-              width: { xs: '100%', sm: 'auto' },
+              flexWrap: { xs: 'nowrap', sm: 'wrap', lg: 'nowrap' },
+              gap: { xs: 0.75, sm: 1 },
+              order: { xs: 3, sm: 3, lg: 2 },
+              width: { xs: '100%', sm: '100%', lg: 'auto' },
+              minWidth: 0,
               overflowX: { xs: 'auto', sm: 'visible' },
               whiteSpace: { xs: 'nowrap', sm: 'normal' },
-              pt: { xs: 0.75, sm: 0 },
-              mt: { xs: 0.75, sm: 0 },
-              borderTop: { xs: `1px solid ${theme.palette.divider}`, sm: 'none' },
-              flexShrink: 0,
+              pt: { xs: 0.75, lg: 0 },
+              mt: { xs: 0.25, lg: 0 },
+              borderTop: { xs: `1px solid ${theme.palette.divider}`, lg: 'none' },
+              flexShrink: { xs: 0, sm: 1 },
             }}
           >
             {/* Trading Mode Badge (Read-Only Status, HOM-351 Rev 5) */}
@@ -478,9 +481,9 @@ export function Layout({
             sx={{
               display: 'flex',
               alignItems: 'center',
-              gap: { xs: 1, sm: 1.5 },
-              order: { xs: 2, sm: 3 },
-              ml: { xs: 1, sm: 1.5 },
+              gap: { xs: 1, sm: 1 },
+              order: { xs: 2, lg: 3 },
+              ml: { xs: 0.5, sm: 1 },
               flexShrink: 0,
             }}
           >
@@ -532,7 +535,7 @@ export function Layout({
         </Paper>
 
         {/* Page Container */}
-        <Container maxWidth="xl" sx={{ py: { xs: 2, sm: 3 }, px: { xs: 1.5, sm: 3 }, flexGrow: 1 }}>
+        <Container maxWidth="xl" sx={{ py: { xs: 2, sm: 3 }, px: { xs: 1.5, sm: 3 }, flexGrow: 1, minWidth: 0 }}>
           {children}
         </Container>
       </Box>

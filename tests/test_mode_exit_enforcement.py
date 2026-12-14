@@ -121,7 +121,8 @@ class TestModeExitEnforcement(unittest.TestCase):
         self.assertTrue(BridgeConfig.get_mode_exit_enforcement_enabled())
 
     def test_disabled_preserves_legacy_mode_agnostic_behavior(self):
-        # Even at 15:45 NY in DAY mode, when toggle is False, no time-exit occurs
+        # HOM-732: Exit logic is always locked to entry trading_mode regardless of global toggle.
+        # At 15:45 NY (before 15:50 NY hard cutoff), no DAY time-exit occurs.
         self._set_config("DAY", False)
         self.client._positions = [{"code": "US.AAPL", "qty": 10, "cost_price": 100.0}]
         self._insert_entry_order("US.AAPL", sl=97.0, tp=0.0, trading_mode="DAY")
@@ -132,13 +133,19 @@ class TestModeExitEnforcement(unittest.TestCase):
         )
         self.assertEqual(exits, [])
 
-        # In SWING mode with toggle False, >2.5x ATR surge does NOT exit and R:R fallback remains 1.5x (TP1 = 104.50)
+        # Entry SWING position uses 3.0x R:R TP1 (109.00) even with global toggle False; 105.50 does not hit TP1.
         self._set_config("SWING", False)
         self.client._positions = [{"code": "US.MSFT", "qty": 10, "cost_price": 100.0}]
         self._insert_entry_order("US.MSFT", sl=97.0, tp=0.0, trading_mode="SWING")
-        # 104.50 hits 1.5x R:R TP1 (not 3.0x R:R = 109.00)
-        exits_tp = self.pipeline.evaluate_exit_sentinel(
+        exits_below_3r = self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.MSFT": 105.50},
+            atrs={"US.MSFT": 2.0},
+            now_ny=datetime(2026, 12, 9, 14, 0, 0, tzinfo=NY_TZ),
+        )
+        self.assertEqual(exits_below_3r, [])
+
+        exits_tp = self.pipeline.evaluate_exit_sentinel(
+            mock_market_prices={"US.MSFT": 109.00},
             atrs={"US.MSFT": 2.0},
             now_ny=datetime(2026, 12, 9, 14, 0, 0, tzinfo=NY_TZ),
         )
@@ -150,19 +157,19 @@ class TestModeExitEnforcement(unittest.TestCase):
         self.client._positions = [{"code": "US.NVDA", "qty": 10, "cost_price": 100.0}]
         self._insert_entry_order("US.NVDA", sl=97.0, tp=105.0, trading_mode="DAY")
 
-        # 15:44:59 NY -> NO time-exit
+        # 15:49:59 NY -> NO time-exit
         exits_before = self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.NVDA": 101.0},
             atrs={"US.NVDA": 2.0},
-            now_ny=datetime(2026, 12, 9, 15, 44, 59, tzinfo=NY_TZ),
+            now_ny=datetime(2026, 12, 9, 15, 49, 59, tzinfo=NY_TZ),
         )
         self.assertEqual(exits_before, [])
 
-        # 15:45:00 NY -> Mandatory DAY EOD time-exit triggered
+        # 15:50:00 NY -> Mandatory DAY EOD time-exit triggered
         exits_at = self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.NVDA": 101.0},
             atrs={"US.NVDA": 2.0},
-            now_ny=datetime(2026, 12, 9, 15, 45, 0, tzinfo=NY_TZ),
+            now_ny=datetime(2026, 12, 9, 15, 50, 0, tzinfo=NY_TZ),
         )
         self.assertEqual(len(exits_at), 1)
         self.assertEqual(exits_at[0]["reason"], "EXIT_SENTINEL_DAY_TIME_EXIT")
@@ -309,12 +316,12 @@ class TestExitSentinelCancelSpam(unittest.TestCase):
         exits1 = self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.BOW": 34.05},
             atrs={"US.BOW": 1.0},
-            now_ny=datetime(2026, 12, 10, 15, 45, 0, tzinfo=NY_TZ),
+            now_ny=datetime(2026, 12, 10, 15, 50, 0, tzinfo=NY_TZ),
         )
         exits2 = self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.BOW": 34.05},
             atrs={"US.BOW": 1.0},
-            now_ny=datetime(2026, 12, 10, 15, 45, 5, tzinfo=NY_TZ),
+            now_ny=datetime(2026, 12, 10, 15, 50, 5, tzinfo=NY_TZ),
         )
 
         self.assertEqual(len(exits1), 1)
@@ -388,13 +395,13 @@ class TestExitSentinelCancelSpam(unittest.TestCase):
         self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.BOW": 34.05},
             atrs={"US.BOW": 1.0},
-            now_ny=datetime(2026, 12, 10, 15, 45, 0, tzinfo=NY_TZ),
+            now_ny=datetime(2026, 12, 10, 15, 50, 0, tzinfo=NY_TZ),
         )
         # Same price to 2 decimals ($34.054 -> 34.05) -> skipped
         exits_same = self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.BOW": 34.054},
             atrs={"US.BOW": 1.0},
-            now_ny=datetime(2026, 12, 10, 15, 45, 5, tzinfo=NY_TZ),
+            now_ny=datetime(2026, 12, 10, 15, 50, 5, tzinfo=NY_TZ),
         )
         self.assertEqual(exits_same, [])
 
@@ -402,7 +409,7 @@ class TestExitSentinelCancelSpam(unittest.TestCase):
         exits_reprice = self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.BOW": 33.90},
             atrs={"US.BOW": 1.0},
-            now_ny=datetime(2026, 12, 10, 15, 45, 10, tzinfo=NY_TZ),
+            now_ny=datetime(2026, 12, 10, 15, 50, 10, tzinfo=NY_TZ),
         )
         self.assertEqual(len(exits_reprice), 1)
         rows = self._get_exit_orders("US.BOW", "SELL")
@@ -430,7 +437,7 @@ class TestExitSentinelCancelSpam(unittest.TestCase):
             self.pipeline.evaluate_exit_sentinel(
                 mock_market_prices={"US.BOW": 34.05},
                 atrs={"US.BOW": 1.0},
-                now_ny=datetime(2026, 12, 10, 15, 45, sec, tzinfo=NY_TZ),
+                now_ny=datetime(2026, 12, 10, 15, 50, sec, tzinfo=NY_TZ),
             )
         rows = self._get_exit_orders("US.BOW", "SELL")
         self.assertEqual(len(rows), 1)
@@ -441,7 +448,7 @@ class TestExitSentinelCancelSpam(unittest.TestCase):
         self.pipeline.evaluate_exit_sentinel(
             mock_market_prices={"US.BOW": 34.05},
             atrs={"US.BOW": 1.0},
-            now_ny=datetime(2026, 12, 10, 15, 45, 15, tzinfo=NY_TZ),
+            now_ny=datetime(2026, 12, 10, 15, 50, 15, tzinfo=NY_TZ),
         )
         rows = self._get_exit_orders("US.BOW", "SELL")
         self.assertEqual(len(rows), 2)

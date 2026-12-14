@@ -3,7 +3,7 @@
  * Supports variable/measured row heights and overscan for smooth scrolling.
  */
 
-export const DEFAULT_ROW_HEIGHT = 42;
+export const DEFAULT_ROW_HEIGHT = 30;
 
 /**
  * Pure calculation of visible item range for a scrollable viewport.

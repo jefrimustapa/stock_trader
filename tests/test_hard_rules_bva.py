@@ -31,18 +31,18 @@ class TestHardRulesBVA(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    # --- Rule 1: Max Risk per Trade <= 2.0% Equity ---
+    # --- Rule 1: Max Risk per Trade <= 1.0% Equity (HOM-732) ---
     def test_r1_risk_boundary_1_99_percent(self):
-        passed, msg = self.validator.test_risk_boundary(self.equity, 1.99)
-        self.assertTrue(passed, f"Expected 1.99% risk to pass, got: {msg}")
+        passed, msg = self.validator.test_risk_boundary(self.equity, 0.99)
+        self.assertTrue(passed, f"Expected 0.99% risk to pass, got: {msg}")
 
     def test_r1_risk_boundary_exact_2_00_percent(self):
-        passed, msg = self.validator.test_risk_boundary(self.equity, 2.00)
-        self.assertTrue(passed, f"Expected 2.00% risk to pass, got: {msg}")
+        passed, msg = self.validator.test_risk_boundary(self.equity, 1.00)
+        self.assertTrue(passed, f"Expected 1.00% risk to pass, got: {msg}")
 
     def test_r1_risk_boundary_2_01_percent_rejected(self):
-        passed, msg = self.validator.test_risk_boundary(self.equity, 2.01)
-        self.assertFalse(passed, "Expected 2.01% risk to be rejected")
+        passed, msg = self.validator.test_risk_boundary(self.equity, 1.01)
+        self.assertFalse(passed, "Expected 1.01% risk to be rejected")
         self.assertIn("RULE_1", msg)
 
     # --- Rule 2: Daily Drawdown <= 5.0% ---

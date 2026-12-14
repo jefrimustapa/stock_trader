@@ -389,6 +389,15 @@ class CloudScreener:
             if self.trading_mode == "SWING":
                 dist = float(item.get("dist_52w", 5.0))
                 interest_zone = "SMC_ORDER_BLOCK_DEMAND" if dist <= 5.0 else "SWING_CONFLUENCE_SR"
+            elif self.trading_mode == "DAY":
+                rvol = float(item.get("rvol_15m", 0.0) or 0.0)
+                chg = abs(float(item.get("change_pct", 0.0) or 0.0))
+                if rvol >= 2.0:
+                    interest_zone = "INTRADAY_RVOL_SURGE"
+                elif chg >= 3.0:
+                    interest_zone = "INTRADAY_GAP_MOMENTUM"
+                else:
+                    interest_zone = "INTRADAY_OPENING_RANGE"
 
             # Build WatchlistStock model
             stock_obj = WatchlistStock(
