@@ -49,6 +49,11 @@ export function FunnelPage({ dataPayload }) {
   const laneQuotaPhrase = maxPerLane ? `top ${maxPerLane} candidates per lane` : 'top 3-5 candidates per lane';
   const universeCount = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
   const conversionPct = universeCount > 0 ? ((finalCount / universeCount) * 100).toFixed(2) : '0.00';
+  const quotaStatus = watchlist.quota_status || {};
+  const hasKlineQuota = Number.isFinite(Number(quotaStatus.kline_30d_used)) && Number.isFinite(Number(quotaStatus.kline_30d_remaining));
+  const klineUsed = Number(quotaStatus.kline_30d_used || 0);
+  const klineRemaining = Number(quotaStatus.kline_30d_remaining || 0);
+  const klineTotal = klineUsed + klineRemaining;
 
   const criteriaCards = [
     {
@@ -97,7 +102,9 @@ export function FunnelPage({ dataPayload }) {
       icon: <StarsIcon sx={{ fontSize: 18 }} />,
       color: sneatTokens.success.main,
       bg: sneatTokens.success.soft,
-      desc: 'Selected stocks ready for Tariq (technical) and Nawwar (fundamental) agent processing.',
+      desc: hasKlineQuota
+        ? `Selected stocks ready for Tariq (technical) and Nawwar (fundamental) agent processing. K-Line quota: ${klineUsed}/${klineTotal} used (${klineRemaining} remaining).`
+        : 'Selected stocks ready for Tariq (technical) and Nawwar (fundamental) agent processing.',
       badge: 'Trade Ready',
     },
   ];

@@ -117,9 +117,9 @@ class FetchMarketUniverseResult(tuple):
     """
     5-tuple result for backward compatibility with unpack syntax:
     stocks, spy_change_pct, source, warning, skipped_count = fetch_market_universe(...)
-    Also provides attributes, including otc_filtered_count.
+    Also provides attributes, including otc_filtered_count and kline_quota.
     """
-    def __new__(cls, stocks, spy_change_pct, source, warning, skipped_count, otc_filtered_count=0):
+    def __new__(cls, stocks, spy_change_pct, source, warning, skipped_count, otc_filtered_count=0, kline_quota=None):
         instance = super().__new__(cls, (stocks, spy_change_pct, source, warning, skipped_count))
         instance.stocks = stocks
         instance.spy_change_pct = spy_change_pct
@@ -127,6 +127,7 @@ class FetchMarketUniverseResult(tuple):
         instance.warning = warning
         instance.skipped_count = skipped_count
         instance.otc_filtered_count = otc_filtered_count
+        instance.kline_quota = kline_quota
         return instance
 
 
@@ -229,6 +230,28 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
         exchange_mapping = get_us_exchange_mapping(quote_ctx)
         if not exchange_mapping:
             logger.warning("US exchange mapping is empty; OTC filter will operate in fail-closed mode.")
+
+        # 1b. Query authoritative OpenD 30-day K-line quota snapshot
+        kline_quota: Optional[Dict[str, Any]] = None
+        try:
+            ret_quota, quota_data = quote_ctx.get_history_kl_quota(get_detail=True)
+            if ret_quota == RET_OK and quota_data is not None:
+                used_quota = int(quota_data[0]) if len(quota_data) > 0 else 0
+                remain_quota = int(quota_data[1]) if len(quota_data) > 1 else 0
+                detail_list = list(quota_data[2]) if len(quota_data) > 2 and quota_data[2] is not None else []
+                kline_quota = {
+                    "used_quota": used_quota,
+                    "remain_quota": remain_quota,
+                    "detail_list": detail_list,
+                }
+                logger.info(
+                    "OpenD K-line quota snapshot: used=%d, remain=%d, details=%d",
+                    used_quota, remain_quota, len(detail_list)
+                )
+            else:
+                logger.warning("OpenD get_history_kl_quota returned ret=%s data=%s", ret_quota, quota_data)
+        except Exception as quota_err:
+            logger.warning("Could not fetch OpenD K-line quota: %s", quota_err)
 
         # 1. Query benchmark SPY snapshot for Relative Strength
         spy_change_pct = 0.0
@@ -537,7 +560,7 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
             "Cloud Screening raw: %d returned (%d unique, %d pages, cap=%d). Valid (Main Exchanges): %d. OTC filtered: %d. Skipped incomplete: %d (reasons: %s)",
             raw_count, len(seen_symbols), page_index, max_results, len(stocks), otc_filtered_count, skipped_count, missing_breakdown
         )
-        return FetchMarketUniverseResult(stocks, spy_change_pct, "REAL", None, skipped_count, otc_filtered_count)
+        return FetchMarketUniverseResult(stocks, spy_change_pct, "REAL", None, skipped_count, otc_filtered_count, kline_quota=kline_quota)
     except Exception as e:
         logger.warning("Error fetching market universe from OpenD at %s:%d: %s.", host, port, e)
         return FetchMarketUniverseResult([], 0.0, "OPEND_UNAVAILABLE", f"Ralat komunikasi OpenD: {e}", 0, 0)
@@ -615,6 +638,16 @@ def main():
             )
             stocks, spy_change_pct, source, warning, skipped_count = fetch_res
             otc_filtered_count = getattr(fetch_res, "otc_filtered_count", 0)
+            kline_quota = getattr(fetch_res, "kline_quota", None)
+            if kline_quota is not None:
+                try:
+                    tracker.sync_from_opend(
+                        used_quota=kline_quota["used_quota"],
+                        remain_quota=kline_quota["remain_quota"],
+                        detail_list=kline_quota.get("detail_list"),
+                    )
+                except Exception as sync_err:
+                    logger.warning("Failed to sync OpenD K-line quota into QuotaTracker: %s", sync_err)
 
             output = screener.process_and_save(
                 raw_stocks=stocks,

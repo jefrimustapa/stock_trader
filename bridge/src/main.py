@@ -95,7 +95,12 @@ async def lifespan(app: FastAPI):
                 def _run_active_monitoring_cycle():
                     # 1. Evaluate open portfolio positions with Exit Sentinel (SL, TP1 50%, Chandelier Trailing)
                     pipeline.evaluate_portfolio_positions()
-                    # 2. Dispatch real Paperclip agent pipeline for Buying (watchlist) & Selling (held positions)
+                    # 2. Skip L1 agent dispatch outside NY regular trading hours to protect 30-day K-line quota
+                    is_open, off_reason = pipeline.is_us_regular_trading_hours()
+                    if not is_open:
+                        logger.info("[PipelineLoop] Skipping L1 agent dispatch outside trading hours: %s", off_reason)
+                        return
+                    # 3. Dispatch real Paperclip agent pipeline for Buying (watchlist) & Selling (held positions)
                     disp_res = pipeline.dispatch_pipeline_cycle(include_active_positions=True)
                     if isinstance(disp_res, dict) and disp_res.get("status") == "CYCLE_PENDING_SKIPPED":
                         logger.info(

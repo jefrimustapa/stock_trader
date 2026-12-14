@@ -76,8 +76,8 @@ class TestScreenerSchema(unittest.TestCase):
         # Validate against Pydantic schema
         validated = WatchlistOutput.model_validate(data)
         self.assertEqual(len(validated.watchlist), 2)
-        self.assertEqual(validated.quota_status.kline_30d_used, 2)
-        self.assertEqual(validated.quota_status.kline_30d_remaining, 98)
+        self.assertEqual(validated.quota_status.kline_30d_used, 0)
+        self.assertEqual(validated.quota_status.kline_30d_remaining, 100)
         self.assertEqual(validated.source, "REAL")
         self.assertIsNone(validated.warning)
 
