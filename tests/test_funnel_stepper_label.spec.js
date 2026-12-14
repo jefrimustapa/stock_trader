@@ -48,12 +48,25 @@ assert.ok(
   'Stage 2 card title must be "Quality Gate"'
 );
 assert.ok(
-  src.includes('const descMode = activeTradingMode;') &&
-  src.includes('getStage0Summary(activeConfig, status, descMode)') &&
-  src.includes('getStage3Summary(activeConfig, status, descMode)') &&
-  src.includes('activeConfig?.max_candidates_per_lane') &&
-  src.includes('Last Scan: ${scanTradingMode} (Next: ${configuredTradingMode})'),
-  'FunnelStepper must align stage descriptions with Last Scan mode (activeTradingMode), read max_candidates_per_lane, and show Next mode when Settings differs'
+  src.includes('const descMode = scanTradingMode;') &&
+  src.includes('getStage0Summary(scanConfig, status, descMode)') &&
+  src.includes('getStage3Summary(scanConfig, status, descMode)') &&
+  src.includes('funnel.max_candidates_per_lane') &&
+  src.includes('label={`Last Scan: ${scanTradingMode}`}') &&
+  !src.includes('/api/screener/config') &&
+  !src.includes('activeConfig') &&
+  !src.includes('configuredTradingMode') &&
+  !src.includes('(Next:'),
+  'FunnelStepper must read all stage descriptions, max_candidates_per_lane, and mode badge strictly from last-scan funnel snapshot'
+);
+assert.ok(
+  funnelPageSrc.includes('getStage0Detail(scanConfig, status, descMode)') &&
+  funnelPageSrc.includes('getStage3Detail(scanConfig, status, descMode)') &&
+  funnelPageSrc.includes('funnel.max_candidates_per_lane') &&
+  !funnelPageSrc.includes('/api/screener/config') &&
+  !funnelPageSrc.includes('activeConfig') &&
+  !funnelPageSrc.includes('configuredTradingMode'),
+  'FunnelPage must read all stage criteria and max_candidates_per_lane strictly from last-scan funnel snapshot'
 );
 
 const formattersPath = path.join(__dirname, '..', 'dashboard', 'src', 'utils', 'formatters.js');
@@ -66,4 +79,31 @@ assert.ok(
   'formatters.js must expose mode-specific DAY and SWING stage descriptions'
 );
 
-console.log('PASS: FunnelStepper Stage 1 label, cap, and trading_mode badge contract verified.');
+(async () => {
+  const { pathToFileURL } = require('url');
+  const formatters = await import(pathToFileURL(formattersPath).href);
+
+  // BVA: DAY mode scanConfig
+  const daySummary = formatters.getStage0Summary(
+    { min_price: 10, min_market_cap: 1e9, min_volume: 1e6, trading_mode: 'DAY' },
+    'ready',
+    'DAY'
+  );
+  assert.strictEqual(daySummary, 'Price >= $10, Cap >= $1B, ADV >= 1M, 52W >= -0.65');
+
+  // BVA: SWING mode scanConfig
+  const swingSummary = formatters.getStage0Summary(
+    { min_price: 5, min_market_cap: 5e8, min_volume: 5e5, trading_mode: 'SWING' },
+    'ready',
+    'SWING'
+  );
+  assert.strictEqual(swingSummary, 'Price >= $5, Cap >= $500M, ADV >= 500K, 52W >= -0.25');
+
+  // BVA: Legacy/empty scanConfig fallback
+  const emptySummary = formatters.getStage0Summary({}, 'ready', '');
+  assert.strictEqual(emptySummary, 'Price >= -, Cap >= -, ADV >= -');
+  const emptyStage3 = formatters.getStage3Summary({}, 'ready', '');
+  assert.strictEqual(emptyStage3, 'Momentum & RS Setup vs SPY');
+
+  console.log('PASS: FunnelStepper Stage 1 label, last-scan isolation, and formatters BVA verified.');
+})();

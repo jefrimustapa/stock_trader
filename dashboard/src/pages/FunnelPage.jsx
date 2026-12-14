@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import {
   Box,
   Typography,
@@ -21,64 +21,10 @@ import StarsIcon from '@mui/icons-material/Stars';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import { sneatTokens } from '../theme';
-import { apiFetch } from '../utils/apiFetch';
 import { FunnelStepper } from '../components/FunnelStepper';
 import { getStage0Detail, getStage3Detail } from '../utils/formatters';
 
-export function FunnelPage({ dataPayload, screenerConfig, configLoading, configError }) {
-  const [localConfig, setLocalConfig] = useState(
-    screenerConfig || dataPayload?.screenerConfig || null
-  );
-  const [loading, setLoading] = useState(
-    screenerConfig !== undefined
-      ? Boolean(configLoading)
-      : (dataPayload?.screenerConfig ? false : true)
-  );
-  const [error, setError] = useState(Boolean(configError));
-
-  useEffect(() => {
-    if (screenerConfig !== undefined) {
-      setLocalConfig(screenerConfig);
-      setLoading(Boolean(configLoading));
-      setError(Boolean(configError));
-      return;
-    }
-    if (dataPayload?.screenerConfig) {
-      setLocalConfig(dataPayload.screenerConfig);
-      setLoading(false);
-      setError(false);
-      return;
-    }
-    let isMounted = true;
-    async function fetchConfig() {
-      try {
-        setLoading(true);
-        const res = await apiFetch('/api/screener/config');
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (isMounted) {
-          setLocalConfig(data?.config || null);
-          setError(false);
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(true);
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    }
-    fetchConfig();
-    return () => {
-      isMounted = false;
-    };
-  }, [screenerConfig, configLoading, configError, dataPayload?.screenerConfig]);
-
-  const activeConfig = screenerConfig !== undefined ? screenerConfig : (localConfig || dataPayload?.screenerConfig);
-  const status = loading ? 'loading' : (error || !activeConfig ? 'error' : 'ready');
-
+export function FunnelPage({ dataPayload }) {
   const watchlist = dataPayload?.watchlist || {};
   const funnel = watchlist.funnel || {};
 
@@ -88,9 +34,18 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
 
   const finalCount = funnel.final_watchlist_count ?? rawWatchlist.length;
   const scanTradingMode = String(funnel.trading_mode || watchlist.trading_mode || '').toUpperCase();
-  const configuredTradingMode = String(activeConfig?.trading_mode || '').toUpperCase();
-  const descMode = scanTradingMode || configuredTradingMode;
-  const maxPerLane = activeConfig?.max_candidates_per_lane;
+  const descMode = scanTradingMode;
+  const scanConfig = {
+    trading_mode: scanTradingMode || undefined,
+    max_candidates_per_lane: funnel.max_candidates_per_lane,
+    min_price: funnel.min_price,
+    min_market_cap: funnel.min_market_cap,
+    min_volume: funnel.min_volume,
+    min_rvol: funnel.min_rvol,
+    max_rvol: funnel.max_rvol,
+  };
+  const status = 'ready';
+  const maxPerLane = scanConfig.max_candidates_per_lane;
   const laneQuotaPhrase = maxPerLane ? `top ${maxPerLane} candidates per lane` : 'top 3-5 candidates per lane';
   const universeCount = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
   const conversionPct = universeCount > 0 ? ((finalCount / universeCount) * 100).toFixed(2) : '0.00';
@@ -111,7 +66,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
       icon: <VerifiedUserIcon sx={{ fontSize: 18 }} />,
       color: sneatTokens.info.main,
       bg: sneatTokens.info.soft,
-      desc: getStage0Detail(activeConfig, status, descMode),
+      desc: getStage0Detail(scanConfig, status, descMode),
       badge: 'Baseline Filters',
     },
     {
@@ -120,7 +75,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
       icon: <AltRouteIcon sx={{ fontSize: 18 }} />,
       color: sneatTokens.warning.main,
       bg: sneatTokens.warning.soft,
-      desc: getStage3Detail(activeConfig, status, descMode),
+      desc: getStage3Detail(scanConfig, status, descMode),
       badge: 'RS vs SPY',
     },
     {
@@ -212,9 +167,6 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
       {/* Funnel Stepper Component */}
       <FunnelStepper
         dataPayload={dataPayload}
-        screenerConfig={activeConfig}
-        configLoading={loading}
-        configError={error}
       />
 
       {/* Funnel Stage Criteria Details Card */}
