@@ -86,6 +86,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
   const scanTradingMode = String(funnel.trading_mode || watchlist.trading_mode || '').toUpperCase();
   const configuredTradingMode = String(activeConfig?.trading_mode || '').toUpperCase();
   const activeTradingMode = scanTradingMode || configuredTradingMode;
+  const descMode = configuredTradingMode || scanTradingMode;
   const maxPerLane = activeConfig?.max_candidates_per_lane;
   const laneQuotaText = maxPerLane ? `Up to ${maxPerLane}/lane` : 'API quota 3-5/lane';
   const stage2Count = funnel.stage0_quality_passed ?? funnel.stage2_quality ?? (watchlist.stage1_passed || 0);
@@ -112,7 +113,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Quality Gate',
       count: stage2Count,
       unit: 'Symbols',
-      desc: getStage0Summary(activeConfig, status, activeTradingMode),
+      desc: getStage0Summary(activeConfig, status, descMode),
       ratio: stage1Count > 0 ? `${((stage2Count / stage1Count) * 100).toFixed(1)}% Passed` : '16.7% Passed',
       color: sneatTokens.info.main,
       bg: sneatTokens.info.soft,
@@ -123,7 +124,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Dual-Lane',
       count: stage3Count,
       unit: 'Candidates',
-      desc: getStage3Summary(activeConfig, status, activeTradingMode),
+      desc: getStage3Summary(activeConfig, status, descMode),
       ratio: stage2Count > 0 ? `${((stage3Count / stage2Count) * 100).toFixed(1)}% Dual-Lane` : '3.4% Candidates',
       color: sneatTokens.warning.main,
       bg: sneatTokens.warning.soft,
@@ -134,9 +135,9 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
       title: 'Enriched K-Line',
       count: stage4Count,
       unit: 'Top Candidates',
-      desc: activeTradingMode === 'DAY'
+      desc: descMode === 'DAY'
         ? `${laneQuotaText} (Momentum first)`
-        : activeTradingMode === 'SWING'
+        : descMode === 'SWING'
           ? `${laneQuotaText} (RS Setup first)`
           : (maxPerLane ? `Up to ${maxPerLane} symbols per lane` : 'API quota 3-5 symbols per lane'),
       ratio: 'Focused API Quota',
