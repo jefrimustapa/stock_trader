@@ -276,8 +276,8 @@ export function SettingsPage({
     }
 
     if (field === 'max_buying_power') {
-      if (num < 500.0) {
-        return 'Maximum buying power cannot be less than $500.00.';
+      if (num < 50.0) {
+        return 'Maximum buying power cannot be less than $50.00.';
       }
       if (num > 100000000.0) {
         return 'Maximum buying power cannot exceed $100,000,000.00 ($100M).';
@@ -1374,12 +1374,12 @@ export function SettingsPage({
                       value={config.max_buying_power ?? 100000}
                       onChange={(e) => handleFieldChange('max_buying_power', e.target.value)}
                       error={Boolean(errors.max_buying_power)}
-                      helperText={errors.max_buying_power || 'Safety limit: minimum $500.00. Even if broker account balance is millions of dollars, agent system only uses this ceiling as effective capital.'}
+                      helperText={errors.max_buying_power || 'Safety limit: minimum $50.00. Even if broker account balance is millions of dollars, agent system only uses this ceiling as effective capital.'}
                       FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
                       InputProps={{
                         startAdornment: <InputAdornment position="start" sx={{ color: 'text.secondary', fontWeight: 600 }}>$</InputAdornment>,
                         endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>USD</InputAdornment>,
-                        inputProps: { min: 500.0, max: 100000000.0, step: 1000.0 },
+                        inputProps: { min: 50.0, max: 100000000.0, step: 50.0 },
                       }}
                     />
 
@@ -1558,7 +1558,7 @@ export function SettingsPage({
                           Minimum Ceiling (BVA):
                         </Typography>
                         <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                          $500.00
+                          $50.00
                         </Typography>
                       </Box>
 

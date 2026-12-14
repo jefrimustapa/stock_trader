@@ -165,10 +165,10 @@ class ScreenerConfig:
                 if "max_buying_power" in row.keys() and row["max_buying_power"] is not None:
                     try:
                         max_bp = float(row["max_buying_power"])
-                        if max_bp >= 500.0:
+                        if max_bp >= 50.0:
                             cls.MAX_BUYING_POWER = max_bp
                         else:
-                            logger.warning("max_buying_power %s below floor 500.0, keeping %s", max_bp, cls.MAX_BUYING_POWER)
+                            logger.warning("max_buying_power %s below floor 50.0, keeping %s", max_bp, cls.MAX_BUYING_POWER)
                     except (ValueError, TypeError) as e:
                         logger.warning("Invalid max_buying_power in db: %s", e)
 
