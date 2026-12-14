@@ -60,11 +60,13 @@ class TestRealPaperclipPipelineBVA(unittest.TestCase):
         self.tmp_dir.cleanup()
 
     def test_bva_market_hours_window(self):
-        """BVA: 09:44 NY closed, 09:45 NY open, 15:44 NY open, 15:45 NY closed, weekend closed."""
-        self.assertFalse(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 9, 44, tzinfo=NY_TZ)))
-        self.assertTrue(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 9, 45, tzinfo=NY_TZ)))
-        self.assertTrue(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 15, 44, tzinfo=NY_TZ)))
-        self.assertFalse(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 15, 45, tzinfo=NY_TZ)))
+        """BVA: 09:29 NY closed, 09:30 NY open, 15:59 NY open, 16:00 NY closed, weekend closed."""
+        self.assertFalse(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 9, 29, tzinfo=NY_TZ)))
+        self.assertTrue(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 9, 30, tzinfo=NY_TZ)))
+        self.assertTrue(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 9, 44, tzinfo=NY_TZ)))
+        self.assertTrue(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 15, 45, tzinfo=NY_TZ)))
+        self.assertTrue(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 15, 59, tzinfo=NY_TZ)))
+        self.assertFalse(AgentPipeline._is_us_market_hours(datetime(2026, 12, 7, 16, 0, tzinfo=NY_TZ)))
         self.assertFalse(AgentPipeline._is_us_market_hours(datetime(2026, 12, 6, 12, 0, tzinfo=NY_TZ)))  # Sunday
 
     def test_dispatch_trading_disabled_skips_wake(self):
