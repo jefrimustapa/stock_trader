@@ -49,6 +49,11 @@ export function FunnelStepper({ dataPayload }) {
     : (funnel.stage3_dual_lane ?? watchlist.stage2_passed ?? 0);
   const stage4Count = funnel.kline_analyzed_count ?? funnel.stage4_kline ?? 0;
   const stage5Count = funnel.final_watchlist_count ?? rawWatchlist.length;
+  const quotaStatus = watchlist.quota_status || {};
+  const hasKlineQuota = Number.isFinite(Number(quotaStatus.kline_30d_used)) && Number.isFinite(Number(quotaStatus.kline_30d_remaining));
+  const klineUsed = Number(quotaStatus.kline_30d_used || 0);
+  const klineRemaining = Number(quotaStatus.kline_30d_remaining || 0);
+  const klineTotal = klineUsed + klineRemaining;
 
   const steps = [
     {
@@ -104,7 +109,9 @@ export function FunnelStepper({ dataPayload }) {
       title: 'Final Watchlist',
       count: stage5Count,
       unit: 'Selected Stocks',
-      desc: 'Ready for Tariq & Nawwar execution',
+      desc: hasKlineQuota
+        ? `Ready for Tariq & Nawwar execution • K-Line quota: ${klineRemaining}/${klineTotal} left`
+        : 'Ready for Tariq & Nawwar execution',
       ratio: 'Execution Ready',
       color: sneatTokens.success.main,
       bg: sneatTokens.success.soft,
