@@ -37,4 +37,15 @@ assert.ok(
   'FunnelStepper must render active trading_mode badge from funnel.trading_mode'
 );
 
+const funnelPagePath = path.join(__dirname, '..', 'dashboard', 'src', 'pages', 'FunnelPage.jsx');
+const funnelPageSrc = fs.readFileSync(funnelPagePath, 'utf8');
+assert.ok(
+  !src.includes('Stage 0 Quality') && !funnelPageSrc.includes('Stage 0 Quality'),
+  'Stage 2 card title must not say "Stage 0 Quality"'
+);
+assert.ok(
+  src.includes("title: 'Quality Gate'") && funnelPageSrc.includes("title: 'Quality Gate'"),
+  'Stage 2 card title must be "Quality Gate"'
+);
+
 console.log('PASS: FunnelStepper Stage 1 label, cap, and trading_mode badge contract verified.');

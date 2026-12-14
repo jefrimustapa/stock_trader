@@ -105,7 +105,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
     },
     {
       stage: 'Stage 2',
-      title: 'Stage 0 Quality',
+      title: 'Quality Gate',
       count: stage2Count,
       unit: 'Symbols',
       desc: getStage0Summary(activeConfig, status),

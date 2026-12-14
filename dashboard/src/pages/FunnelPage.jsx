@@ -102,7 +102,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
     },
     {
       stage: 'STAGE 2',
-      title: 'Stage 0 Quality',
+      title: 'Quality Gate',
       icon: <VerifiedUserIcon sx={{ fontSize: 18 }} />,
       color: sneatTokens.info.main,
       bg: sneatTokens.info.soft,
