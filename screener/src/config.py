@@ -37,6 +37,11 @@ class ScreenerConfig:
     )
     EXCHANGE_CACHE_TTL_SECONDS: int = int(os.getenv("EXCHANGE_CACHE_TTL_SECONDS", "3600"))
 
+    # Cloud Screening Pagination & Pacing (HOM-769)
+    MAX_CLOUD_RESULTS: int = int(os.getenv("MAX_CLOUD_RESULTS", "1000"))
+    CLOUD_PAGE_SIZE: int = int(os.getenv("CLOUD_PAGE_SIZE", "200"))
+    CLOUD_PAGE_DELAY_SECONDS: float = float(os.getenv("CLOUD_PAGE_DELAY_SECONDS", "0.5"))
+
     # Default configuration values (fallback / env defaults)
     DEFAULT_CLOUD_MIN_PRICE: float = float(os.getenv("CLOUD_MIN_PRICE", "10.0"))
     DEFAULT_CLOUD_MIN_MARKET_CAP: float = float(os.getenv("CLOUD_MIN_MARKET_CAP", "1000000000.0"))  # $1B

@@ -478,6 +478,7 @@ class CloudScreener:
 
         funnel = FunnelStageMetrics(
             cloud_raw_returned=len(raw_stocks) + cloud_skipped_count + otc_filtered_count if source != "OPEND_UNAVAILABLE" else 0,
+            cloud_max_results=ScreenerConfig.MAX_CLOUD_RESULTS,
             cloud_skipped_incomplete=cloud_skipped_count if source != "OPEND_UNAVAILABLE" else 0,
             otc_filtered_count=otc_filtered_count if source != "OPEND_UNAVAILABLE" else 0
         )

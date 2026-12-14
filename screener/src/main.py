@@ -33,6 +33,7 @@ try:
         CumulativeProperty,
         SimpleField,
         ScrMarket,
+        ScrSortDir,
         Market,
         SecurityType,
         SysConfig,
@@ -61,6 +62,7 @@ except ImportError:
     CumulativeProperty = None
     SimpleField = None
     ScrMarket = None
+    ScrSortDir = None
     Market = None
     SecurityType = None
     SysConfig = None
@@ -270,18 +272,59 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
         if hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
             req.add_simple_property(name=SimpleProperty.PRICE_TO_52W_HIGH, lower=ScreenerConfig.CLOUD_MIN_PRICE_TO_52W_HIGH)
 
-        req.page_count = 200
+        # Sort by 20-day average volume descending so the most liquid candidates come first
+        if ScrSortDir is not None and CumulativeProperty is not None and hasattr(req, "set_sort"):
+            req.set_sort(
+                direction=ScrSortDir.DESC,
+                property_type="cumulative",
+                property_params={"name": int(CumulativeProperty.AVG_VOLUME), "days": 20},
+            )
 
-        ret_screen, screen_data = quote_ctx.get_stock_screen(req)
-        if ret_screen == RET_OK and screen_data is not None:
-            stocks: List[Dict[str, Any]] = []
-            skipped_count = 0
-            otc_filtered_count = 0
-            missing_breakdown: Dict[str, int] = {}
-            raw_count = 0
+        max_results = max(1, int(ScreenerConfig.MAX_CLOUD_RESULTS))
+        configured_page_size = max(1, int(ScreenerConfig.CLOUD_PAGE_SIZE))
+        page_delay = max(0.0, float(ScreenerConfig.CLOUD_PAGE_DELAY_SECONDS))
+
+        stocks: List[Dict[str, Any]] = []
+        skipped_count = 0
+        otc_filtered_count = 0
+        missing_breakdown: Dict[str, int] = {}
+        seen_symbols: set = set()
+        raw_count = 0
+        page_from = 0
+        page_index = 0
+        first_page_ok = False
+        last_page_error: Optional[str] = None
+
+        while len(seen_symbols) < max_results:
+            remaining = max_results - len(seen_symbols)
+            page_size = min(configured_page_size, remaining)
+            req.page_from = page_from
+            req.page_count = page_size
+
+            if page_index > 0 and page_delay > 0:
+                time.sleep(page_delay)
+
+            ret_screen, screen_data = quote_ctx.get_stock_screen(req)
+            if ret_screen != RET_OK or screen_data is None:
+                if not first_page_ok:
+                    last_page_error = f"OpenD Cloud Screening memulangkan ralat ({ret_screen}: {screen_data})."
+                    logger.warning("Moomoo OpenD cloud screening returned ret_code=%s; marking OPEND_UNAVAILABLE.", ret_screen)
+                    return FetchMarketUniverseResult([], spy_change_pct, "OPEND_UNAVAILABLE", last_page_error, 0, 0)
+                logger.warning(
+                    "OpenD cloud screening page %d (page_from=%d) failed with ret_code=%s; keeping %d partial results.",
+                    page_index + 1, page_from, ret_screen, len(seen_symbols)
+                )
+                break
+
+            first_page_ok = True
+            page_raw_count = 0
+            last_page = True
+            all_count: Optional[int] = None
 
             if hasattr(screen_data, "iterrows"):
-                raw_count = len(screen_data)
+                page_raw_count = len(screen_data)
+                raw_count += page_raw_count
+                last_page = page_raw_count < page_size
                 for _, row in screen_data.iterrows():
                     code = row.get("code")
                     if not code:
@@ -291,6 +334,12 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                     symbol = str(code).strip()
                     if not symbol.startswith("US."):
                         symbol = f"US.{symbol}"
+
+                    if symbol in seen_symbols:
+                        continue
+                    if len(seen_symbols) >= max_results:
+                        break
+                    seen_symbols.add(symbol)
 
                     # OTC Filter: ensure symbol belongs to allowed exchanges (NYSE, NASDAQ, AMEX)
                     exchange = exchange_mapping.get(symbol) or exchange_mapping.get(code)
@@ -344,8 +393,14 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         "exchange": exchange
                     })
             elif isinstance(screen_data, (tuple, list)) and len(screen_data) >= 3:
-                data_list = screen_data[2]
-                raw_count = len(data_list)
+                last_page = bool(screen_data[0])
+                try:
+                    all_count = int(screen_data[1]) if screen_data[1] is not None else None
+                except (ValueError, TypeError):
+                    all_count = None
+                data_list = screen_data[2] or []
+                page_raw_count = len(data_list)
+                raw_count += page_raw_count
                 for item in data_list:
                     code = item.get("code")
                     name = item.get("name")
@@ -379,8 +434,22 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         elif p_name == 3104:  # CumulativeProperty.AVG_VOLUME
                             adv_val = val
 
+                    if not code:
+                        skipped_count += 1
+                        missing_breakdown["code"] = missing_breakdown.get("code", 0) + 1
+                        continue
+
+                    symbol = str(code).strip()
+                    if not symbol.startswith("US."):
+                        symbol = f"US.{symbol}"
+
+                    if symbol in seen_symbols:
+                        continue
+                    if len(seen_symbols) >= max_results:
+                        break
+                    seen_symbols.add(symbol)
+
                     missing = []
-                    if not code: missing.append("code")
                     if cur_price is None: missing.append("price")
                     if market_val is None: missing.append("market_cap")
                     if adv_val is None: missing.append("adv_20")
@@ -405,10 +474,6 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         missing_breakdown["parse_error"] = missing_breakdown.get("parse_error", 0) + 1
                         continue
 
-                    symbol = str(code).strip()
-                    if not symbol.startswith("US."):
-                        symbol = f"US.{symbol}"
-
                     # OTC Filter: ensure symbol belongs to allowed exchanges (NYSE, NASDAQ, AMEX)
                     exchange = exchange_mapping.get(symbol) or exchange_mapping.get(code)
                     if exchange not in ScreenerConfig.ALLOWED_EXCHANGES:
@@ -428,15 +493,22 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         "dist_52w": dist_52w_f,
                         "exchange": exchange
                     })
+            else:
+                break
 
-            logger.info(
-                "Cloud Screening raw: %d returned. Valid (Main Exchanges): %d. OTC filtered: %d. Skipped incomplete: %d (reasons: %s)",
-                raw_count, len(stocks), otc_filtered_count, skipped_count, missing_breakdown
-            )
-            return FetchMarketUniverseResult(stocks, spy_change_pct, "REAL", None, skipped_count, otc_filtered_count)
-        else:
-            logger.warning("Moomoo OpenD cloud screening returned ret_code=%s; marking OPEND_UNAVAILABLE.", ret_screen)
-            return FetchMarketUniverseResult([], spy_change_pct, "OPEND_UNAVAILABLE", f"OpenD Cloud Screening memulangkan ralat ({ret_screen}: {screen_data}).", 0, 0)
+            page_from += page_size
+            page_index += 1
+
+            if last_page or page_raw_count == 0:
+                break
+            if all_count is not None and page_from >= all_count:
+                break
+
+        logger.info(
+            "Cloud Screening raw: %d returned (%d unique, %d pages, cap=%d). Valid (Main Exchanges): %d. OTC filtered: %d. Skipped incomplete: %d (reasons: %s)",
+            raw_count, len(seen_symbols), page_index, max_results, len(stocks), otc_filtered_count, skipped_count, missing_breakdown
+        )
+        return FetchMarketUniverseResult(stocks, spy_change_pct, "REAL", None, skipped_count, otc_filtered_count)
     except Exception as e:
         logger.warning("Error fetching market universe from OpenD at %s:%d: %s.", host, port, e)
         return FetchMarketUniverseResult([], 0.0, "OPEND_UNAVAILABLE", f"Ralat komunikasi OpenD: {e}", 0, 0)
