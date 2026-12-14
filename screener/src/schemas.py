@@ -51,6 +51,7 @@ class DroppedReason(BaseModel):
 
 
 class FunnelStageMetrics(BaseModel):
+    trading_mode: Optional[str] = Field(default=None, description="Active global trading mode used for this scan (DAY or SWING)")
     cloud_raw_returned: int = Field(default=0, ge=0, description="Total raw stocks returned from cloud screen")
     cloud_max_results: Optional[int] = Field(default=None, ge=1, description="Configured cap for raw cloud screen results")
     cloud_skipped_incomplete: int = Field(default=0, ge=0, description="Stocks skipped due to missing fields in cloud response")

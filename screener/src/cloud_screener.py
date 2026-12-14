@@ -94,15 +94,17 @@ class CloudScreener:
                     })
                 continue
 
-            # 52W High Proximity cutoff (within 25% of 52W High)
-            if dist_52w < ScreenerConfig.CLOUD_MIN_PRICE_TO_52W_HIGH:
+            # 52W High Proximity cutoff (mode-aware: DAY=-0.65, SWING=-0.25)
+            mode_preset = ScreenerConfig.get_mode_preset(self.trading_mode)
+            min_52w = float(mode_preset["cloud_min_price_to_52w_high"])
+            if dist_52w < min_52w:
                 if funnel:
                     funnel.dropped_reasons.append({
                         "symbol": symbol,
                         "stage": "STAGE0_QUALITY",
                         "reason": "52W_HIGH_PROXIMITY_EXCEEDED",
                         "actual_value": dist_52w,
-                        "threshold": ScreenerConfig.CLOUD_MIN_PRICE_TO_52W_HIGH
+                        "threshold": min_52w
                     })
                 continue
 
@@ -147,6 +149,27 @@ class CloudScreener:
             item["rs_spy"] = rs_spy
             item["rvol_15m"] = float(item.get("rvol_15m", 1.0))
             item["dist_52w"] = float(item.get("dist_52w", item.get("price_to_52w_high", 0.0)))
+
+            price = float(item.get("price", 0.0) or 0.0)
+            high = item.get("high")
+            low = item.get("low")
+            open_price = item.get("open_price")
+            if price > 0 and high is not None and low is not None:
+                try:
+                    h_f = float(high)
+                    l_f = float(low)
+                    if h_f >= l_f:
+                        item["intraday_range_pct"] = round((h_f - l_f) / price, 4)
+                except (ValueError, TypeError):
+                    pass
+            if open_price is not None and (1.0 + change_pct / 100.0) > 0:
+                try:
+                    o_f = float(open_price)
+                    prev_close = price / (1.0 + change_pct / 100.0) if price > 0 else 0.0
+                    if prev_close > 0:
+                        item["gap_pct"] = round(((o_f - prev_close) / prev_close) * 100.0, 2)
+                except (ValueError, TypeError):
+                    pass
             enriched.append(item)
         return enriched
 
@@ -177,12 +200,20 @@ class CloudScreener:
         Scoring: 40% Norm(RS) + 35% Norm(RVOL) + 25% Norm(52W_Prox)
         """
         qualifying = []
+        mode_preset = ScreenerConfig.get_mode_preset(self.trading_mode)
+        effective_min_rvol = (
+            float(mode_preset["mom_min_rvol"])
+            if self.trading_mode == "DAY"
+            else float(ScreenerConfig.MOM_MIN_RVOL)
+        )
+        min_vol_pct = mode_preset.get("min_volatility_pct")
         for s in stocks:
             symbol = str(s.get("symbol", "N/A"))
             change_pct = float(s.get("change_pct", 0.0))
             rvol = float(s.get("rvol_15m", 1.0))
             rs_spy = float(s.get("rs_spy", 0.0))
             dist_52w = float(s.get("dist_52w", 0.0))
+            intraday_range_pct = s.get("intraday_range_pct")
 
             if change_pct < ScreenerConfig.MOM_MIN_CHANGE_PCT:
                 if funnel:
@@ -206,16 +237,28 @@ class CloudScreener:
                     })
                 continue
 
-            if rvol < ScreenerConfig.MOM_MIN_RVOL:
+            if rvol < effective_min_rvol:
                 if funnel:
                     funnel.dropped_reasons.append({
                         "symbol": symbol,
                         "stage": "LANE_MOMENTUM",
                         "reason": "RVOL_BELOW_MOMENTUM_MIN",
                         "actual_value": rvol,
-                        "threshold": ScreenerConfig.MOM_MIN_RVOL
+                        "threshold": effective_min_rvol
                     })
                 continue
+
+            if self.trading_mode == "DAY" and min_vol_pct is not None and intraday_range_pct is not None:
+                if float(intraday_range_pct) < float(min_vol_pct):
+                    if funnel:
+                        funnel.dropped_reasons.append({
+                            "symbol": symbol,
+                            "stage": "LANE_MOMENTUM",
+                            "reason": "VOLATILITY_BELOW_DAY_MIN",
+                            "actual_value": float(intraday_range_pct),
+                            "threshold": float(min_vol_pct)
+                        })
+                    continue
 
             if rvol > ScreenerConfig.MOM_MAX_RVOL:
                 if funnel:
@@ -353,11 +396,13 @@ class CloudScreener:
         top_momentum = momentum_candidates[:max_per_lane]
         top_setup = setup_candidates[:max_per_lane]
 
+        mode_preset = ScreenerConfig.get_mode_preset(self.trading_mode)
+        lane_priority = mode_preset.get("lane_priority", ("MOMENTUM", "SETUP"))
+        lane_buckets = {"MOMENTUM": top_momentum, "SETUP": top_setup}
+
         selected_candidates = []
-        for c in top_momentum:
-            selected_candidates.append(c)
-        for c in top_setup:
-            selected_candidates.append(c)
+        for lane_name in lane_priority:
+            selected_candidates.extend(lane_buckets.get(lane_name, []))
 
         final_stocks: List[WatchlistStock] = []
         kline_count = 0
@@ -477,6 +522,7 @@ class CloudScreener:
         effective_data_as_of = data_as_of or ts.isoformat()
 
         funnel = FunnelStageMetrics(
+            trading_mode=self.trading_mode,
             cloud_raw_returned=len(raw_stocks) + cloud_skipped_count + otc_filtered_count if source != "OPEND_UNAVAILABLE" else 0,
             cloud_max_results=ScreenerConfig.MAX_CLOUD_RESULTS,
             cloud_skipped_incomplete=cloud_skipped_count if source != "OPEND_UNAVAILABLE" else 0,

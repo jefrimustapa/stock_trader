@@ -60,6 +60,32 @@ class ScreenerConfig:
     CLOUD_MIN_ADV20: float = DEFAULT_CLOUD_MIN_ADV20
     CLOUD_MIN_PRICE_TO_52W_HIGH: float = float(os.getenv("CLOUD_MIN_PRICE_TO_52W_HIGH", "-0.25"))
 
+    # Global Mode Presets (HOM-769 follow-up: DAY vs SWING)
+    MODE_PRESETS: dict = {
+        "SWING": {
+            "cloud_min_price_to_52w_high": float(os.getenv("SWING_CLOUD_MIN_PRICE_TO_52W_HIGH", "-0.25")),
+            "mom_min_rvol": float(os.getenv("SWING_MOM_MIN_RVOL", "1.30")),
+            "min_volatility_pct": float(os.getenv("SWING_MIN_VOLATILITY_PCT", "0.015")),
+            "max_volatility_pct": float(os.getenv("SWING_MAX_VOLATILITY_PCT", "0.05")),
+            "lane_priority": ("SETUP", "MOMENTUM"),
+        },
+        "DAY": {
+            "cloud_min_price_to_52w_high": float(os.getenv("DAY_CLOUD_MIN_PRICE_TO_52W_HIGH", "-0.65")),
+            "mom_min_rvol": float(os.getenv("DAY_MOM_MIN_RVOL", "1.50")),
+            "min_volatility_pct": float(os.getenv("DAY_MIN_VOLATILITY_PCT", "0.03")),
+            "max_volatility_pct": None,
+            "lane_priority": ("MOMENTUM", "SETUP"),
+        },
+    }
+
+    @classmethod
+    def get_mode_preset(cls, mode: str | None = None) -> dict:
+        """Returns the active screening preset for DAY or SWING mode."""
+        key = str(mode or cls.TRADING_MODE or "DAY").strip().upper()
+        if key not in cls.MODE_PRESETS:
+            key = "DAY"
+        return cls.MODE_PRESETS[key]
+
     # Lane 1: MOMENTUM (Breakout / Expansion)
     MOM_MIN_CHANGE_PCT: float = 1.50
     MOM_MAX_CHANGE_PCT: float = 15.00
