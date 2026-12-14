@@ -31,6 +31,8 @@ from .moomoo_client import get_moomoo_client
 from .paperclip_dispatcher import (
     ACTIVE_REMOTE_STATUSES,
     HAZIQ_AGENT_ID,
+    NAWWAR_AGENT_ID,
+    TARIQ_AGENT_ID,
     get_dispatcher,
     PaperclipDispatcher,
     format_agent_tag,
@@ -1553,20 +1555,115 @@ class AgentPipeline:
         batch_flow_type = "MIXED" if (has_buy and has_sell) else ("SELL" if has_sell else "BUY")
         return batch, batch_flow_type
 
-    def _is_haziq_idle(self, cycle_id: str) -> bool:
-        """Checks remote Paperclip status for Haziq; returns False only if actively running/queued."""
+    def _is_agent_idle(self, agent_id: str, cycle_id: str) -> bool:
+        """Checks remote Paperclip status for an agent; returns False only if actively running/queued."""
         dispatcher = getattr(self, "dispatcher", None)
         if dispatcher is None or not hasattr(dispatcher, "get_agent_status"):
             return True
         try:
-            info = dispatcher.get_agent_status(HAZIQ_AGENT_ID, cycle_id=cycle_id)
+            info = dispatcher.get_agent_status(agent_id, cycle_id=cycle_id)
         except Exception as e:
-            logger.warning("[AgentPipeline] Failed to check Haziq status for reconciler cycle=%s: %s", cycle_id, e)
+            logger.warning(
+                "[AgentPipeline] Failed to check agent=%s status for reconciler cycle=%s: %s",
+                agent_id,
+                cycle_id,
+                e,
+            )
             return False
         if not isinstance(info, dict):
-            return True
+            return False
         remote_status = str(info.get("status") or "").lower()
+        if not remote_status or remote_status == "unknown":
+            return False
         return remote_status not in ACTIVE_REMOTE_STATUSES
+
+    def _is_haziq_idle(self, cycle_id: str) -> bool:
+        """Checks remote Paperclip status for Haziq; returns False only if actively running/queued."""
+        return self._is_agent_idle(HAZIQ_AGENT_ID, cycle_id)
+
+    def _reconcile_missing_l1_agents(
+        self,
+        conn: sqlite3.Connection,
+        active_cycle_id: str,
+        active_created_at: Any,
+        age_seconds: float,
+        stale_timeout: int,
+    ) -> Optional[Dict[str, Any]]:
+        """Re-dispatches idle L1 agents that were skipped or stalled on pending L1 candidates."""
+        dispatcher = getattr(self, "dispatcher", None)
+        if dispatcher is None or not hasattr(dispatcher, "dispatch_l1_agents"):
+            return None
+
+        l1_ph = ",".join("?" for _ in _L1_PENDING_STATUSES)
+        pending_rows = conn.execute(
+            f"""
+            SELECT symbol, flow_type, status, candidate_json
+            FROM pipeline_candidates
+            WHERE cycle_id = ? AND status IN ({l1_ph})
+            ORDER BY id ASC
+            """,
+            (active_cycle_id, *_L1_PENDING_STATUSES),
+        ).fetchall()
+        if not pending_rows:
+            return None
+
+        needs_tariq = any(r["status"] in ("PENDING_L1", "L1_NAWWAR_RECEIVED") for r in pending_rows)
+        needs_nawwar = any(r["status"] in ("PENDING_L1", "L1_TARIQ_RECEIVED") for r in pending_rows)
+
+        missing_targets: List[str] = []
+        if needs_tariq and self._is_agent_idle(TARIQ_AGENT_ID, active_cycle_id):
+            missing_targets.append("tariq")
+        if needs_nawwar and self._is_agent_idle(NAWWAR_AGENT_ID, active_cycle_id):
+            missing_targets.append("nawwar")
+
+        if not missing_targets:
+            return None
+
+        reconcile_candidates: List[Dict[str, Any]] = []
+        has_buy = False
+        has_sell = False
+        for r in pending_rows:
+            ft = str(r["flow_type"] or "BUY").upper()
+            if ft == "SELL":
+                has_sell = True
+            else:
+                has_buy = True
+            try:
+                cand = json.loads(r["candidate_json"]) if r["candidate_json"] else {}
+            except (ValueError, TypeError):
+                cand = {}
+            if not isinstance(cand, dict) or not cand.get("symbol"):
+                cand = {"symbol": r["symbol"], "flow_type": ft}
+            reconcile_candidates.append(cand)
+
+        batch_flow_type = "MIXED" if (has_buy and has_sell) else ("SELL" if has_sell else "BUY")
+        logger.info(
+            "[AgentPipeline] Reconciler re-triggering L1 (%s) for cycle %s (%d symbols, flow=%s).",
+            ",".join(missing_targets),
+            active_cycle_id,
+            len(reconcile_candidates),
+            batch_flow_type,
+        )
+        reconcile_res = dispatcher.dispatch_l1_agents(
+            reconcile_candidates,
+            cycle_id=active_cycle_id,
+            flow_type=batch_flow_type,
+            target_agents=missing_targets,
+        )
+        return {
+            "status": "CYCLE_PENDING_SKIPPED",
+            "active_cycle_id": active_cycle_id,
+            "active_cycle_created_at": active_created_at,
+            "age_seconds": round(age_seconds, 1),
+            "stale_timeout_seconds": stale_timeout,
+            "reconciled_l1_agents": missing_targets,
+            "reconcile_result": reconcile_res,
+            "message": (
+                f"Previous cycle {active_cycle_id} had stalled L1 candidates; "
+                f"re-triggered {','.join(missing_targets)} for {len(reconcile_candidates)} symbol(s)."
+            ),
+            "candidates_dispatched": 0,
+        }
 
     def dispatch_pipeline_cycle(
         self,
@@ -1707,6 +1804,16 @@ class AgentPipeline:
                                 ),
                                 "candidates_dispatched": 0,
                             }
+                    elif l1_rem_row and int(l1_rem_row["cnt"]) > 0:
+                        l1_reconcile = self._reconcile_missing_l1_agents(
+                            conn=conn,
+                            active_cycle_id=active_cycle_id,
+                            active_created_at=active_created_at,
+                            age_seconds=age_seconds,
+                            stale_timeout=stale_timeout,
+                        )
+                        if l1_reconcile is not None:
+                            return l1_reconcile
 
                 logger.info(
                     "[AgentPipeline] Active cycle %s is still DISPATCHED_TO_PAPERCLIP (age=%.1fs < %ds). Skipping new dispatch.",
@@ -3594,7 +3701,7 @@ class AgentPipeline:
             )
 
             agent_statuses = (
-                self.dispatcher.get_agent_states(refresh_remote=True)
+                self.dispatcher.get_agent_states(refresh_remote=True, cycle_id=latest_cycle_id)
                 if getattr(self, "dispatcher", None) and hasattr(self.dispatcher, "get_agent_states")
                 else {}
             )
