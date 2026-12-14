@@ -253,6 +253,59 @@ class TestScreenerPaginationBVA(unittest.TestCase):
                 )
             self.assertEqual(out.funnel.cloud_max_results, 1000)
 
+    def test_load_active_config_max_cloud_results_bva(self):
+        import sqlite3
+
+        with TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "screener_config.sqlite"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("""
+                CREATE TABLE screener_config (
+                    id INTEGER PRIMARY KEY,
+                    min_price REAL,
+                    min_market_cap REAL,
+                    min_volume REAL,
+                    min_rvol REAL,
+                    max_rvol REAL,
+                    max_candidates_per_lane INTEGER,
+                    max_cloud_results INTEGER
+                )
+            """)
+            conn.execute(
+                "INSERT INTO screener_config VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.5, 20.0, 5, 2500)"
+            )
+            conn.commit()
+            conn.close()
+
+            orig_path = ScreenerConfig.CONFIG_DB_PATH
+            orig_cap = ScreenerConfig.MAX_CLOUD_RESULTS
+            try:
+                ScreenerConfig.CONFIG_DB_PATH = db_path
+                ScreenerConfig.MAX_CLOUD_RESULTS = 1000
+
+                cfg = ScreenerConfig.load_active_config()
+                self.assertEqual(cfg["max_cloud_results"], 2500)
+                self.assertEqual(ScreenerConfig.MAX_CLOUD_RESULTS, 2500)
+
+                # Lower & upper boundaries accepted
+                for valid_val in (100, 10000):
+                    conn = sqlite3.connect(str(db_path))
+                    conn.execute("UPDATE screener_config SET max_cloud_results = ? WHERE id = 1", (valid_val,))
+                    conn.commit()
+                    conn.close()
+                    self.assertEqual(ScreenerConfig.load_active_config()["max_cloud_results"], valid_val)
+
+                # Out-of-bounds values rejected (keep last valid 10000)
+                for invalid_val in (99, 10001):
+                    conn = sqlite3.connect(str(db_path))
+                    conn.execute("UPDATE screener_config SET max_cloud_results = ? WHERE id = 1", (invalid_val,))
+                    conn.commit()
+                    conn.close()
+                    self.assertEqual(ScreenerConfig.load_active_config()["max_cloud_results"], 10000)
+            finally:
+                ScreenerConfig.CONFIG_DB_PATH = orig_path
+                ScreenerConfig.MAX_CLOUD_RESULTS = orig_cap
+
 
 if __name__ == "__main__":
     unittest.main()

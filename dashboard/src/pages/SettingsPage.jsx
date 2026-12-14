@@ -53,6 +53,7 @@ const DEFAULT_CONFIG = {
   min_rvol: 0.50,
   max_rvol: 20.00,
   max_candidates_per_lane: 5,
+  max_cloud_results: 1000,
   max_buying_power: 100000.0,
   agent_orders_per_page: 10,
   agent_dispatch_interval_seconds: 60,
@@ -275,6 +276,15 @@ export function SettingsPage({
       }
     }
 
+    if (field === 'max_cloud_results') {
+      if (!Number.isInteger(num)) {
+        return 'Cloud scan cap must be an integer.';
+      }
+      if (num < 100 || num > 10000) {
+        return 'Cloud scan cap must be between 100 and 10,000 stocks.';
+      }
+    }
+
     if (field === 'max_buying_power') {
       if (num < 50.0) {
         return 'Maximum buying power cannot be less than $50.00.';
@@ -320,6 +330,10 @@ export function SettingsPage({
     handleFieldChange('max_candidates_per_lane', val);
   };
 
+  const handlePresetCloudCap = (val) => {
+    handleFieldChange('max_cloud_results', val);
+  };
+
   const handlePresetBuyingPower = (val) => {
     handleFieldChange('max_buying_power', val);
   };
@@ -333,6 +347,7 @@ export function SettingsPage({
       min_rvol: DEFAULT_CONFIG.min_rvol,
       max_rvol: DEFAULT_CONFIG.max_rvol,
       max_candidates_per_lane: DEFAULT_CONFIG.max_candidates_per_lane,
+      max_cloud_results: DEFAULT_CONFIG.max_cloud_results,
     }));
     setSuccessMsg('Screener parameters reset to default recommended values. Click Save to apply.');
     setErrorMsg('');
@@ -352,7 +367,7 @@ export function SettingsPage({
     setSuccessMsg('');
     setErrorMsg('');
 
-    const screenerFields = ['min_price', 'min_market_cap', 'min_volume', 'min_rvol', 'max_rvol', 'max_candidates_per_lane'];
+    const screenerFields = ['min_price', 'min_market_cap', 'min_volume', 'min_rvol', 'max_rvol', 'max_candidates_per_lane', 'max_cloud_results'];
     const newErrors = {};
     screenerFields.forEach((k) => {
       const err = validateField(k, config[k]);
@@ -365,7 +380,7 @@ export function SettingsPage({
 
     if (Object.keys(newErrors).length > 0) {
       setErrors((prev) => ({ ...prev, ...newErrors }));
-      setErrorMsg(newErrors.min_price || newErrors.max_candidates_per_lane || newErrors.rvol_cross || 'Please fix invalid values before saving.');
+      setErrorMsg(newErrors.min_price || newErrors.max_candidates_per_lane || newErrors.max_cloud_results || newErrors.rvol_cross || 'Please fix invalid values before saving.');
       return;
     }
 
@@ -383,6 +398,7 @@ export function SettingsPage({
           min_rvol: Number(config.min_rvol),
           max_rvol: Number(config.max_rvol),
           max_candidates_per_lane: Number(config.max_candidates_per_lane),
+          max_cloud_results: Number(config.max_cloud_results),
         }),
       });
 
@@ -2147,6 +2163,82 @@ export function SettingsPage({
                   </CardContent>
                 </Card>
 
+                {/* 6. L0 Cloud Scan Cap (MAX_CLOUD_RESULTS) */}
+                <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
+                  <CardContent sx={{ p: 3, '&:last-child': { pb: 3 } }}>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 2, gap: 2 }}>
+                      <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
+                        <Box
+                          sx={{
+                            width: 40,
+                            height: 40,
+                            borderRadius: '8px',
+                            backgroundColor: sneatTokens.primary.soft,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: sneatTokens.primary.main,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <TuneIcon sx={{ fontSize: 24 }} />
+                        </Box>
+                        <Box>
+                          <Typography variant="subtitle1" sx={{ ...CARD_TITLE_SX, color: 'text.primary' }}>
+                            6. L0 Cloud Scan Cap (MAX_CLOUD_RESULTS)
+                          </Typography>
+                          <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
+                            Maximum US stocks fetched by paginated get_stock_screen sorted by 20D avg volume descending
+                          </Typography>
+                        </Box>
+                      </Box>
+                      <Chip
+                        size="small"
+                        label={`Current: ${Number(config.max_cloud_results ?? 1000).toLocaleString()} stocks`}
+                        sx={{ fontWeight: 600, backgroundColor: 'action.hover', borderRadius: 1.5, flexShrink: 0, display: { xs: 'none', sm: 'inline-flex' } }}
+                      />
+                    </Box>
+
+                    <TextField
+                      id="inputMaxCloudResults"
+                      name="max_cloud_results"
+                      fullWidth
+                      size="small"
+                      type="number"
+                      value={config.max_cloud_results ?? 1000}
+                      onChange={(e) => handleFieldChange('max_cloud_results', e.target.value)}
+                      error={Boolean(errors.max_cloud_results)}
+                      helperText={errors.max_cloud_results || 'Controls pagination cutoff for L0 Stage 1 cloud screening. Higher caps fetch more pages (200 stocks/page, 0.5s pacing). Valid range: 100 to 10,000 stocks.'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
+                      InputProps={{
+                        endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>stocks</InputAdornment>,
+                        inputProps: { min: 100, max: 10000, step: 100 },
+                      }}
+                    />
+
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
+                        Cap Presets:
+                      </Typography>
+                      {[
+                        { label: '500', val: 500 },
+                        { label: '1,000 (Default)', val: 1000 },
+                        { label: '2,000', val: 2000 },
+                        { label: '5,000', val: 5000 },
+                      ].map((p) => (
+                        <Chip
+                          key={p.label}
+                          label={p.label}
+                          clickable
+                          variant="outlined"
+                          onClick={() => handlePresetCloudCap(p.val)}
+                          sx={PRESET_CHIP_SX}
+                        />
+                      ))}
+                    </Box>
+                  </CardContent>
+                </Card>
+
                 {/* Form Action Controls Card */}
                 <Card
                   id="card-screener-actions"
@@ -2173,7 +2265,7 @@ export function SettingsPage({
                   >
                     <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', width: '100%' }}>
                       <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
-                        Current value: <strong>${Number(config.min_price).toFixed(2)}</strong> / <strong>{config.max_candidates_per_lane ?? 5}</strong> lane
+                        Current value: <strong>${Number(config.min_price).toFixed(2)}</strong> / <strong>{config.max_candidates_per_lane ?? 5}</strong> lane / <strong>{Number(config.max_cloud_results ?? 1000).toLocaleString()}</strong> cap
                       </Typography>
                       <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
                         <Button
@@ -2336,6 +2428,24 @@ export function SettingsPage({
                         </Typography>
                       </Box>
 
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          p: 1.25,
+                          borderRadius: 1.5,
+                          backgroundColor: 'action.hover',
+                        }}
+                      >
+                        <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 500 }}>
+                          Cloud Scan Cap:
+                        </Typography>
+                        <Typography id="displayMaxCloudResults" variant="body2" sx={{ fontWeight: 700, color: 'primary.main' }}>
+                          {Number(originalConfig.max_cloud_results ?? 1000).toLocaleString()} stocks
+                        </Typography>
+                      </Box>
+
                       <Divider sx={{ my: 0.5 }} />
 
                       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 0.5 }}>
@@ -2461,7 +2571,7 @@ export function SettingsPage({
                                 </Typography>
                               </Box>
                               <Typography variant="caption" sx={{ color: 'text.primary', display: 'block', lineHeight: 1.4 }}>
-                                Price: ${parsedNew.min_price} | Cap: {formatCurrency(parsedNew.min_market_cap)} | Vol: {Number(parsedNew.min_volume || 0).toLocaleString()} | RVOL: {parsedNew.min_rvol}-{parsedNew.max_rvol} | Lane: {parsedNew.max_candidates_per_lane || 5}
+                                Price: ${parsedNew.min_price} | Cap: {formatCurrency(parsedNew.min_market_cap)} | Vol: {Number(parsedNew.min_volume || 0).toLocaleString()} | RVOL: {parsedNew.min_rvol}-{parsedNew.max_rvol} | Lane: {parsedNew.max_candidates_per_lane || 5} | Cloud Cap: {Number(parsedNew.max_cloud_results ?? 1000).toLocaleString()}
                               </Typography>
                             </Box>
                           );

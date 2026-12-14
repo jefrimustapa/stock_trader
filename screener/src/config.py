@@ -38,7 +38,8 @@ class ScreenerConfig:
     EXCHANGE_CACHE_TTL_SECONDS: int = int(os.getenv("EXCHANGE_CACHE_TTL_SECONDS", "3600"))
 
     # Cloud Screening Pagination & Pacing (HOM-769)
-    MAX_CLOUD_RESULTS: int = int(os.getenv("MAX_CLOUD_RESULTS", "1000"))
+    DEFAULT_MAX_CLOUD_RESULTS: int = int(os.getenv("MAX_CLOUD_RESULTS", "1000"))
+    MAX_CLOUD_RESULTS: int = DEFAULT_MAX_CLOUD_RESULTS
     CLOUD_PAGE_SIZE: int = int(os.getenv("CLOUD_PAGE_SIZE", "200"))
     CLOUD_PAGE_DELAY_SECONDS: float = float(os.getenv("CLOUD_PAGE_DELAY_SECONDS", "0.5"))
 
@@ -97,6 +98,7 @@ class ScreenerConfig:
         cls.MOM_MIN_RVOL = cls.DEFAULT_MOM_MIN_RVOL
         cls.MOM_MAX_RVOL = cls.DEFAULT_MOM_MAX_RVOL
         cls.MAX_CANDIDATES_PER_LANE = cls.DEFAULT_MAX_CANDIDATES_PER_LANE
+        cls.MAX_CLOUD_RESULTS = cls.DEFAULT_MAX_CLOUD_RESULTS
         cls.MAX_BUYING_POWER = cls.DEFAULT_MAX_BUYING_POWER
         default_mode = os.getenv("TRADING_MODE", "DAY").upper().strip()
         cls.TRADING_MODE = default_mode if default_mode in ("DAY", "SWING") else "DAY"
@@ -122,6 +124,7 @@ class ScreenerConfig:
                 "min_rvol": cls.MOM_MIN_RVOL,
                 "max_rvol": cls.MOM_MAX_RVOL,
                 "max_candidates_per_lane": cls.MAX_CANDIDATES_PER_LANE,
+                "max_cloud_results": cls.MAX_CLOUD_RESULTS,
                 "max_buying_power": cls.MAX_BUYING_POWER,
                 "trading_mode": cls.TRADING_MODE,
                 "trading_enabled": cls.TRADING_ENABLED,
@@ -167,6 +170,16 @@ class ScreenerConfig:
                     except (ValueError, TypeError) as e:
                         logger.warning("Invalid max_candidates_per_lane in db: %s", e)
 
+                if "max_cloud_results" in row.keys() and row["max_cloud_results"] is not None:
+                    try:
+                        max_cloud = int(row["max_cloud_results"])
+                        if 100 <= max_cloud <= 10000:
+                            cls.MAX_CLOUD_RESULTS = max_cloud
+                        else:
+                            logger.warning("max_cloud_results %s out of bounds [100, 10000], keeping %s", max_cloud, cls.MAX_CLOUD_RESULTS)
+                    except (ValueError, TypeError) as e:
+                        logger.warning("Invalid max_cloud_results in db: %s", e)
+
                 if "max_buying_power" in row.keys() and row["max_buying_power"] is not None:
                     try:
                         max_bp = float(row["max_buying_power"])
@@ -209,6 +222,7 @@ class ScreenerConfig:
             "min_rvol": cls.MOM_MIN_RVOL,
             "max_rvol": cls.MOM_MAX_RVOL,
             "max_candidates_per_lane": cls.MAX_CANDIDATES_PER_LANE,
+            "max_cloud_results": cls.MAX_CLOUD_RESULTS,
             "max_buying_power": cls.MAX_BUYING_POWER,
             "trading_mode": cls.TRADING_MODE,
             "trading_enabled": cls.TRADING_ENABLED,
