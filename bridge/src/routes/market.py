@@ -133,9 +133,9 @@ def get_candidate_sentiment(
                 if moomoo_client.is_connected():
                     # Fetch news
                     if hasattr(moomoo_client, "get_news_for_symbol"):
-                        news_resp = moomoo_client.get_news_for_symbol(clean_symbol, max_news=5)
+                        news_resp = moomoo_client.get_news_for_symbol(clean_symbol, max_count=5)
                         if news_resp.get("status") in ("OK", "HEALTHY"):
-                            news_items = news_resp.get("news", [])
+                            news_items = news_resp.get("items", [])
                     
                     # Fetch earnings
                     if hasattr(moomoo_client, "get_earnings_calendar"):

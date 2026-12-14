@@ -154,6 +154,102 @@ class TestDispatcherAndMarketBVA(unittest.TestCase):
 
         self.assertFalse(self.dispatcher.is_in_flight(agent_id))
 
+    def test_l1_and_l2_task_specs_document_exact_endpoints(self):
+        """Regression (HOM-750): L1 and L2 prompts list verified market and trade read routes."""
+        expected_routes = [
+            "/api/v1/market/candidate-kline?symbol=<SYMBOL>&num=60",
+            "/api/v1/market/candidate-sentiment?symbol=<SYMBOL>",
+            "/api/v1/trade/positions",
+            "/api/v1/trade/accounts",
+        ]
+        for agent_key in ("tariq", "nawwar"):
+            _, desc = self.dispatcher._build_l1_task_spec(agent_key, "CYC-TEST-1", "BUY", ["US.NVDA"])
+            for route in expected_routes:
+                self.assertIn(route, desc, f"Missing {route} in L1 {agent_key} spec")
+
+        for flow in ("BUY", "SELL", "MIXED"):
+            _, desc = self.dispatcher._build_l2_task_spec("CYC-TEST-2", flow, ["US.NVDA"], [])
+            for route in expected_routes:
+                self.assertIn(route, desc, f"Missing {route} in L2 {flow} spec")
+
+
+class TestCandidateSentimentRouteRegression(unittest.TestCase):
+    """Regression tests for GET /api/v1/market/candidate-sentiment (HOM-750)."""
+
+    def test_candidate_sentiment_uses_max_count_and_items_key(self):
+        """Route calls get_news_for_symbol(clean_symbol, max_count=5) and reads resp['items']."""
+        import logging
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from bridge.src.routes import market as market_routes
+
+        calls = []
+
+        class StrictMockMoomooClient:
+            def is_connected(self):
+                return True
+
+            def connect(self):
+                return True
+
+            def get_news_for_symbol(self, symbol: str, max_count: int = 10):
+                calls.append((symbol, max_count))
+                return {
+                    "status": "OK",
+                    "items": [
+                        {"title": "NVDA beats guidance", "source": "Reuters"},
+                        {"title": "AI demand rises", "source": "Bloomberg"},
+                    ],
+                }
+
+        app = FastAPI()
+        app.include_router(market_routes.router)
+        app.dependency_overrides[market_routes.authenticate_request] = lambda: "test-agent"
+        client = TestClient(app)
+
+        with patch.object(market_routes, "get_moomoo_client", return_value=StrictMockMoomooClient()):
+            with self.assertNoLogs(market_routes.logger, level=logging.WARNING):
+                resp = client.get("/api/v1/market/candidate-sentiment?symbol=NVDA")
+
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(calls, [("US.NVDA", 5)])
+        self.assertEqual(body["news_count"], 2)
+        self.assertEqual(len(body["news"]), 2)
+        self.assertEqual(body["news"][0]["title"], "NVDA beats guidance")
+
+    def test_candidate_sentiment_empty_items_and_missing_symbol_bva(self):
+        """BVA: Empty items returns news_count=0; missing symbol returns HTTP 422."""
+        import logging
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from bridge.src.routes import market as market_routes
+
+        class EmptyNewsMockClient:
+            def is_connected(self):
+                return True
+
+            def connect(self):
+                return True
+
+            def get_news_for_symbol(self, symbol: str, max_count: int = 10):
+                return {"status": "OK", "items": []}
+
+        app = FastAPI()
+        app.include_router(market_routes.router)
+        app.dependency_overrides[market_routes.authenticate_request] = lambda: "test-agent"
+        client = TestClient(app)
+
+        with patch.object(market_routes, "get_moomoo_client", return_value=EmptyNewsMockClient()):
+            with self.assertNoLogs(market_routes.logger, level=logging.WARNING):
+                resp_empty = client.get("/api/v1/market/candidate-sentiment?symbol=US.AAPL")
+            resp_missing = client.get("/api/v1/market/candidate-sentiment")
+
+        self.assertEqual(resp_empty.status_code, 200)
+        self.assertEqual(resp_empty.json()["news_count"], 0)
+        self.assertEqual(resp_empty.json()["news"], [])
+        self.assertEqual(resp_missing.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()
