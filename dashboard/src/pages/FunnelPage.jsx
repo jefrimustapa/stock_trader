@@ -89,7 +89,7 @@ export function FunnelPage({ dataPayload, screenerConfig, configLoading, configE
   const finalCount = funnel.final_watchlist_count ?? rawWatchlist.length;
   const scanTradingMode = String(funnel.trading_mode || watchlist.trading_mode || '').toUpperCase();
   const configuredTradingMode = String(activeConfig?.trading_mode || '').toUpperCase();
-  const descMode = configuredTradingMode || scanTradingMode;
+  const descMode = scanTradingMode || configuredTradingMode;
   const maxPerLane = activeConfig?.max_candidates_per_lane;
   const laneQuotaPhrase = maxPerLane ? `top ${maxPerLane} candidates per lane` : 'top 3-5 candidates per lane';
   const universeCount = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);

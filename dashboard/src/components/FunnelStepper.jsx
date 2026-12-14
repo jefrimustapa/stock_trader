@@ -86,7 +86,7 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
   const scanTradingMode = String(funnel.trading_mode || watchlist.trading_mode || '').toUpperCase();
   const configuredTradingMode = String(activeConfig?.trading_mode || '').toUpperCase();
   const activeTradingMode = scanTradingMode || configuredTradingMode;
-  const descMode = configuredTradingMode || scanTradingMode;
+  const descMode = activeTradingMode;
   const maxPerLane = activeConfig?.max_candidates_per_lane;
   const laneQuotaText = maxPerLane ? `Up to ${maxPerLane}/lane` : 'API quota 3-5/lane';
   const stage2Count = funnel.stage0_quality_passed ?? funnel.stage2_quality ?? (watchlist.stage1_passed || 0);
@@ -216,8 +216,8 @@ export function FunnelStepper({ dataPayload, screenerConfig, configLoading, conf
               size="small"
               label={
                 scanTradingMode && configuredTradingMode && scanTradingMode !== configuredTradingMode
-                  ? `Last Scan: ${scanTradingMode} (Settings: ${configuredTradingMode})`
-                  : `Mode: ${activeTradingMode}`
+                  ? `Last Scan: ${scanTradingMode} (Next: ${configuredTradingMode})`
+                  : `Last Scan: ${activeTradingMode}`
               }
               sx={{
                 fontWeight: 700,

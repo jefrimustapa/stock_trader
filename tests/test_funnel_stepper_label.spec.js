@@ -48,12 +48,12 @@ assert.ok(
   'Stage 2 card title must be "Quality Gate"'
 );
 assert.ok(
-  src.includes('const descMode = configuredTradingMode || scanTradingMode;') &&
+  src.includes('const descMode = activeTradingMode;') &&
   src.includes('getStage0Summary(activeConfig, status, descMode)') &&
   src.includes('getStage3Summary(activeConfig, status, descMode)') &&
   src.includes('activeConfig?.max_candidates_per_lane') &&
-  src.includes('Last Scan: ${scanTradingMode} (Settings: ${configuredTradingMode})'),
-  'FunnelStepper must use configuredTradingMode for stage descriptions, read max_candidates_per_lane, and clarify scan vs settings mode mismatch'
+  src.includes('Last Scan: ${scanTradingMode} (Next: ${configuredTradingMode})'),
+  'FunnelStepper must align stage descriptions with Last Scan mode (activeTradingMode), read max_candidates_per_lane, and show Next mode when Settings differs'
 );
 
 const formattersPath = path.join(__dirname, '..', 'dashboard', 'src', 'utils', 'formatters.js');
