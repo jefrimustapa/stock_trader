@@ -52,40 +52,40 @@ class TestHardRulesTradingModeBVA(unittest.TestCase):
 
     def test_rule1_max_risk_day_mode_boundaries(self):
         """
-        Rule 1: DAY mode max risk is 2.0% equity ($2,000 on $100k equity).
-        Exact boundary ($2,000): PASS
-        Boundary - $0.01 ($1,999.99): PASS
-        Boundary + $0.01 ($2,000.01): FAIL (RULE_1)
+        Rule 1: DAY mode max risk is 1.0% equity ($1,000 on $100k equity) per HOM-732.
+        Exact boundary ($1,000): PASS
+        Boundary - epsilon ($980): PASS
+        Boundary + epsilon ($1,020): FAIL (RULE_1)
         """
         equity = 100_000.0
 
-        # Exact boundary: 100 shares * ($120 - $100) = $2,000.00 (2.0%)
+        # Exact boundary: 50 shares * ($120 - $100) = $1,000.00 (1.0%)
         order_exact = OrderRequest(
             client_order_id="DAY-R1-EXACT",
             symbol="AAPL",
-            quantity=100,
+            quantity=50,
             entry_price=120.0,
             stop_loss_price=100.0,
             trading_mode="DAY"
         )
         self.engine.validate_rule1_max_risk(order_exact, equity)
 
-        # Boundary - epsilon: 99 shares * ($120 - $100) = $1,980.00 (< 2.0%)
+        # Boundary - epsilon: 49 shares * ($120 - $100) = $980.00 (< 1.0%)
         order_under = OrderRequest(
             client_order_id="DAY-R1-UNDER",
             symbol="AAPL",
-            quantity=99,
+            quantity=49,
             entry_price=120.0,
             stop_loss_price=100.0,
             trading_mode="DAY"
         )
         self.engine.validate_rule1_max_risk(order_under, equity)
 
-        # Boundary + epsilon: 101 shares * ($120 - $100) = $2,020.00 (> 2.0%)
+        # Boundary + epsilon: 51 shares * ($120 - $100) = $1,020.00 (> 1.0%)
         order_over = OrderRequest(
             client_order_id="DAY-R1-OVER",
             symbol="AAPL",
-            quantity=101,
+            quantity=51,
             entry_price=120.0,
             stop_loss_price=100.0,
             trading_mode="DAY"
@@ -353,8 +353,8 @@ class TestAgentPipelineTradingModeBVA(unittest.TestCase):
 
     def test_haziq_position_sizing_and_rr_ratio(self):
         """
-        Haziq Portfolio Risk:
-        - DAY: 1.5% equity risk, TP1 target R:R 1:1.5-1:2
+        Haziq Portfolio Risk (HOM-732):
+        - DAY: <= 1.0% equity risk, TP1 target R:R >= 1:2
         - SWING: 1.0% equity risk, TP1 target R:R 1:3
         """
         equity = 100_000.0
@@ -365,9 +365,9 @@ class TestAgentPipelineTradingModeBVA(unittest.TestCase):
         # DAY mode
         res_day = self.pipeline.evaluate_haziq_synthesis(candidate, tariq_res, nawwar_res, equity, trading_mode="DAY")
         self.assertEqual(res_day["trading_mode"], "DAY")
-        # Target risk capital = 1.5% ($1,500)
-        self.assertLessEqual(res_day["actual_risk_amount"], 1500.0)
-        self.assertAlmostEqual(res_day["rr_ratio"], 1.5, delta=0.1)
+        # Target risk capital <= 1.0% ($1,000)
+        self.assertLessEqual(res_day["actual_risk_amount"], 1000.0)
+        self.assertAlmostEqual(res_day["rr_ratio"], 2.0, delta=0.1)
 
         # SWING mode
         res_swing = self.pipeline.evaluate_haziq_synthesis(candidate, tariq_res, nawwar_res, equity, trading_mode="SWING")

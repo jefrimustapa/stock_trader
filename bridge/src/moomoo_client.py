@@ -15,7 +15,7 @@ try:
     from moomoo import (
         OpenSecTradeContext, TrdEnv, TrdMarket, RET_OK, SysConfig,
         OpenQuoteContext, SubType, KLType, Market,
-        OrderType, TrdSide, ModifyOrderOp, OrderStatus
+        OrderType, TrdSide, ModifyOrderOp, OrderStatus, TimeInForce
     )
     from moomoo.common.open_context_base import OpenContextBase, ContextStatus, ReqInfo, PacketErr
     # Patch OpenContextBase._init_connect_sync to avoid infinite while loop on auth failure
@@ -47,6 +47,7 @@ except ImportError:
     TrdSide = None
     ModifyOrderOp = None
     OrderStatus = None
+    TimeInForce = None
 
 
 class SimulateOnlySecurityError(RuntimeError):
@@ -1818,6 +1819,12 @@ class MoomooClient:
         side_raw = str(order_dict.get("order_side", "BUY")).strip().upper()
         trd_side = TrdSide.SELL if side_raw == "SELL" else (TrdSide.BUY if TrdSide else "BUY")
         order_type = OrderType.NORMAL if OrderType else "NORMAL"
+        tif_raw = str(order_dict.get("time_in_force") or "DAY").strip().upper()
+        tif_norm = "GTC" if tif_raw == "GTC" else "DAY"
+        if TimeInForce is not None:
+            time_in_force_val = TimeInForce.GTC if tif_norm == "GTC" else TimeInForce.DAY
+        else:
+            time_in_force_val = tif_norm
         acc_num = int(self._account_id) if self._account_id and str(self._account_id).isdigit() else 0
 
         try:
@@ -1828,13 +1835,14 @@ class MoomooClient:
                 trd_side=trd_side,
                 order_type=order_type,
                 trd_env=TrdEnv.SIMULATE if TrdEnv else "SIMULATE",
-                acc_id=acc_num
+                acc_id=acc_num,
+                time_in_force=time_in_force_val,
             )
             if ret_code == RET_OK and df_res is not None and not df_res.empty:
                 broker_order_id = str(df_res["order_id"].iloc[0])
                 logger.info(
-                    "Order placed successfully at Moomoo OpenD Paper Trading: ID %s (Symbol: %s, Qty: %d, Price: $%.2f)",
-                    broker_order_id, norm_sym, quantity, price
+                    "Order placed successfully at Moomoo OpenD Paper Trading: ID %s (Symbol: %s, Qty: %d, Price: $%.2f, TIF: %s)",
+                    broker_order_id, norm_sym, quantity, price, tif_norm
                 )
                 return {
                     "order_id": broker_order_id,
@@ -1845,6 +1853,7 @@ class MoomooClient:
                     "symbol": norm_sym,
                     "quantity": quantity,
                     "price": price,
+                    "time_in_force": tif_norm,
                     "error": None
                 }
             else:
