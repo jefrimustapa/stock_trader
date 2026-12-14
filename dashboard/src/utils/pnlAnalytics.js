@@ -49,8 +49,10 @@ export function getTradeExitPrice(trade) {
 }
 
 export function getTradeMode(trade) {
-  const raw = String(trade?.trading_mode || 'DAY').trim().toUpperCase();
-  return raw === 'SWING' ? 'SWING' : 'DAY';
+  const raw = String(trade?.trading_mode ?? '').trim().toUpperCase();
+  if (raw === 'SWING') return 'SWING';
+  if (raw === 'DAY') return 'DAY';
+  return 'UNKNOWN';
 }
 
 export function getTradeSourceCategory(trade) {

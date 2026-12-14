@@ -73,7 +73,9 @@ class PositionReconciler:
             if qty != 0 and symbol not in sl_symbols:
                 is_short = qty < 0
                 abs_qty = abs(qty)
-                time_in_force = "GTC" if active_mode == "SWING" else "DAY"
+                raw_pos_mode = str(pos.get("trading_mode") or "").strip().upper()
+                pos_mode = raw_pos_mode if raw_pos_mode in ("DAY", "SWING") else active_mode
+                time_in_force = "GTC" if pos_mode == "SWING" else "DAY"
                 logger.warning(
                     "RECONCILIATION ALERT: Open %s position in %s has NO protective Hard Stop Loss. Injecting emergency SL (%s).",
                     "SHORT" if is_short else "LONG",

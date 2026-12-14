@@ -900,6 +900,7 @@ export function AnalyticsPage() {
                           <Chip
                             label={getTradeMode(trade)}
                             size="small"
+                            variant={getTradeMode(trade) === 'UNKNOWN' ? 'outlined' : 'filled'}
                             color={getTradeMode(trade) === 'SWING' ? 'info' : 'default'}
                             sx={{ height: 20, fontSize: '0.7rem' }}
                           />

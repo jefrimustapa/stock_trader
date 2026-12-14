@@ -174,7 +174,7 @@ class HardRulesEngine:
     def validate_rule1_max_risk(self, order: OrderRequest, account_equity: float) -> None:
         """
         Rule 1: Risk Amount = Qty * (EntryPrice - StopLossPrice) <= Allowed Risk % Equity.
-        DAY: <= 2.0% Equity.
+        DAY: <= 1.0% Equity.
         SWING: <= 1.0% Equity (mitigates overnight gap risk).
         Evaluates risk for long buy orders.
         """
@@ -183,7 +183,7 @@ class HardRulesEngine:
                 raise HardRuleViolation("RULE_1", "Stop loss price must be below entry price for long buy orders.")
 
             risk_amount = order.quantity * (order.entry_price - order.stop_loss_price)
-            max_risk_pct = 0.01 if order.trading_mode == "SWING" else 0.02
+            max_risk_pct = 0.01
             max_allowed_risk = account_equity * max_risk_pct
 
             # Round to 4 decimal places to prevent floating point imprecision at exact boundary

@@ -260,7 +260,7 @@ def get_positions(caller: str = Depends(authenticate_request)):
             code = str(pos_dict.get("code", "")).strip()
             clean_sym = code.split(".")[-1] if "." in code else code
             order_row = conn.execute("""
-                SELECT order_id, cycle_id, source, created_at
+                SELECT order_id, cycle_id, source, trading_mode, created_at
                 FROM paper_orders
                 WHERE symbol = ? OR symbol = ?
                 ORDER BY id DESC LIMIT 1
@@ -270,11 +270,13 @@ def get_positions(caller: str = Depends(authenticate_request)):
                 pos_dict["source"] = order_row["source"]
                 pos_dict["order_id"] = order_row["order_id"]
                 pos_dict["cycle_id"] = order_row["cycle_id"]
+                pos_dict["trading_mode"] = order_row["trading_mode"]
                 pos_dict["attribution_date"] = order_row["created_at"]
             else:
                 pos_dict["source"] = None
                 pos_dict["order_id"] = None
                 pos_dict["cycle_id"] = None
+                pos_dict["trading_mode"] = None
                 pos_dict["attribution_date"] = None
             enriched_positions.append(pos_dict)
 
