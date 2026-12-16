@@ -128,7 +128,7 @@ class TestHardRulesBVA(unittest.TestCase):
         self.assertFalse(passed, "Expected 1.01% ADV20 to be rejected")
         self.assertIn("RULE_5", msg)
 
-    # --- Rule 6: Trading Window (09:45:00 - 15:44:59 NY) ---
+    # --- Rule 6: Trading Window (09:45:00 - 14:44:59 NY, HOM-1104) ---
     def test_r6a_trading_window_09_44_59_rejected(self):
         dt = datetime(2026, 11, 14, 9, 44, 59, tzinfo=NY_TZ)
         passed, msg = self.validator.test_time_window_boundary(dt)
@@ -140,15 +140,15 @@ class TestHardRulesBVA(unittest.TestCase):
         passed, msg = self.validator.test_time_window_boundary(dt)
         self.assertTrue(passed, f"Expected 09:45:00 NY to pass, got: {msg}")
 
-    def test_r6b_trading_window_15_44_59_accepted(self):
-        dt = datetime(2026, 11, 14, 15, 44, 59, tzinfo=NY_TZ)
+    def test_r6b_trading_window_14_44_59_accepted(self):
+        dt = datetime(2026, 11, 14, 14, 44, 59, tzinfo=NY_TZ)
         passed, msg = self.validator.test_time_window_boundary(dt)
-        self.assertTrue(passed, f"Expected 15:44:59 NY to pass, got: {msg}")
+        self.assertTrue(passed, f"Expected 14:44:59 NY to pass, got: {msg}")
 
-    def test_r6b_trading_window_15_45_00_rejected(self):
-        dt = datetime(2026, 11, 14, 15, 45, 0, tzinfo=NY_TZ)
+    def test_r6b_trading_window_14_45_00_rejected(self):
+        dt = datetime(2026, 11, 14, 14, 45, 0, tzinfo=NY_TZ)
         passed, msg = self.validator.test_time_window_boundary(dt)
-        self.assertFalse(passed, "Expected 15:45:00 NY to be rejected")
+        self.assertFalse(passed, "Expected 14:45:00 NY to be rejected")
         self.assertIn("RULE_6", msg)
 
     # --- Rule 7: Idempotency (Unique client_order_id) ---

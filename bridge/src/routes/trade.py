@@ -8,8 +8,9 @@ from pydantic import BaseModel, Field
 
 from ..config import BridgeConfig
 from ..security import authenticate_request
-from ..hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price
+from ..hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price, resolve_effective_equity
 from ..moomoo_client import get_moomoo_client
+from ..agent_pipeline import get_agent_pipeline
 
 logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
@@ -129,6 +130,11 @@ def submit_trade(
             }
         )
     current_equity = account_equity
+    allocated_equity: Optional[float] = None
+    try:
+        allocated_equity = get_agent_pipeline().get_max_buying_power_limit()
+    except Exception:
+        allocated_equity = None
 
     # Load market data cache for Rule 5 ADV20 verification
     market_cache = _load_market_watchlist()
@@ -140,7 +146,8 @@ def submit_trade(
             trade_date=trade_date,
             current_equity=current_equity,
             check_time_ny=now_ny,
-            market_data_cache=market_cache
+            market_data_cache=market_cache,
+            allocated_equity=allocated_equity
         )
     except HardRuleViolation as e:
         raise HTTPException(

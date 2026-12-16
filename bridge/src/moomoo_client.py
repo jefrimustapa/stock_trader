@@ -1146,43 +1146,64 @@ class MoomooClient:
             if not end_date:
                 end_date = today_date.strftime("%Y-%m-%d")
             if not start_date:
-                start_date = (today_date - datetime.timedelta(days=max(90, num * 2))).strftime("%Y-%m-%d")
+                interval_clean = str(interval).lower()
+                if interval_clean in ("1m", "5m", "15m"):
+                    lookback_days = max(10, (num // 10) + 5)
+                else:
+                    lookback_days = max(90, num * 2)
+                start_date = (today_date - datetime.timedelta(days=lookback_days)).strftime("%Y-%m-%d")
 
-            res = ctx.request_history_kline(
-                code=norm_sym,
-                start=start_date,
-                end=end_date,
-                ktype=ktype,
-                max_count=num
-            )
-            ret_code = res[0]
-            data = res[1]
-
-            if ret_code != RET_OK:
-                logger.warning("request_history_kline failed for %s: ret=%s, data=%s", norm_sym, ret_code, data)
-                return {
-                    "status": "ERROR",
-                    "connected": True,
-                    "opend_status": conn_status,
-                    "symbol": norm_sym,
-                    "candles": [],
-                    "error": str(data)
+            all_candles = []
+            page_req_key = None
+            max_pages = 50
+            for _ in range(max_pages):
+                req_kwargs = {
+                    "code": norm_sym,
+                    "start": start_date,
+                    "end": end_date,
+                    "ktype": ktype,
+                    "max_count": num,
                 }
+                if page_req_key is not None:
+                    req_kwargs["page_req_key"] = page_req_key
 
-            candles = []
-            if hasattr(data, "iterrows"):
-                for _, row in data.iterrows():
-                    candles.append({
-                        "time": str(row.get("time_key", "")),
-                        "open": float(row.get("open", 0.0)),
-                        "high": float(row.get("high", 0.0)),
-                        "low": float(row.get("low", 0.0)),
-                        "close": float(row.get("close", 0.0)),
-                        "volume": float(row.get("volume", 0.0))
-                    })
-            elif isinstance(data, list):
-                for item in data:
-                    candles.append(item)
+                res = ctx.request_history_kline(**req_kwargs)
+                ret_code = res[0]
+                data = res[1]
+                next_page_key = res[2] if len(res) > 2 else None
+
+                if ret_code != RET_OK:
+                    logger.warning("request_history_kline failed for %s: ret=%s, data=%s", norm_sym, ret_code, data)
+                    if not all_candles:
+                        return {
+                            "status": "ERROR",
+                            "connected": True,
+                            "opend_status": conn_status,
+                            "symbol": norm_sym,
+                            "candles": [],
+                            "error": str(data)
+                        }
+                    break
+
+                if hasattr(data, "iterrows"):
+                    for _, row in data.iterrows():
+                        all_candles.append({
+                            "time": str(row.get("time_key", "")),
+                            "open": float(row.get("open", 0.0)),
+                            "high": float(row.get("high", 0.0)),
+                            "low": float(row.get("low", 0.0)),
+                            "close": float(row.get("close", 0.0)),
+                            "volume": float(row.get("volume", 0.0))
+                        })
+                elif isinstance(data, list):
+                    for item in data:
+                        all_candles.append(item)
+
+                if not next_page_key:
+                    break
+                page_req_key = next_page_key
+
+            candles = all_candles[-num:] if num > 0 else all_candles
 
             return {
                 "status": "OK",

@@ -28,6 +28,20 @@ def resolve_market_price(*values: Any) -> Optional[float]:
     return None
 
 
+def resolve_effective_equity(
+    broker_equity: float,
+    allocated_equity: Optional[float] = None
+) -> float:
+    """
+    Returns effective equity for PDT and risk checks: min(broker_equity, allocated_equity)
+    when allocated_equity > 0, preventing raw SIMULATE balance from masking small allocations.
+    """
+    base = float(broker_equity)
+    if allocated_equity is not None and float(allocated_equity) > 0:
+        return min(base, float(allocated_equity))
+    return base
+
+
 def get_rolling_business_day_start(current_date_str: str, business_days: int = 5) -> str:
     """
     Computes the start date of a rolling window of N business days (Mon-Fri)
@@ -394,7 +408,7 @@ class HardRulesEngine:
     ) -> None:
         """
         Rule 6: Trading Window Validation.
-        - DAY Mode: New entries allowed strictly between 09:45:00 and 15:44:59.999 America/New_York (< 15:45:00).
+        - DAY Mode: New entries allowed strictly between 09:45:00 and 14:44:59.999 America/New_York (< 14:45:00, 60m before EOD flatten).
         - SWING Mode: Allows regular market session entries [09:30:00 - 16:00:00) NY without mandatory 15:45:00 force exit.
         - Exit SELL orders allowed during full market session [09:30:00 - 16:00:00) to protect capital.
         """
@@ -414,12 +428,12 @@ class HardRulesEngine:
                 )
         else:
             start_time = time(9, 45, 0)
-            cutoff_time = time(15, 45, 0)
+            cutoff_time = time(14, 45, 0)
 
             if not (start_time <= current_time < cutoff_time):
                 raise HardRuleViolation(
                     "RULE_6",
-                    f"Outside trading window: Current time {current_time.strftime('%H:%M:%S')} NY is outside allowed [09:45:00 - 15:45:00)."
+                    f"Outside trading window: Current time {current_time.strftime('%H:%M:%S')} NY is outside allowed [09:45:00 - 14:45:00)."
                 )
 
     def validate_rule7_idempotency(self, client_order_id: str) -> None:
@@ -497,20 +511,22 @@ class HardRulesEngine:
         trade_date: str,
         current_equity: float,
         check_time_ny: Optional[datetime] = None,
-        market_data_cache: Optional[Dict[str, Any]] = None
+        market_data_cache: Optional[Dict[str, Any]] = None,
+        allocated_equity: Optional[float] = None
     ) -> Dict[str, Any]:
         """Runs deterministic hard rule checks sequentially."""
+        effective_equity = resolve_effective_equity(account_equity, allocated_equity)
         self.validate_rule7_idempotency(order.client_order_id)
         if order.order_side == "BUY":
             self.validate_rule4_penny_stock(order)
             self.validate_rule5_verified_liquidity(order, market_data_cache)
             self.validate_rule6_trading_window(check_time_ny, order=order)
-            self.validate_rule1_max_risk(order, account_equity)
+            self.validate_rule1_max_risk(order, effective_equity)
             self.validate_rule2_daily_drawdown(trade_date, current_equity)
-            self.validate_rule3_pdt(account_equity, trade_date, order=order)
+            self.validate_rule3_pdt(effective_equity, trade_date, order=order)
         else:
             # SELL orders (position exit, Stop Loss, Take Profit, liquidation)
             self.validate_rule6_trading_window(check_time_ny, order=order)
-            self.validate_rule3_pdt(account_equity, trade_date, order=order)
+            self.validate_rule3_pdt(effective_equity, trade_date, order=order)
 
         return {"valid": True, "client_order_id": order.client_order_id}
