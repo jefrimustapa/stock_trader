@@ -34,7 +34,7 @@ class TestOffHoursKlineGuardBVA(unittest.TestCase):
         }
         client.get_history_kline.return_value = {
             "status": "OK",
-            "candles": [{"close": 150.0, "high": 155.0, "low": 145.0, "volume": 1000} for _ in range(10)],
+            "candles": [{"time": "2026-12-14", "close": 150.0, "high": 155.0, "low": 145.0, "volume": 1000} for _ in range(10)],
         }
         return client
 

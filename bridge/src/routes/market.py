@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Query, HTTPException, status
 
 from ..security import authenticate_request
 from ..moomoo_client import get_moomoo_client
-from ..agent_pipeline import get_agent_pipeline
+from ..agent_pipeline import get_agent_pipeline, is_kline_fresh
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,8 @@ def get_candidate_kline(
 
         candles = []
         data_source = "FALLBACK_CALCULATED"
+        kline_fresh = True
+        stale_reason = None
 
         if not is_paused and moomoo_client is not None:
             try:
@@ -59,6 +61,13 @@ def get_candidate_kline(
                             moomoo_client.release_kline_subscription(clean_symbol, interval="day")
             except Exception as e:
                 logger.warning("Failed to fetch K-line from Moomoo OpenAPI for %s: %s", clean_symbol, e)
+
+        if candles and data_source == "MOOMOO_KLINE_REAL":
+            kline_fresh, stale_reason = is_kline_fresh(candles, interval="day")
+            if not kline_fresh:
+                logger.warning("Rejecting stale K-line for %s: %s", clean_symbol, stale_reason)
+                candles = []
+                data_source = "STALE_KLINE"
 
         # Support & Resistance calculation from candle highs/lows
         support_levels = []
@@ -86,6 +95,8 @@ def get_candidate_kline(
         return {
             "symbol": clean_symbol,
             "data_source": data_source,
+            "kline_fresh": kline_fresh,
+            "stale_reason": stale_reason,
             "pause_buying_active": is_paused,
             "candles_count": len(candles),
             "candles": candles,

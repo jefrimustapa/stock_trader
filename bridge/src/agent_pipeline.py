@@ -26,7 +26,13 @@ from zoneinfo import ZoneInfo
 
 from .config import BridgeConfig
 from .fee_model import MoomooFeeModel
-from .hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price as _resolve_market_price
+from .hard_rules import (
+    HardRulesEngine,
+    OrderRequest,
+    HardRuleViolation,
+    resolve_market_price as _resolve_market_price,
+    resolve_effective_equity,
+)
 from .moomoo_client import get_moomoo_client, _evaluate_security_tradability
 from .paperclip_dispatcher import (
     ACTIVE_REMOTE_STATUSES,
@@ -43,6 +49,49 @@ logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
 
 _L1_PENDING_STATUSES = ("PENDING_L1", "L1_TARIQ_RECEIVED", "L1_NAWWAR_RECEIVED")
+
+
+def is_kline_fresh(
+    candles: Optional[List[Dict[str, Any]]],
+    interval: str = "day",
+    now_ny: Optional[datetime] = None,
+    max_trading_days: int = 2,
+) -> Tuple[bool, str]:
+    """
+    Validates that the latest candlestick bar is within `max_trading_days`
+    (Mon-Fri) of the current NY date. Rejects empty or unparseable bars.
+    """
+    if not candles:
+        return False, "EMPTY_CANDLES"
+
+    last_bar = candles[-1]
+    raw_ts = last_bar.get("time") or last_bar.get("time_key")
+    if not raw_ts or not str(raw_ts).strip():
+        return False, "MISSING_KLINE_TIMESTAMP"
+
+    date_part = str(raw_ts).strip()[:10]
+    try:
+        latest_date = datetime.strptime(date_part, "%Y-%m-%d").date()
+    except ValueError:
+        return False, f"INVALID_KLINE_TIMESTAMP:{raw_ts}"
+
+    ref_date = (now_ny or datetime.now(NY_TZ)).date()
+    if latest_date >= ref_date:
+        return True, f"FRESH (latest={latest_date.isoformat()}, 0 trading days behind)"
+
+    trading_days_behind = 0
+    cursor = latest_date + timedelta(days=1)
+    while cursor <= ref_date:
+        if cursor.weekday() < 5:
+            trading_days_behind += 1
+        cursor += timedelta(days=1)
+
+    if trading_days_behind > max_trading_days:
+        return False, (
+            f"STALE_KLINE (latest={latest_date.isoformat()}, "
+            f"{trading_days_behind} trading days behind {ref_date.isoformat()} > {max_trading_days})"
+        )
+    return True, f"FRESH (latest={latest_date.isoformat()}, {trading_days_behind} trading days behind)"
 _L2_READY_STATUSES = ("L1_PASSED", "L1_SELL_EVALUATED")
 _NON_TERMINAL_CANDIDATE_STATUSES = (
     "PENDING_L1",
@@ -610,6 +659,9 @@ class AgentPipeline:
         candles = candidate.get("candles")
         data_source = "HEURISTIC_MOCK"
         atr_14 = None
+        fetched_from_broker = False
+        kline_fresh = True
+        stale_reason = None
 
         # Check pause buying status: when active, protect the 100-symbol/30-day OpenAPI K-line quota
         is_paused = self.get_pause_buying_status()
@@ -658,13 +710,23 @@ class AgentPipeline:
                             kl_resp = self.moomoo_client.get_history_kline(symbol, interval=kline_interval, num=kline_num)
                             if kl_resp.get("status") in ("OK", "HEALTHY") and kl_resp.get("candles"):
                                 candles = kl_resp["candles"]
+                                fetched_from_broker = True
                         if not candles and hasattr(self.moomoo_client, "get_cur_kline_with_sub"):
                             kl_resp = self.moomoo_client.get_cur_kline_with_sub(symbol, interval=kline_interval, num=kline_num)
                             if kl_resp.get("status") in ("OK", "HEALTHY") and kl_resp.get("candles"):
                                 candles = kl_resp["candles"]
+                                fetched_from_broker = True
                                 self.moomoo_client.release_kline_subscription(symbol, interval=kline_interval)
                 except Exception as e:
                     logger.warning("Failed to fetch live K-line for %s: %s", symbol, e)
+
+        if candles and (fetched_from_broker or "time" in candles[-1] or "time_key" in candles[-1]):
+            kline_interval_chk = "15m" if mode == "DAY" else "day"
+            kline_fresh, stale_reason = is_kline_fresh(candles, interval=kline_interval_chk, now_ny=now_ny)
+            if not kline_fresh:
+                logger.warning("[Tariq] Rejecting stale K-line for %s: %s", symbol, stale_reason)
+                candles = None
+                data_source = "STALE_KLINE"
 
         if candles and len(candles) >= 5:
             data_source = "MOOMOO_KLINE_REAL"
@@ -759,7 +821,7 @@ class AgentPipeline:
                     wyckoff_phase = "DISTRIBUTION_BREAKDOWN"
 
         fvg_confluence = "BULLISH_FVG_CONFIRMED" if s_tech >= 65.0 else "TESTING_LIQUIDITY_ZONE"
-        passed = s_tech >= 60.0
+        passed = (s_tech >= 60.0) and (kline_fresh or is_held)
         timeframe_label = "4H/Daily+1H_ADAPTIVE" if mode == "SWING" else "5M/15M"
         return {
             "agent": "Tariq",
@@ -769,6 +831,8 @@ class AgentPipeline:
             "timeframe": timeframe_label,
             "s_tech": s_tech,
             "passed": passed,
+            "kline_fresh": kline_fresh,
+            "stale_reason": stale_reason,
             "wyckoff_phase": wyckoff_phase,
             "wyckoff_spring_detected": wyckoff_spring_detected,
             "structural_breakdown": structural_breakdown,
@@ -1159,6 +1223,108 @@ class AgentPipeline:
     # =========================================================================
     # L2: Haziq (Portfolio & Strategy Lead)
     # =========================================================================
+    def _get_existing_symbol_exposure(
+        self,
+        symbol: str,
+        candidate: Dict[str, Any],
+        price: float,
+    ) -> Dict[str, float]:
+        """Computes existing held + pending BUY notional and risk for a symbol."""
+        is_held = bool(candidate.get("is_held"))
+        held_qty = abs(int(candidate.get("held_qty") or 0))
+        if candidate.get("held_value") is not None:
+            held_value = float(candidate["held_value"])
+        elif is_held and held_qty > 0 and price > 0:
+            held_value = round(held_qty * price, 2)
+        else:
+            held_value = 0.0
+
+        pending_buy_value = float(candidate.get("pending_value") or 0.0)
+        pending_buy_risk = float(candidate.get("pending_risk") or 0.0)
+        held_risk = float(candidate.get("held_risk")) if candidate.get("held_risk") is not None else 0.0
+
+        try:
+            with self._get_connection() as conn:
+                if pending_buy_value == 0.0:
+                    pending_rows = conn.execute(
+                        """
+                        SELECT quantity, entry_price, stop_loss_price
+                        FROM paper_orders
+                        WHERE symbol = ? AND order_side = 'BUY' AND status IN ('SUBMITTED', 'PENDING')
+                        """,
+                        (symbol,),
+                    ).fetchall()
+                    for r in pending_rows:
+                        qty = abs(int(r["quantity"] or 0))
+                        ep = float(r["entry_price"] or 0.0)
+                        sl = float(r["stop_loss_price"] or 0.0)
+                        pending_buy_value += qty * ep
+                        pending_buy_risk += qty * max(0.0, ep - sl)
+
+                if candidate.get("held_risk") is None and is_held and held_qty > 0:
+                    filled_row = conn.execute(
+                        """
+                        SELECT stop_loss_price
+                        FROM paper_orders
+                        WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
+                        ORDER BY id DESC LIMIT 1
+                        """,
+                        (symbol,),
+                    ).fetchone()
+                    if filled_row and filled_row["stop_loss_price"]:
+                        sl = float(filled_row["stop_loss_price"])
+                        held_risk = held_qty * max(0.0, price - sl)
+        except Exception as e:
+            logger.warning("Error computing existing exposure for %s: %s", symbol, e)
+
+        return {
+            "held_value": round(held_value, 2),
+            "pending_buy_value": round(pending_buy_value, 2),
+            "existing_symbol_value": round(held_value + pending_buy_value, 2),
+            "held_risk": round(held_risk, 2),
+            "pending_buy_risk": round(pending_buy_risk, 2),
+            "existing_symbol_risk": round(held_risk + pending_buy_risk, 2),
+        }
+
+    def check_post_exit_cooldown(
+        self,
+        symbol: str,
+        now_utc: Optional[datetime] = None,
+        cooldown_minutes: int = 60,
+    ) -> Tuple[bool, str]:
+        """Blocks immediate same-day re-entry within `cooldown_minutes` after an exit."""
+        if cooldown_minutes <= 0:
+            return True, "Post-exit cooldown disabled"
+        ref_utc = now_utc or datetime.now(timezone.utc)
+        if ref_utc.tzinfo is None:
+            ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+        try:
+            with self._get_connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT created_at
+                    FROM paper_orders
+                    WHERE symbol = ?
+                      AND (order_side = 'SELL' OR source LIKE 'EXIT_%')
+                      AND status IN ('FILLED', 'SUBMITTED', 'PENDING')
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (symbol,),
+                ).fetchone()
+                if row and row["created_at"]:
+                    exit_dt = datetime.fromisoformat(str(row["created_at"]))
+                    if exit_dt.tzinfo is None:
+                        exit_dt = exit_dt.replace(tzinfo=timezone.utc)
+                    elapsed_min = (ref_utc - exit_dt).total_seconds() / 60.0
+                    if 0.0 <= elapsed_min < float(cooldown_minutes):
+                        return (
+                            False,
+                            f"Post-exit cooldown active for {symbol}: exited {elapsed_min:.1f}m ago (< {cooldown_minutes}m)",
+                        )
+        except Exception as e:
+            logger.warning("Error checking post-exit cooldown for %s: %s", symbol, e)
+        return True, f"No exit within {cooldown_minutes}m cooldown window"
+
     def evaluate_haziq_synthesis(
         self,
         candidate: Dict[str, Any],
@@ -1178,6 +1344,10 @@ class AgentPipeline:
         """
         mode = (trading_mode or candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
         symbol = candidate.get("symbol", "UNKNOWN")
+        account_equity = resolve_effective_equity(
+            account_equity,
+            candidate.get("allocated_equity") or candidate.get("max_buying_power"),
+        )
         raw_price = float(candidate.get("price", 10.0))
         price = round(raw_price, 2) if raw_price >= 1.0 else round(raw_price, 4)
         s_tech = float(tariq_res.get("s_tech", 0.0))
@@ -1206,12 +1376,27 @@ class AgentPipeline:
         if risk_per_share <= 0:
             risk_per_share = 0.05
 
-        # Position Sizing
-        shares_by_risk = math.floor(total_risk_capital / risk_per_share)
-        shares_by_cap = math.floor(max_position_value / price) if price > 0 else 0
+        # Position Sizing (subtract existing held + pending exposure when scaling in)
+        is_held = bool(candidate.get("is_held"))
+        allow_scale_in = bool(candidate.get("allow_scale_in"))
+        exposure = self._get_existing_symbol_exposure(symbol, candidate, price)
+        existing_symbol_value = exposure["existing_symbol_value"]
+        existing_symbol_risk = exposure["existing_symbol_risk"]
+
+        if allow_scale_in or existing_symbol_value > 0:
+            remaining_risk_capital = max(0.0, total_risk_capital - existing_symbol_risk)
+            remaining_symbol_cap = max(0.0, max_position_value - existing_symbol_value)
+            shares_by_risk = math.floor(remaining_risk_capital / risk_per_share)
+            shares_by_cap = math.floor(remaining_symbol_cap / price) if price > 0 else 0
+        else:
+            shares_by_risk = math.floor(total_risk_capital / risk_per_share)
+            shares_by_cap = math.floor(max_position_value / price) if price > 0 else 0
+
         if new_stock_buying_limit is not None:
             shares_by_ceiling = math.floor(new_stock_buying_limit / price) if (price > 0 and new_stock_buying_limit > 0) else 0
             allocated_shares = max(0, min(shares_by_risk, shares_by_cap, shares_by_ceiling))
+        elif allow_scale_in:
+            allocated_shares = max(0, min(shares_by_risk, shares_by_cap))
         else:
             allocated_shares = max(1, min(shares_by_risk, shares_by_cap))
         position_value = round(allocated_shares * price, 2)
@@ -1268,9 +1453,15 @@ class AgentPipeline:
             break_even_stop_loss = price
 
         # Active Position Watch for held positions (Anti-Stop-Hunt & Early Threat Exit)
-        is_held = bool(candidate.get("is_held"))
-        allow_scale_in = bool(candidate.get("allow_scale_in"))
-        if new_stock_buying_limit is not None and (not is_held or allow_scale_in) and allocated_shares <= 0:
+        if (not is_held or allow_scale_in) and allocated_shares <= 0:
+            passed_entry_gate = False
+
+        fee_drag_gate = MoomooFeeModel.evaluate_fee_drag_gate(
+            entry_price=price,
+            target_price=tp1_price,
+            quantity=allocated_shares,
+        )
+        if (not is_held or allow_scale_in) and not fee_drag_gate["passed"]:
             passed_entry_gate = False
         held_action = "ENTER"
         if is_held:
@@ -1334,6 +1525,8 @@ class AgentPipeline:
             "tp1_mode": tp1_mode,
             "tp1_partial_eligible": tp1_partial_eligible,
             "new_stock_buying_limit": new_stock_buying_limit,
+            "existing_symbol_value": existing_symbol_value,
+            "fee_drag_gate": fee_drag_gate,
             "thesis": thesis
         }
 
@@ -1365,6 +1558,10 @@ class AgentPipeline:
         mode = (trading_mode or candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
         time_in_force = "GTC" if mode == "SWING" else "DAY"
         holding_days = int(candidate.get("holding_days", 0))
+        account_equity = resolve_effective_equity(
+            account_equity,
+            candidate.get("allocated_equity") or candidate.get("max_buying_power"),
+        )
 
         symbol = candidate.get("symbol", "UNKNOWN")
         price = float(haziq_res.get("entry_price", candidate.get("price", 10.0)))
@@ -1458,14 +1655,14 @@ class AgentPipeline:
             all_passed = False
             rejection_reason = "Rule 5 Violation: Order quantity exceeds 1.0% ADV20"
 
-        # Rule 6: Market Time Window (DAY: 09:45 - 15:45 NY, SWING: 09:30 - 16:00 NY)
+        # Rule 6: Market Time Window (DAY: 09:45 - 14:45 NY, SWING: 09:30 - 16:00 NY)
         r6_pass = True
         if not mock_market_window:
             try:
                 self.hard_rules_engine.validate_rule6_trading_window(now_ny, order=order)
             except HardRuleViolation:
                 r6_pass = False
-        window_label = "09:30 - 16:00 NY" if mode == "SWING" else "09:45 - 15:45 NY"
+        window_label = "09:30 - 16:00 NY" if mode == "SWING" else "09:45 - 14:45 NY"
         rule_checks.append({
             "rule": f"Rule 6: Market Window {window_label}",
             "passed": r6_pass,
@@ -1535,6 +1732,80 @@ class AgentPipeline:
         if not r_dedup_pass and all_passed:
             all_passed = False
             rejection_reason = f"Symbol {symbol} already has active order/open position ({active_order_status}). Repeat buy blocked."
+
+        # Combined Single-Counter 20% Exposure & Aggregate Symbol Risk (HOM-1104 Fix 2)
+        exposure = self._get_existing_symbol_exposure(symbol, candidate, price)
+        existing_symbol_value = exposure["existing_symbol_value"]
+        existing_symbol_risk = exposure["existing_symbol_risk"]
+        order_value = round(price * raw_quantity, 2)
+        combined_symbol_value = round(existing_symbol_value + order_value, 2)
+        max_symbol_exposure = round(account_equity * 0.20, 2)
+        r_symbol_cap_pass = (raw_quantity > 0) and (combined_symbol_value <= max_symbol_exposure)
+
+        order_risk = round(raw_quantity * max(0.0, price - stop_loss), 2)
+        combined_symbol_risk = round(existing_symbol_risk + order_risk, 2)
+        combined_risk_pct = (combined_symbol_risk / account_equity * 100.0) if account_equity > 0 else 100.0
+        r_combined_risk_pass = round(combined_risk_pct, 4) <= max_allowed_risk_pct
+
+        if allow_scale_in or existing_symbol_value > 0:
+            rule_checks.append({
+                "rule": "Single-Counter 20% Cap (Combined Exposure)",
+                "passed": r_symbol_cap_pass,
+                "detail": (
+                    f"Combined ${combined_symbol_value:,.2f} <= 20% cap ${max_symbol_exposure:,.2f}"
+                    if r_symbol_cap_pass
+                    else f"Combined ${combined_symbol_value:,.2f} (existing ${existing_symbol_value:,.2f} + order ${order_value:,.2f}) exceeds 20% cap ${max_symbol_exposure:,.2f}"
+                ),
+            })
+            if not r_symbol_cap_pass and all_passed:
+                all_passed = False
+                rejection_reason = (
+                    f"Single-Counter 20% Cap Violation: Combined exposure ${combined_symbol_value:,.2f} "
+                    f"exceeds 20% of equity (${max_symbol_exposure:,.2f})"
+                )
+
+            rule_checks.append({
+                "rule": f"Combined Symbol Risk <= {max_allowed_risk_pct:.1f}%",
+                "passed": r_combined_risk_pass,
+                "detail": f"Combined symbol risk {combined_risk_pct:.2f}% (Limit: {max_allowed_risk_pct:.1f}%)",
+            })
+            if not r_combined_risk_pass and all_passed:
+                all_passed = False
+                rejection_reason = (
+                    f"Combined Symbol Risk Violation: {combined_risk_pct:.2f}% exceeds {max_allowed_risk_pct:.1f}%"
+                )
+
+        # Post-Exit Cooldown Gate (HOM-1104 Fix 4)
+        cooldown_minutes = int(candidate.get("cooldown_minutes", 60))
+        now_utc_ref = now_ny.astimezone(timezone.utc) if now_ny.tzinfo else now_ny.replace(tzinfo=timezone.utc)
+        r_cooldown_pass, cooldown_detail = self.check_post_exit_cooldown(
+            symbol, now_utc=now_utc_ref, cooldown_minutes=cooldown_minutes
+        )
+        rule_checks.append({
+            "rule": f"Post-Exit Cooldown ({cooldown_minutes}m)",
+            "passed": r_cooldown_pass,
+            "detail": cooldown_detail,
+        })
+        if not r_cooldown_pass and all_passed:
+            all_passed = False
+            rejection_reason = cooldown_detail
+
+        # Fee-Drag & Minimum Notional Gate (HOM-1104 Fix 4)
+        tp1_price = float(haziq_res.get("take_profit_price") or round(price + (2.0 * max(0.05, price - stop_loss)), 2))
+        fee_gate = MoomooFeeModel.evaluate_fee_drag_gate(
+            entry_price=price,
+            target_price=tp1_price,
+            quantity=raw_quantity,
+        )
+        r_fee_pass = bool(fee_gate["passed"])
+        rule_checks.append({
+            "rule": "Fee-Drag & Minimum Notional Gate",
+            "passed": r_fee_pass,
+            "detail": fee_gate["reason"],
+        })
+        if not r_fee_pass and all_passed:
+            all_passed = False
+            rejection_reason = f"Fee-Drag Gate Violation: {fee_gate['reason']}"
 
         # Dynamic Portfolio Buying Ceiling Control (HOM-439 / Issue #44)
         if new_stock_buying_limit is not None:

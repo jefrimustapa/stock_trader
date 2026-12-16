@@ -213,3 +213,80 @@ class MoomooFeeModel:
             sl_be = round(sl_be + 0.01, 2)
 
         return sl_be
+
+    @classmethod
+    def evaluate_fee_drag_gate(
+        cls,
+        entry_price: float,
+        target_price: float,
+        quantity: int,
+        min_notional: float = 50.0,
+        min_profit_to_fee_ratio: float = 2.0,
+        include_stamp_duty: Optional[bool] = None,
+        usd_myr_rate: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """
+        Evaluates whether a trade clears minimum notional and expected-profit-to-fee
+        thresholds so small allocations are not eroded by round-trip Moomoo fees.
+        """
+        if quantity <= 0 or entry_price <= 0:
+            return {
+                "passed": False,
+                "notional": 0.0,
+                "min_notional": min_notional,
+                "roundtrip_fee": 0.0,
+                "expected_gross_profit": 0.0,
+                "profit_to_fee_ratio": 0.0,
+                "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
+                "reason": "Quantity and entry price must be positive",
+            }
+
+        notional = round(float(entry_price) * int(quantity), 2)
+        rt = cls.calculate_roundtrip_fee(
+            entry_price=entry_price,
+            quantity=quantity,
+            exit_price=target_price,
+            include_stamp_duty=include_stamp_duty,
+            usd_myr_rate=usd_myr_rate,
+        )
+        roundtrip_fee = rt["total_fee"]
+        expected_gross_profit = round(max(0.0, (float(target_price) - float(entry_price)) * int(quantity)), 2)
+        profit_to_fee_ratio = round(expected_gross_profit / roundtrip_fee, 4) if roundtrip_fee > 0 else 0.0
+
+        if notional < min_notional:
+            return {
+                "passed": False,
+                "notional": notional,
+                "min_notional": min_notional,
+                "roundtrip_fee": roundtrip_fee,
+                "expected_gross_profit": expected_gross_profit,
+                "profit_to_fee_ratio": profit_to_fee_ratio,
+                "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
+                "reason": f"Order notional ${notional:.2f} below minimum ${min_notional:.2f}",
+            }
+
+        if roundtrip_fee <= 0 or profit_to_fee_ratio < min_profit_to_fee_ratio:
+            return {
+                "passed": False,
+                "notional": notional,
+                "min_notional": min_notional,
+                "roundtrip_fee": roundtrip_fee,
+                "expected_gross_profit": expected_gross_profit,
+                "profit_to_fee_ratio": profit_to_fee_ratio,
+                "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
+                "reason": (
+                    f"Expected profit ${expected_gross_profit:.2f} / round-trip fee ${roundtrip_fee:.2f} "
+                    f"({profit_to_fee_ratio:.2f}x) below {min_profit_to_fee_ratio:.2f}x minimum"
+                ),
+            }
+
+        return {
+            "passed": True,
+            "notional": notional,
+            "min_notional": min_notional,
+            "roundtrip_fee": roundtrip_fee,
+            "expected_gross_profit": expected_gross_profit,
+            "profit_to_fee_ratio": profit_to_fee_ratio,
+            "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
+            "reason": f"Notional ${notional:.2f} and profit/fee {profit_to_fee_ratio:.2f}x pass fee-drag gate",
+        }
