@@ -131,6 +131,73 @@ def calculate_composite_score(
     return round((w_tech * float(tech_score)) + (w_sent * float(sent_norm)), 2)
 
 
+def _compute_ema(values: List[float], period: int) -> Optional[float]:
+    """Computes the latest Exponential Moving Average for a non-empty price series."""
+    if not values or period <= 0:
+        return None
+    if len(values) < period:
+        ema = sum(values) / len(values)
+        return round(ema, 4)
+    ema = sum(values[:period]) / period
+    k = 2.0 / (period + 1)
+    for price in values[period:]:
+        ema = (price * k) + (ema * (1.0 - k))
+    return round(ema, 4)
+
+
+def compute_intraday_indicators(candles: Optional[List[Dict[str, Any]]]) -> Dict[str, Optional[float]]:
+    """
+    Computes intraday technical levels from candlestick bars:
+    - vwap: Session VWAP for the latest trading date in `candles` (or all bars if untimestamped)
+    - ema9 / ema20: Exponential Moving Averages over close prices
+    - pdh / pdl: Previous Day High / Low from the most recent prior date in `candles`
+    """
+    empty = {"vwap": None, "ema9": None, "ema20": None, "pdh": None, "pdl": None}
+    if not candles:
+        return empty
+
+    closes = [float(c["close"]) for c in candles]
+    ema9 = _compute_ema(closes, 9)
+    ema20 = _compute_ema(closes, 20)
+
+    dated_bars: List[Tuple[str, Dict[str, Any]]] = []
+    for c in candles:
+        raw_ts = c.get("time") or c.get("time_key")
+        date_str = str(raw_ts).strip()[:10] if raw_ts else ""
+        dated_bars.append((date_str, c))
+
+    valid_dates = sorted({d for d, _ in dated_bars if len(d) == 10})
+    if valid_dates:
+        latest_date = valid_dates[-1]
+        session_bars = [c for d, c in dated_bars if d == latest_date]
+        prev_dates = [d for d in valid_dates if d < latest_date]
+        if prev_dates:
+            prev_date = prev_dates[-1]
+            prev_bars = [c for d, c in dated_bars if d == prev_date]
+            pdh = round(max(float(c["high"]) for c in prev_bars), 4)
+            pdl = round(min(float(c["low"]) for c in prev_bars), 4)
+        else:
+            pdh = None
+            pdl = None
+    else:
+        session_bars = candles
+        pdh = None
+        pdl = None
+
+    cum_pv = 0.0
+    cum_vol = 0.0
+    for c in session_bars:
+        vol = float(c.get("volume", 0) or 0)
+        if vol <= 0:
+            continue
+        tp = (float(c["high"]) + float(c["low"]) + float(c["close"])) / 3.0
+        cum_pv += tp * vol
+        cum_vol += vol
+    vwap = round(cum_pv / cum_vol, 4) if cum_vol > 0 else None
+
+    return {"vwap": vwap, "ema9": ema9, "ema20": ema20, "pdh": pdh, "pdl": pdl}
+
+
 def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, float, float]:
     """Return (live_price, cost_price, nominal_price), preferring nominal_price > 0 over cost_price."""
     if not pos:
@@ -659,6 +726,13 @@ class AgentPipeline:
         candles = candidate.get("candles")
         data_source = "HEURISTIC_MOCK"
         atr_14 = None
+        intraday_indicators: Dict[str, Optional[float]] = {
+            "vwap": None,
+            "ema9": None,
+            "ema20": None,
+            "pdh": None,
+            "pdl": None,
+        }
         fetched_from_broker = False
         kline_fresh = True
         stale_reason = None
@@ -758,6 +832,7 @@ class AgentPipeline:
             # Moving average trend & Wyckoff Phase
             sma20 = sum(closes[-lookback:]) / lookback
             sma_trend_up = latest_close >= sma20
+            intraday_indicators = compute_intraday_indicators(candles)
 
             # Up-day vs down-day volume confirmation
             up_vols = [vols[i] for i in range(1, len(candles)) if closes[i] >= closes[i-1]]
@@ -782,8 +857,17 @@ class AgentPipeline:
             bonus_dist = max(0.0, 10.0 - dist_52w) * 0.8
             bonus_mom = min(10.0, max(-10.0, candle_momentum_pct * 0.5))
             bonus_vol = 3.0 if vol_expansion else 0.0
+            bonus_intraday = 0.0
+            if mode == "DAY":
+                vwap_val = intraday_indicators.get("vwap")
+                ema9_val = intraday_indicators.get("ema9")
+                ema20_val = intraday_indicators.get("ema20")
+                if vwap_val is not None:
+                    bonus_intraday += 4.0 if latest_close >= vwap_val else -4.0
+                if ema9_val is not None and ema20_val is not None:
+                    bonus_intraday += 3.0 if ema9_val >= ema20_val else -2.0
 
-            raw_tech = base_score + bonus_rs + bonus_dist + bonus_mom + bonus_vol + (lane_score - 70.0) * 0.2
+            raw_tech = base_score + bonus_rs + bonus_dist + bonus_mom + bonus_vol + bonus_intraday + (lane_score - 70.0) * 0.2
             s_tech = round(max(10.0, min(98.0, raw_tech)), 1)
         else:
             # Baseline S_tech calculated deterministically from screener lane and market confluence
@@ -841,11 +925,22 @@ class AgentPipeline:
             "support_level": support_level,
             "resistance_level": resistance_level,
             "atr_14": atr_14,
+            "vwap": intraday_indicators["vwap"],
+            "ema9": intraday_indicators["ema9"],
+            "ema20": intraday_indicators["ema20"],
+            "pdh": intraday_indicators["pdh"],
+            "pdl": intraday_indicators["pdl"],
             "candle_count": len(candles) if candles else 0,
             "data_source": data_source,
             "fail_fast": not passed,
             "notes": (
                 f"[{mode} | {timeframe_label}] S_tech={s_tech}/100. Wyckoff {wyckoff_phase} with SMC {fvg_confluence} ({data_source}). "
+                + (
+                    f"Intraday levels: VWAP=${intraday_indicators['vwap']:.2f}, EMA9=${intraday_indicators['ema9']:.2f}, EMA20=${intraday_indicators['ema20']:.2f}"
+                    + (f", PDH=${intraday_indicators['pdh']:.2f}, PDL=${intraday_indicators['pdl']:.2f}. " if intraday_indicators["pdh"] is not None and intraday_indicators["pdl"] is not None else ". ")
+                    if intraday_indicators["vwap"] is not None and intraday_indicators["ema9"] is not None and intraday_indicators["ema20"] is not None
+                    else ""
+                )
                 + (f"Anti-Stop-Hunt: Wyckoff Spring detected on low volume (Hold). " if wyckoff_spring_detected else "")
                 + (f"Warning: High Volume Breakdown detected (Exit). " if structural_breakdown else "")
                 + f"Technical confluence {'meets' if passed else 'fails to meet'} threshold criteria >= 60.0."

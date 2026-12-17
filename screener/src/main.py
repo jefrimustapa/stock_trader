@@ -292,13 +292,13 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
 
         # Baseline Institutional Quality Filters (PRICE_CHANGE_RATE is removed 100% from cloud query)
         mode_preset = ScreenerConfig.get_mode_preset(ScreenerConfig.TRADING_MODE)
-        min_52w = float(mode_preset["cloud_min_price_to_52w_high"])
+        raw_min_52w = mode_preset.get("cloud_min_price_to_52w_high")
         req.add_simple_property(name=SimpleProperty.PRICE, lower=ScreenerConfig.CLOUD_MIN_PRICE)
         req.add_simple_property(name=SimpleProperty.MARKET_CAP, lower=ScreenerConfig.CLOUD_MIN_MARKET_CAP)
         if CumulativeProperty is not None and hasattr(CumulativeProperty, "AVG_VOLUME"):
             req.add_cumulative_property(name=CumulativeProperty.AVG_VOLUME, days=20, lower=ScreenerConfig.CLOUD_MIN_ADV20)
-        if hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
-            req.add_simple_property(name=SimpleProperty.PRICE_TO_52W_HIGH, lower=min_52w)
+        if raw_min_52w is not None and hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
+            req.add_simple_property(name=SimpleProperty.PRICE_TO_52W_HIGH, lower=float(raw_min_52w))
 
         # Sort by 20-day average volume descending so the most liquid candidates come first
         if ScrSortDir is not None and CumulativeProperty is not None and hasattr(req, "set_sort"):
@@ -617,13 +617,15 @@ def main():
                 continue
 
             logger.info("Starting market universe scan cycle...")
+            raw_min_52w = mode_preset.get("cloud_min_price_to_52w_high")
+            min_52w_label = f"{float(raw_min_52w):.2f}" if raw_min_52w is not None else "DISABLED"
             logger.info(
-                "Active Screener Parameters [%s]: min_price=$%.2f, min_market_cap=$%.0f, min_adv20=%.0f, min_52w=%.2f, min_rvol=%.2f, max_rvol=%.2f, max_candidates_per_lane=%d, max_cloud_results=%d",
+                "Active Screener Parameters [%s]: min_price=$%.2f, min_market_cap=$%.0f, min_adv20=%.0f, min_52w=%s, min_rvol=%.2f, max_rvol=%.2f, max_candidates_per_lane=%d, max_cloud_results=%d",
                 screener.trading_mode,
                 ScreenerConfig.CLOUD_MIN_PRICE,
                 ScreenerConfig.CLOUD_MIN_MARKET_CAP,
                 ScreenerConfig.CLOUD_MIN_ADV20,
-                float(mode_preset["cloud_min_price_to_52w_high"]),
+                min_52w_label,
                 ScreenerConfig.MOM_MIN_RVOL,
                 ScreenerConfig.MOM_MAX_RVOL,
                 ScreenerConfig.MAX_CANDIDATES_PER_LANE,
