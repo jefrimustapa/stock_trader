@@ -94,10 +94,11 @@ class CloudScreener:
                     })
                 continue
 
-            # 52W High Proximity cutoff (mode-aware: DAY=-0.65, SWING=-0.25)
+            # 52W High Proximity cutoff (mode-aware: DAY=None/disabled by default, SWING=-0.25)
             mode_preset = ScreenerConfig.get_mode_preset(self.trading_mode)
-            min_52w = float(mode_preset["cloud_min_price_to_52w_high"])
-            if dist_52w < min_52w:
+            raw_min_52w = mode_preset.get("cloud_min_price_to_52w_high")
+            if raw_min_52w is not None and dist_52w < float(raw_min_52w):
+                min_52w = float(raw_min_52w)
                 if funnel:
                     funnel.dropped_reasons.append({
                         "symbol": symbol,
@@ -285,9 +286,12 @@ class CloudScreener:
             # Normalized Factor Scoring
             norm_rs = min(100.0, max(0.0, rs_spy * 10.0))
             norm_rvol = min(100.0, max(0.0, (rvol - 1.0) * 33.33))
-            norm_52w = min(100.0, max(0.0, (1.0 + dist_52w) * 100.0))
-
-            score = round(0.40 * norm_rs + 0.35 * norm_rvol + 0.25 * norm_52w, 1)
+            if self.trading_mode == "DAY":
+                norm_change = min(100.0, max(0.0, change_pct * 10.0))
+                score = round(0.35 * norm_rs + 0.40 * norm_rvol + 0.25 * norm_change, 1)
+            else:
+                norm_52w = min(100.0, max(0.0, (1.0 + dist_52w) * 100.0))
+                score = round(0.40 * norm_rs + 0.35 * norm_rvol + 0.25 * norm_52w, 1)
 
             item = dict(s)
             item["lane"] = LaneEnum.MOMENTUM.value

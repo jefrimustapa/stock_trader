@@ -44,7 +44,7 @@ class TestModeAwareScreenerBVA(unittest.TestCase):
         day = ScreenerConfig.get_mode_preset("DAY")
         self.assertEqual(swing["cloud_min_price_to_52w_high"], -0.25)
         self.assertEqual(swing["lane_priority"], ("SETUP", "MOMENTUM"))
-        self.assertEqual(day["cloud_min_price_to_52w_high"], -0.65)
+        self.assertIsNone(day["cloud_min_price_to_52w_high"])
         self.assertEqual(day["mom_min_rvol"], 1.50)
         self.assertEqual(day["min_volatility_pct"], 0.03)
         self.assertEqual(day["lane_priority"], ("MOMENTUM", "SETUP"))
@@ -64,7 +64,7 @@ class TestModeAwareScreenerBVA(unittest.TestCase):
             cs_day = CloudScreener(quota_tracker=tracker, output_file=tmp / "w_day.json", trading_mode="DAY")
             f_day = FunnelStageMetrics()
             passed_day = cs_day.filter_stage0_quality([beaten_down, too_deep], f_day)
-            self.assertEqual([s["symbol"] for s in passed_day], ["US.CAT"])
+            self.assertEqual([s["symbol"] for s in passed_day], ["US.CAT", "US.DEEP"])
 
     def test_day_momentum_rvol_and_volatility_bva(self):
         with TemporaryDirectory() as tmpdir:

@@ -70,7 +70,11 @@ class ScreenerConfig:
             "lane_priority": ("SETUP", "MOMENTUM"),
         },
         "DAY": {
-            "cloud_min_price_to_52w_high": float(os.getenv("DAY_CLOUD_MIN_PRICE_TO_52W_HIGH", "-0.65")),
+            "cloud_min_price_to_52w_high": (
+                float(os.environ["DAY_CLOUD_MIN_PRICE_TO_52W_HIGH"])
+                if os.getenv("DAY_CLOUD_MIN_PRICE_TO_52W_HIGH")
+                else None
+            ),
             "mom_min_rvol": float(os.getenv("DAY_MOM_MIN_RVOL", "1.50")),
             "min_volatility_pct": float(os.getenv("DAY_MIN_VOLATILITY_PCT", "0.03")),
             "max_volatility_pct": None,
