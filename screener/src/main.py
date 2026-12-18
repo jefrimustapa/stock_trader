@@ -6,7 +6,7 @@ import signal
 import socket
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Dict, Any, Tuple, Optional
 from zoneinfo import ZoneInfo
@@ -85,6 +85,81 @@ def signal_handler(signum, frame):
     running = False
 
 
+def _observed_date(d: date) -> date:
+    """Shift Saturday->Friday and Sunday->Monday for NYSE observed fixed holidays."""
+    if d.weekday() == 5:
+        return d - timedelta(days=1)
+    if d.weekday() == 6:
+        return d + timedelta(days=1)
+    return d
+
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    """Return the n-th (1-indexed) occurrence of weekday (0=Mon..6=Sun) in month."""
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + (n - 1) * 7)
+
+
+def _last_weekday(year: int, month: int, weekday: int) -> date:
+    """Return the last occurrence of weekday (0=Mon..6=Sun) in month."""
+    next_month = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    last = next_month - timedelta(days=1)
+    offset = (last.weekday() - weekday) % 7
+    return last - timedelta(days=offset)
+
+
+def _good_friday(year: int) -> date:
+    """Compute Good Friday (Easter Sunday - 2 days) via Gregorian Easter algorithm."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month, day = divmod(h + l - 7 * m + 114, 31)
+    return date(year, month, day + 1) - timedelta(days=2)
+
+
+def is_nyse_holiday(d: date) -> bool:
+    """Return True if date d is an observed NYSE market holiday."""
+    y = d.year
+    holidays = {
+        _observed_date(date(y, 1, 1)),       # New Year's Day
+        _nth_weekday(y, 1, 0, 3),            # MLK Jr. Day
+        _nth_weekday(y, 2, 0, 3),            # Presidents' Day
+        _good_friday(y),                     # Good Friday
+        _last_weekday(y, 5, 0),              # Memorial Day
+        _observed_date(date(y, 7, 4)),       # Independence Day
+        _nth_weekday(y, 9, 0, 1),            # Labor Day
+        _nth_weekday(y, 11, 3, 4),           # Thanksgiving Day
+        _observed_date(date(y, 12, 25)),     # Christmas Day
+    }
+    if y >= 2021:
+        holidays.add(_observed_date(date(y, 6, 19)))  # Juneteenth
+    # Dec 31 can be observed New Year's Day for y+1 when Jan 1 falls on Saturday
+    if _observed_date(date(y + 1, 1, 1)) == d:
+        holidays.add(d)
+    return d in holidays
+
+
+def is_premarket_window(dt: Optional[datetime] = None) -> bool:
+    """Return True during NYSE pre-market hours (04:00-09:29:59 ET) on trading days."""
+    try:
+        ny_tz = ZoneInfo("America/New_York")
+    except Exception:
+        ny_tz = timezone.utc
+    now_ny = dt.astimezone(ny_tz) if dt else datetime.now(ny_tz)
+    if now_ny.weekday() in (5, 6) or is_nyse_holiday(now_ny.date()):
+        return False
+    pre_open = now_ny.replace(hour=4, minute=0, second=0, microsecond=0)
+    market_open = now_ny.replace(hour=9, minute=30, second=0, microsecond=0)
+    return pre_open <= now_ny < market_open
+
+
 def determine_market_status(dt: Optional[datetime] = None) -> Tuple[str, bool]:
     """
     Determines market status based on America/New_York regular trading hours.
@@ -101,8 +176,8 @@ def determine_market_status(dt: Optional[datetime] = None) -> Tuple[str, bool]:
 
     now_ny = dt.astimezone(ny_tz) if dt else datetime.now(ny_tz)
 
-    # Weekends (5 = Saturday, 6 = Sunday)
-    if now_ny.weekday() in (5, 6):
+    # Weekends (5 = Saturday, 6 = Sunday) or NYSE Holidays
+    if now_ny.weekday() in (5, 6) or is_nyse_holiday(now_ny.date()):
         return "CLOSED", False
 
     market_open = now_ny.replace(hour=9, minute=30, second=0, microsecond=0)
@@ -246,7 +321,7 @@ def _build_screen_request(lower_mcap: float, upper_mcap: Optional[float] = None)
         req.add_retrieve_simple(SimpleProperty.VOLUME_RATIO)
         if hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
             req.add_retrieve_simple(SimpleProperty.PRICE_TO_52W_HIGH)
-        for opt_prop in ("HIGH", "LOW", "OPEN_PRICE", "LAST_CLOSE", "CHANGE_5MIN"):
+        for opt_prop in ("HIGH", "LOW", "OPEN_PRICE", "LAST_CLOSE", "CHANGE_5MIN", "BEFORE_PRICE", "BEFORE_CHANGE_PCT"):
             if hasattr(SimpleProperty, opt_prop):
                 req.add_retrieve_simple(getattr(SimpleProperty, opt_prop))
     if CumulativeProperty is not None:
@@ -397,6 +472,10 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
         rate_limit_calls = max(0, int(getattr(ScreenerConfig, "CLOUD_RATE_LIMIT_CALLS", 10)))
         rate_limit_window = max(0.0, float(getattr(ScreenerConfig, "CLOUD_RATE_LIMIT_WINDOW_SECONDS", 31.0)))
         call_timestamps: List[float] = []
+        use_premarket_quotes = (
+            str(getattr(ScreenerConfig, "TRADING_MODE", "DAY")).upper() == "DAY"
+            and is_premarket_window()
+        )
 
         while bucket_queue and len(seen_symbols) < max_results:
             lower_mcap, upper_mcap, split_depth = bucket_queue.pop(0)
@@ -485,8 +564,17 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         adv_val = row.get("volume") if "volume" in row else row.get("adv_20")
                         last_close_val = row.get("last_close") if "last_close" in row else row.get("prev_close_price")
                         cum_chg_val = row.get("price_change_pct")
+                        before_price_val = row.get("before_price")
+                        before_chg_val = row.get("before_change_pct")
                         chg_val = row.get("change_rate") if "change_rate" in row else row.get("change_pct")
-                        if cum_chg_val is not None:
+                        if use_premarket_quotes and before_price_val is not None and before_chg_val is not None:
+                            try:
+                                if float(before_price_val) > 0:
+                                    cur_price = before_price_val
+                                    chg_val = float(before_chg_val) * 100.0
+                            except (ValueError, TypeError):
+                                pass
+                        elif cum_chg_val is not None:
                             chg_val = float(cum_chg_val) * 100.0
                         elif cur_price is not None and last_close_val is not None and float(last_close_val) > 0:
                             chg_val = ((float(cur_price) - float(last_close_val)) / float(last_close_val)) * 100.0
@@ -558,6 +646,8 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         adv_val = item.get("volume") or item.get("adv_20")
                         last_close_val = item.get("last_close") or item.get("prev_close_price")
                         cum_chg_val = None
+                        before_price_val = item.get("before_price")
+                        before_chg_val = item.get("before_change_pct")
                         chg_val = item.get("change_rate") or item.get("change_pct")
                         rvol_val = item.get("volume_ratio") or item.get("rvol_15m")
                         dist_52w = None
@@ -596,12 +686,23 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                                 chg5m_val = float(val) * 100.0 if val is not None else None
                             elif p_name == 2217:  # SimpleProperty.VOLUME_RATIO
                                 rvol_val = val
+                            elif p_name == 2401:  # SimpleProperty.BEFORE_PRICE
+                                before_price_val = val
+                            elif p_name == 2403:  # SimpleProperty.BEFORE_CHANGE_PCT (decimal ratio -> %)
+                                before_chg_val = float(val) * 100.0 if val is not None else None
                             elif p_name == 3102:  # CumulativeProperty.PRICE_CHANGE_PCT (true daily % change)
                                 cum_chg_val = float(val) * 100.0 if val is not None else None
                             elif p_name == 3104:  # CumulativeProperty.AVG_VOLUME
                                 adv_val = val
 
-                        if cum_chg_val is not None:
+                        if use_premarket_quotes and before_price_val is not None and before_chg_val is not None:
+                            try:
+                                if float(before_price_val) > 0:
+                                    cur_price = before_price_val
+                                    chg_val = before_chg_val
+                            except (ValueError, TypeError):
+                                pass
+                        elif cum_chg_val is not None:
                             chg_val = cum_chg_val
                         elif cur_price is not None and last_close_val is not None:
                             try:
