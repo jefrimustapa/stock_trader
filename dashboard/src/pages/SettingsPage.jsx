@@ -45,18 +45,18 @@ import ViewListIcon from '@mui/icons-material/ViewList';
 import { sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
 import { OpendControlPanel } from '../components/OpendControlPanel';
+import { formatIntervalLabel } from '../utils/timeFormat';
 
 const DEFAULT_CONFIG = {
-  min_price: 10.0,
+  min_price: 5.0,
   min_market_cap: 1000000000.0,
   min_volume: 1000000.0,
   min_rvol: 0.50,
-  max_rvol: 20.00,
-  max_candidates_per_lane: 5,
-  max_cloud_results: 1000,
+  max_rvol: 30.00,
+  max_candidates_per_lane: 10,
+  max_cloud_results: 10000,
   max_buying_power: 100000.0,
   agent_orders_per_page: 10,
-  agent_dispatch_interval_seconds: 60,
   scan_interval_seconds: 300,
   trading_enabled: true,
   mode_exit_enforcement_enabled: false,
@@ -1156,7 +1156,7 @@ export function SettingsPage({
                             &bull; <strong>Risk Limit:</strong> 2.0% equity per trade (Max $2,000)
                           </Typography>
                           <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', mb: 0.5 }}>
-                            &bull; <strong>Monitoring Interval:</strong> Every 5 minutes (300s) during active market
+                            &bull; <strong>Monitoring Interval:</strong> Every {formatIntervalLabel(Number(config.scan_interval_seconds) || 300)} during active market
                           </Typography>
                           <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.secondary', mb: 0.5 }}>
                             &bull; <strong>Screening:</strong> Momentum &amp; VCP Intraday (5-min/15-min)
