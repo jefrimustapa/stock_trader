@@ -31,6 +31,9 @@ class BridgeConfig:
     AGENT_DISPATCH_INTERVAL_MIN: int = 10
     AGENT_DISPATCH_INTERVAL_MAX: int = 3600
     AGENT_CYCLE_STALE_TIMEOUT_SECONDS: int = max(60, min(86400, int(os.getenv("AGENT_CYCLE_STALE_TIMEOUT_SECONDS", "1800"))))
+    WATCHLIST_COOLDOWN_MINUTES: int = max(0, int(os.getenv("WATCHLIST_COOLDOWN_MINUTES", "30")))
+    WATCHLIST_PRICE_DELTA_PCT: float = max(0.0, float(os.getenv("WATCHLIST_PRICE_DELTA_PCT", "1.5")))
+    WATCHLIST_RVOL_DELTA_PCT: float = max(0.0, float(os.getenv("WATCHLIST_RVOL_DELTA_PCT", "25.0")))
 
     # Cloudflare Access Origin JWT settings
     CF_ACCESS_AUD: str = os.getenv("CF_ACCESS_AUD", "")
