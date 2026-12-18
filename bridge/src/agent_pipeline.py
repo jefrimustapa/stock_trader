@@ -383,7 +383,7 @@ class AgentPipeline:
         self._l2_wake_lock = threading.Lock()
         self._dispatch_telemetry: Dict[str, Any] = {
             "loop_state": "starting",
-            "interval_seconds": BridgeConfig.get_agent_dispatch_interval_seconds(),
+            "interval_seconds": BridgeConfig.get_scan_interval_seconds(),
             "last_dispatch_at": None,
             "next_dispatch_at": None,
         }
@@ -414,7 +414,7 @@ class AgentPipeline:
         """Returns current dispatch loop countdown telemetry."""
         with self._telemetry_lock:
             snap = dict(self._dispatch_telemetry)
-        snap["interval_seconds"] = BridgeConfig.get_agent_dispatch_interval_seconds()
+        snap["interval_seconds"] = BridgeConfig.get_scan_interval_seconds()
         return snap
 
     def _get_connection(self) -> sqlite3.Connection:

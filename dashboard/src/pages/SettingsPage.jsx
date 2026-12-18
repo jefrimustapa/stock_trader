@@ -57,6 +57,7 @@ const DEFAULT_CONFIG = {
   max_buying_power: 100000.0,
   agent_orders_per_page: 10,
   agent_dispatch_interval_seconds: 60,
+  scan_interval_seconds: 300,
   trading_enabled: true,
   mode_exit_enforcement_enabled: false,
 };
@@ -285,6 +286,15 @@ export function SettingsPage({
       }
     }
 
+    if (field === 'scan_interval_seconds') {
+      if (!Number.isInteger(num)) {
+        return 'Pipeline scan interval must be an integer.';
+      }
+      if (num < 60 || num > 3600) {
+        return 'Pipeline scan interval must be between 60 and 3600 seconds.';
+      }
+    }
+
     if (field === 'max_buying_power') {
       if (num < 50.0) {
         return 'Maximum buying power cannot be less than $50.00.';
@@ -348,6 +358,7 @@ export function SettingsPage({
       max_rvol: DEFAULT_CONFIG.max_rvol,
       max_candidates_per_lane: DEFAULT_CONFIG.max_candidates_per_lane,
       max_cloud_results: DEFAULT_CONFIG.max_cloud_results,
+      scan_interval_seconds: DEFAULT_CONFIG.scan_interval_seconds,
     }));
     setSuccessMsg('Screener parameters reset to default recommended values. Click Save to apply.');
     setErrorMsg('');
@@ -367,7 +378,7 @@ export function SettingsPage({
     setSuccessMsg('');
     setErrorMsg('');
 
-    const screenerFields = ['min_price', 'min_market_cap', 'min_volume', 'min_rvol', 'max_rvol', 'max_candidates_per_lane', 'max_cloud_results'];
+    const screenerFields = ['min_price', 'min_market_cap', 'min_volume', 'min_rvol', 'max_rvol', 'max_candidates_per_lane', 'max_cloud_results', 'scan_interval_seconds'];
     const newErrors = {};
     screenerFields.forEach((k) => {
       const err = validateField(k, config[k]);
@@ -380,7 +391,7 @@ export function SettingsPage({
 
     if (Object.keys(newErrors).length > 0) {
       setErrors((prev) => ({ ...prev, ...newErrors }));
-      setErrorMsg(newErrors.min_price || newErrors.max_candidates_per_lane || newErrors.max_cloud_results || newErrors.rvol_cross || 'Please fix invalid values before saving.');
+      setErrorMsg(newErrors.min_price || newErrors.max_candidates_per_lane || newErrors.max_cloud_results || newErrors.scan_interval_seconds || newErrors.rvol_cross || 'Please fix invalid values before saving.');
       return;
     }
 
@@ -399,6 +410,7 @@ export function SettingsPage({
           max_rvol: Number(config.max_rvol),
           max_candidates_per_lane: Number(config.max_candidates_per_lane),
           max_cloud_results: Number(config.max_cloud_results),
+          scan_interval_seconds: Number(config.scan_interval_seconds ?? 300),
         }),
       });
 
@@ -1015,121 +1027,6 @@ export function SettingsPage({
                   </Box>
                 </CardContent>
               </Card>
-
-              {/* Agent Pipeline Dispatch Interval Card (HOM-544) */}
-              <Card sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mt: 3 }}>
-                <CardContent sx={{ p: 3 }}>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2 }}>
-                    <TuneIcon sx={{ color: sneatTokens.primary.main }} />
-                    <Box>
-                      <Typography variant="h6" sx={CARD_TITLE_SX}>
-                        Agent Pipeline Dispatch Interval
-                      </Typography>
-                      <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
-                        Configure how often the Paperclip agent pipeline loop checks and dispatches L1–L4 cycles (10–3600 seconds). Takes effect live without container restart.
-                      </Typography>
-                    </Box>
-                  </Box>
-
-                  <Divider sx={{ my: 2 }} />
-
-                  <Typography variant="subtitle2" sx={{ ...SUBHEADER_SX, mb: 1.5 }}>
-                    Quick Presets:
-                  </Typography>
-
-                  <Box sx={{ ...PRESET_GROUP_SX, mb: 2.5 }}>
-                    {[15, 30, 60, 120, 300].map((sec) => {
-                      const isSelected = Number(config.agent_dispatch_interval_seconds ?? 60) === sec;
-                      return (
-                        <Chip
-                          key={sec}
-                          id={`chip-dispatch-interval-${sec}`}
-                          label={`${sec}s`}
-                          clickable
-                          onClick={() => setConfig({ ...config, agent_dispatch_interval_seconds: sec })}
-                          sx={{
-                            ...PRESET_CHIP_SX,
-                            backgroundColor: isSelected ? sneatTokens.primary.main : 'action.hover',
-                            color: isSelected ? '#FFFFFF' : 'text.primary',
-                            border: isSelected ? 'none' : '1px solid',
-                            borderColor: 'divider',
-                            '&:hover': {
-                              backgroundColor: isSelected ? sneatTokens.primary.main : sneatTokens.primary.soft,
-                            },
-                          }}
-                        />
-                      );
-                    })}
-                  </Box>
-
-                  <TextField
-                    id="inputAgentDispatchInterval"
-                    label="Dispatch Interval (seconds)"
-                    type="number"
-                    size="small"
-                    fullWidth
-                    value={config.agent_dispatch_interval_seconds ?? 60}
-                    onChange={(e) => setConfig({ ...config, agent_dispatch_interval_seconds: e.target.value })}
-                    inputProps={{ min: 10, max: 3600, step: 1 }}
-                    helperText="Allowed range: 10 to 3600 seconds (default: 60s)"
-                    FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
-                    sx={{ maxWidth: 320 }}
-                  />
-
-                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1.5, mt: 3 }}>
-                    <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
-                      Current value: <strong id="displayAgentDispatchInterval">{config.agent_dispatch_interval_seconds ?? 60}</strong>s
-                    </Typography>
-
-                    <Button
-                      id="btnSaveDispatchInterval"
-                      variant="contained"
-                      color="primary"
-                      startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />}
-                      disabled={saving}
-                      onClick={async () => {
-                        const rawVal = Number(config.agent_dispatch_interval_seconds);
-                        if (!Number.isInteger(rawVal) || rawVal < 10 || rawVal > 3600) {
-                          setErrorMsg('Agent dispatch interval must be an integer between 10 and 3600 seconds.');
-                          return;
-                        }
-                        try {
-                          setSaving(true);
-                          setSuccessMsg('');
-                          setErrorMsg('');
-                          const res = await apiFetch('/api/screener/config', {
-                            method: 'PATCH',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                              agent_dispatch_interval_seconds: rawVal,
-                            }),
-                          });
-                          const data = await res.json();
-                          if (!res.ok) {
-                            throw new Error(data.error || `HTTP ${res.status}`);
-                          }
-                          setSuccessMsg(`Agent dispatch interval saved (${rawVal}s).`);
-                          if (data.config) {
-                            setConfig(data.config);
-                            setOriginalConfig(data.config);
-                          }
-                          if (onRefresh) onRefresh();
-                        } catch (err) {
-                          setErrorMsg('Error saving dispatch interval: ' + err.message);
-                        } finally {
-                          setSaving(false);
-                        }
-                      }}
-                      sx={{
-                        ...ACTION_BUTTON_SX,
-                        fontWeight: 700,
-                      }}
-                    >
-                      Save Dispatch Interval
-                    </Button>
-                  </Box>
-                </CardContent>
-              </Card>
             </Grid>
 
             <Grid item xs={12} md={4}>
@@ -1416,6 +1313,64 @@ export function SettingsPage({
                           clickable
                           variant="outlined"
                           onClick={() => handlePresetBuyingPower(p.val)}
+                          sx={PRESET_CHIP_SX}
+                        />
+                      ))}
+                    </Box>
+                  </CardContent>
+                </Card>
+
+                {/* Pipeline Scan Interval Card (Unified L0 -> L1 Trigger) */}
+                <Card id="card-pipeline-scan-interval" sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
+                  <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
+                      <Typography variant="h6" sx={CARD_TITLE_SX}>
+                        Pipeline Scan Interval (L0 &rarr; L1)
+                      </Typography>
+                      <Chip
+                        size="small"
+                        color="primary"
+                        variant="outlined"
+                        label={`Current: ${Number(config.scan_interval_seconds ?? 300)}s`}
+                      />
+                    </Box>
+
+                    <TextField
+                      id="inputScanIntervalSeconds"
+                      name="scan_interval_seconds"
+                      fullWidth
+                      size="small"
+                      type="number"
+                      value={config.scan_interval_seconds ?? 300}
+                      onChange={(e) => handleFieldChange('scan_interval_seconds', e.target.value)}
+                      error={Boolean(errors.scan_interval_seconds)}
+                      helperText={errors.scan_interval_seconds || 'Controls how often L0 scans the market and triggers L1–L3 agent analysis (60–3600s). L4 Exit Sentinel remains at 60s.'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
+                      InputProps={{
+                        endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>sec</InputAdornment>,
+                        inputProps: { min: 60, max: 3600, step: 1 },
+                      }}
+                    />
+
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
+                        Interval Presets:
+                      </Typography>
+                      {[
+                        { label: '60s', val: 60 },
+                        { label: '120s', val: 120 },
+                        { label: '300s (Default)', val: 300 },
+                        { label: '600s', val: 600 },
+                        { label: '900s', val: 900 },
+                      ].map((p) => (
+                        <Chip
+                          key={p.label}
+                          id={`chip-scan-interval-${p.val}`}
+                          label={p.label}
+                          clickable
+                          variant={Number(config.scan_interval_seconds ?? 300) === p.val ? 'filled' : 'outlined'}
+                          color={Number(config.scan_interval_seconds ?? 300) === p.val ? 'primary' : 'default'}
+                          onClick={() => handleFieldChange('scan_interval_seconds', p.val)}
                           sx={PRESET_CHIP_SX}
                         />
                       ))}
@@ -2232,6 +2187,64 @@ export function SettingsPage({
                           clickable
                           variant="outlined"
                           onClick={() => handlePresetCloudCap(p.val)}
+                          sx={PRESET_CHIP_SX}
+                        />
+                      ))}
+                    </Box>
+                  </CardContent>
+                </Card>
+
+                {/* Pipeline Scan Interval Card (Unified L0 -> L1 Trigger) */}
+                <Card id="card-pipeline-scan-interval" sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
+                  <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
+                      <Typography variant="h6" sx={CARD_TITLE_SX}>
+                        Pipeline Scan Interval (L0 &rarr; L1)
+                      </Typography>
+                      <Chip
+                        size="small"
+                        color="primary"
+                        variant="outlined"
+                        label={`Current: ${Number(config.scan_interval_seconds ?? 300)}s`}
+                      />
+                    </Box>
+
+                    <TextField
+                      id="inputScanIntervalSeconds"
+                      name="scan_interval_seconds"
+                      fullWidth
+                      size="small"
+                      type="number"
+                      value={config.scan_interval_seconds ?? 300}
+                      onChange={(e) => handleFieldChange('scan_interval_seconds', e.target.value)}
+                      error={Boolean(errors.scan_interval_seconds)}
+                      helperText={errors.scan_interval_seconds || 'Controls how often L0 scans the market and triggers L1–L3 agent analysis (60–3600s). L4 Exit Sentinel remains at 60s.'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
+                      InputProps={{
+                        endAdornment: <InputAdornment position="end" sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>sec</InputAdornment>,
+                        inputProps: { min: 60, max: 3600, step: 1 },
+                      }}
+                    />
+
+                    <Box sx={{ ...PRESET_GROUP_SX, mt: 1.5 }}>
+                      <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.5 }}>
+                        Interval Presets:
+                      </Typography>
+                      {[
+                        { label: '60s', val: 60 },
+                        { label: '120s', val: 120 },
+                        { label: '300s (Default)', val: 300 },
+                        { label: '600s', val: 600 },
+                        { label: '900s', val: 900 },
+                      ].map((p) => (
+                        <Chip
+                          key={p.label}
+                          id={`chip-scan-interval-${p.val}`}
+                          label={p.label}
+                          clickable
+                          variant={Number(config.scan_interval_seconds ?? 300) === p.val ? 'filled' : 'outlined'}
+                          color={Number(config.scan_interval_seconds ?? 300) === p.val ? 'primary' : 'default'}
+                          onClick={() => handleFieldChange('scan_interval_seconds', p.val)}
                           sx={PRESET_CHIP_SX}
                         />
                       ))}

@@ -18,7 +18,8 @@ class ScreenerConfig:
     QUOTA_DB_PATH: Path = SHARED_DATA_DIR / "quota_tracker.sqlite"
     CONFIG_DB_PATH: Path = SHARED_DATA_DIR / "screener_config.sqlite"
     EXCHANGE_CACHE_PATH: Path = SHARED_DATA_DIR / "exchange_cache.json"
-    SCAN_INTERVAL_SECONDS: int = int(os.getenv("SCAN_INTERVAL_SECONDS", "300"))
+    DEFAULT_SCAN_INTERVAL_SECONDS: int = int(os.getenv("SCAN_INTERVAL_SECONDS", "300"))
+    SCAN_INTERVAL_SECONDS: int = DEFAULT_SCAN_INTERVAL_SECONDS
     MAX_KLINE_30D_SYMBOLS: int = int(os.getenv("MAX_KLINE_30D_SYMBOLS", "100"))
     MAX_REALTIME_SUBSCRIPTIONS: int = int(os.getenv("MAX_REALTIME_SUBSCRIPTIONS", "15"))
 
@@ -146,6 +147,7 @@ class ScreenerConfig:
         cls.TRADING_MODE = default_mode if default_mode in ("DAY", "SWING") else "DAY"
         cls.TRADING_ENABLED = True
         cls.PAUSE_BUYING = False
+        cls.SCAN_INTERVAL_SECONDS = cls.DEFAULT_SCAN_INTERVAL_SECONDS
 
     @classmethod
     def load_active_config(cls) -> dict:
@@ -171,6 +173,7 @@ class ScreenerConfig:
                 "trading_mode": cls.TRADING_MODE,
                 "trading_enabled": cls.TRADING_ENABLED,
                 "pause_buying": cls.PAUSE_BUYING,
+                "scan_interval_seconds": cls.SCAN_INTERVAL_SECONDS,
             }
 
         try:
@@ -250,6 +253,16 @@ class ScreenerConfig:
                         cls.PAUSE_BUYING = int(row["pause_buying"]) != 0
                     except (ValueError, TypeError) as e:
                         logger.warning("Invalid pause_buying in db: %s", e)
+
+                if "scan_interval_seconds" in row.keys() and row["scan_interval_seconds"] is not None:
+                    try:
+                        scan_iv = int(row["scan_interval_seconds"])
+                        if 60 <= scan_iv <= 3600:
+                            cls.SCAN_INTERVAL_SECONDS = scan_iv
+                        else:
+                            logger.warning("scan_interval_seconds %s out of bounds [60, 3600], keeping %s", scan_iv, cls.SCAN_INTERVAL_SECONDS)
+                    except (ValueError, TypeError) as e:
+                        logger.warning("Invalid scan_interval_seconds in db: %s", e)
             else:
                 cls.reset_to_defaults()
 
@@ -269,5 +282,6 @@ class ScreenerConfig:
             "trading_mode": cls.TRADING_MODE,
             "trading_enabled": cls.TRADING_ENABLED,
             "pause_buying": cls.PAUSE_BUYING,
+            "scan_interval_seconds": cls.SCAN_INTERVAL_SECONDS,
         }
 

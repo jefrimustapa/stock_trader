@@ -848,6 +848,7 @@ def main():
         try:
             # Hot-read active configuration from SQLite database before screening
             active_cfg = ScreenerConfig.load_active_config()
+            interval = max(60, int(active_cfg.get("scan_interval_seconds", ScreenerConfig.SCAN_INTERVAL_SECONDS)))
             active_mode = str(active_cfg.get("trading_mode") or ScreenerConfig.TRADING_MODE or "DAY").upper()
             screener.trading_mode = active_mode if active_mode in ("DAY", "SWING") else "DAY"
             mode_preset = ScreenerConfig.get_mode_preset(screener.trading_mode)
