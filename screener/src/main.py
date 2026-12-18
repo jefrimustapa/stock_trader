@@ -185,6 +185,75 @@ def get_us_exchange_mapping(quote_ctx: Any, force_refresh: bool = False) -> Dict
         return _EXCHANGE_CACHE
 
 
+def build_market_cap_buckets(
+    min_market_cap: float,
+    split_points: Tuple[float, ...] | List[float],
+) -> List[Tuple[float, Optional[float]]]:
+    """Build non-overlapping [lower, upper) market-cap buckets anchored at min_market_cap."""
+    cuts = sorted({float(p) for p in split_points if float(p) > float(min_market_cap)})
+    if not cuts:
+        return [(float(min_market_cap), None)]
+    buckets: List[Tuple[float, Optional[float]]] = []
+    lower = float(min_market_cap)
+    for upper in cuts:
+        buckets.append((lower, upper))
+        lower = upper
+    buckets.append((lower, None))
+    return buckets
+
+
+def _build_screen_request(lower_mcap: float, upper_mcap: Optional[float] = None) -> Any:
+    """Construct a coarse OpenD StockScreenRequest for a single market-cap bucket."""
+    req = StockScreenRequest()
+    if SimpleField is not None and ScrMarket is not None:
+        req.add_simple_field(SimpleField.MARKET, [ScrMarket.US])
+
+    if BasicProperty is not None:
+        req.add_retrieve_basic(BasicProperty.CODE)
+        req.add_retrieve_basic(BasicProperty.NAME)
+    if SimpleProperty is not None:
+        req.add_retrieve_simple(SimpleProperty.PRICE)
+        req.add_retrieve_simple(SimpleProperty.MARKET_CAP)
+        req.add_retrieve_simple(SimpleProperty.PRICE_CHANGE_RATE)
+        req.add_retrieve_simple(SimpleProperty.VOLUME_RATIO)
+        if hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
+            req.add_retrieve_simple(SimpleProperty.PRICE_TO_52W_HIGH)
+        for opt_prop in ("HIGH", "LOW", "OPEN_PRICE", "CHANGE_5MIN"):
+            if hasattr(SimpleProperty, opt_prop):
+                req.add_retrieve_simple(getattr(SimpleProperty, opt_prop))
+    if CumulativeProperty is not None:
+        req.add_retrieve_cumulative(CumulativeProperty.AVG_VOLUME, days=20)
+
+    mode_preset = ScreenerConfig.get_mode_preset(ScreenerConfig.TRADING_MODE)
+    raw_min_52w = mode_preset.get("cloud_min_price_to_52w_high")
+    req.add_simple_property(name=SimpleProperty.PRICE, lower=ScreenerConfig.CLOUD_MIN_PRICE)
+    if upper_mcap is not None:
+        try:
+            req.add_simple_property(
+                name=SimpleProperty.MARKET_CAP,
+                lower=lower_mcap,
+                upper=upper_mcap,
+                lower_included=True,
+                upper_included=False,
+            )
+        except TypeError:
+            req.add_simple_property(name=SimpleProperty.MARKET_CAP, lower=lower_mcap)
+    else:
+        req.add_simple_property(name=SimpleProperty.MARKET_CAP, lower=lower_mcap)
+    if CumulativeProperty is not None and hasattr(CumulativeProperty, "AVG_VOLUME"):
+        req.add_cumulative_property(name=CumulativeProperty.AVG_VOLUME, days=20, lower=ScreenerConfig.CLOUD_MIN_ADV20)
+    if raw_min_52w is not None and hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
+        req.add_simple_property(name=SimpleProperty.PRICE_TO_52W_HIGH, lower=float(raw_min_52w))
+
+    if ScrSortDir is not None and CumulativeProperty is not None and hasattr(req, "set_sort"):
+        req.set_sort(
+            direction=ScrSortDir.DESC,
+            property_type="cumulative",
+            property_params={"name": int(CumulativeProperty.AVG_VOLUME), "days": 20},
+        )
+    return req
+
+
 def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], float, str, Optional[str], int]:
     """
     Connects to OpenD OpenQuoteContext on port 11111.
@@ -269,48 +338,22 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
         except Exception as spy_err:
             logger.warning("Could not fetch real SPY benchmark quote: %s. Using 0.0%%.", spy_err)
 
-        # 2. Cloud Screening V2 via get_stock_screen (Approach C: coarse cloud filter)
-        req = StockScreenRequest()
-        if SimpleField is not None and ScrMarket is not None:
-            req.add_simple_field(SimpleField.MARKET, [ScrMarket.US])
-
-        if BasicProperty is not None:
-            req.add_retrieve_basic(BasicProperty.CODE)
-            req.add_retrieve_basic(BasicProperty.NAME)
-        if SimpleProperty is not None:
-            req.add_retrieve_simple(SimpleProperty.PRICE)
-            req.add_retrieve_simple(SimpleProperty.MARKET_CAP)
-            req.add_retrieve_simple(SimpleProperty.PRICE_CHANGE_RATE)
-            req.add_retrieve_simple(SimpleProperty.VOLUME_RATIO)
-            if hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
-                req.add_retrieve_simple(SimpleProperty.PRICE_TO_52W_HIGH)
-            for opt_prop in ("HIGH", "LOW", "OPEN_PRICE", "CHANGE_5MIN"):
-                if hasattr(SimpleProperty, opt_prop):
-                    req.add_retrieve_simple(getattr(SimpleProperty, opt_prop))
-        if CumulativeProperty is not None:
-            req.add_retrieve_cumulative(CumulativeProperty.AVG_VOLUME, days=20)
-
-        # Baseline Institutional Quality Filters (PRICE_CHANGE_RATE is removed 100% from cloud query)
-        mode_preset = ScreenerConfig.get_mode_preset(ScreenerConfig.TRADING_MODE)
-        raw_min_52w = mode_preset.get("cloud_min_price_to_52w_high")
-        req.add_simple_property(name=SimpleProperty.PRICE, lower=ScreenerConfig.CLOUD_MIN_PRICE)
-        req.add_simple_property(name=SimpleProperty.MARKET_CAP, lower=ScreenerConfig.CLOUD_MIN_MARKET_CAP)
-        if CumulativeProperty is not None and hasattr(CumulativeProperty, "AVG_VOLUME"):
-            req.add_cumulative_property(name=CumulativeProperty.AVG_VOLUME, days=20, lower=ScreenerConfig.CLOUD_MIN_ADV20)
-        if raw_min_52w is not None and hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
-            req.add_simple_property(name=SimpleProperty.PRICE_TO_52W_HIGH, lower=float(raw_min_52w))
-
-        # Sort by 20-day average volume descending so the most liquid candidates come first
-        if ScrSortDir is not None and CumulativeProperty is not None and hasattr(req, "set_sort"):
-            req.set_sort(
-                direction=ScrSortDir.DESC,
-                property_type="cumulative",
-                property_params={"name": int(CumulativeProperty.AVG_VOLUME), "days": 20},
-            )
-
+        # 2. Cloud Screening V2 via get_stock_screen (partitioned by market cap when > per-query cap)
         max_results = max(1, int(ScreenerConfig.MAX_CLOUD_RESULTS))
+        per_query_cap = max(1, int(getattr(ScreenerConfig, "CLOUD_MAX_RESULTS_PER_QUERY", 2000)))
         configured_page_size = max(1, int(ScreenerConfig.CLOUD_PAGE_SIZE))
         page_delay = max(0.0, float(ScreenerConfig.CLOUD_PAGE_DELAY_SECONDS))
+
+        min_mcap = float(ScreenerConfig.CLOUD_MIN_MARKET_CAP)
+        if max_results > per_query_cap:
+            bucket_queue: List[Tuple[float, Optional[float], int]] = [
+                (lo, hi, 0)
+                for lo, hi in build_market_cap_buckets(
+                    min_mcap, getattr(ScreenerConfig, "CLOUD_MARKET_CAP_BUCKETS", ())
+                )
+            ]
+        else:
+            bucket_queue = [(min_mcap, None, 0)]
 
         stocks: List[Dict[str, Any]] = []
         skipped_count = 0
@@ -318,247 +361,298 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
         missing_breakdown: Dict[str, int] = {}
         seen_symbols: set = set()
         raw_count = 0
-        page_from = 0
-        page_index = 0
+        total_pages = 0
         first_page_ok = False
         last_page_error: Optional[str] = None
+        rate_limit_calls = max(0, int(getattr(ScreenerConfig, "CLOUD_RATE_LIMIT_CALLS", 10)))
+        rate_limit_window = max(0.0, float(getattr(ScreenerConfig, "CLOUD_RATE_LIMIT_WINDOW_SECONDS", 31.0)))
+        call_timestamps: List[float] = []
 
-        while len(seen_symbols) < max_results:
-            remaining = max_results - len(seen_symbols)
-            page_size = min(configured_page_size, remaining)
-            req.page_from = page_from
-            req.page_count = page_size
+        while bucket_queue and len(seen_symbols) < max_results:
+            lower_mcap, upper_mcap, split_depth = bucket_queue.pop(0)
+            req = _build_screen_request(lower_mcap, upper_mcap)
+            bucket_cap = min(per_query_cap, max_results - len(seen_symbols))
+            page_from = 0
+            bucket_raw_count = 0
+            bucket_truncated = False
 
-            if page_index > 0 and page_delay > 0:
-                time.sleep(page_delay)
+            while bucket_raw_count < bucket_cap and len(seen_symbols) < max_results:
+                remaining_global = max_results - len(seen_symbols)
+                remaining_bucket = bucket_cap - bucket_raw_count
+                page_size = min(configured_page_size, remaining_global, remaining_bucket)
+                if page_size <= 0:
+                    break
+                req.page_from = page_from
+                req.page_count = page_size
 
-            ret_screen, screen_data = quote_ctx.get_stock_screen(req)
-            if ret_screen != RET_OK or screen_data is None:
-                if not first_page_ok:
-                    last_page_error = f"OpenD Cloud Screening memulangkan ralat ({ret_screen}: {screen_data})."
-                    logger.warning("Moomoo OpenD cloud screening returned ret_code=%s; marking OPEND_UNAVAILABLE.", ret_screen)
-                    return FetchMarketUniverseResult([], spy_change_pct, "OPEND_UNAVAILABLE", last_page_error, 0, 0)
-                logger.warning(
-                    "OpenD cloud screening page %d (page_from=%d) failed with ret_code=%s; keeping %d partial results.",
-                    page_index + 1, page_from, ret_screen, len(seen_symbols)
+                if total_pages > 0 and page_delay > 0:
+                    time.sleep(page_delay)
+
+                if rate_limit_calls > 0 and rate_limit_window > 0:
+                    now_ts = time.monotonic()
+                    call_timestamps = [t for t in call_timestamps if (now_ts - t) < rate_limit_window]
+                    if len(call_timestamps) >= rate_limit_calls:
+                        wait_sec = rate_limit_window - (now_ts - call_timestamps[0])
+                        if wait_sec > 0:
+                            logger.info(
+                                "OpenD cloud screening rate-limit window reached (%d calls/%ss); sleeping %.1fs.",
+                                rate_limit_calls, rate_limit_window, wait_sec
+                            )
+                            time.sleep(wait_sec)
+                            now_ts = time.monotonic()
+                            call_timestamps = [t for t in call_timestamps if (now_ts - t) < rate_limit_window]
+                    call_timestamps.append(now_ts)
+
+                ret_screen, screen_data = quote_ctx.get_stock_screen(req)
+                if ret_screen != RET_OK or screen_data is None:
+                    if not first_page_ok:
+                        last_page_error = f"OpenD Cloud Screening memulangkan ralat ({ret_screen}: {screen_data})."
+                        logger.warning("Moomoo OpenD cloud screening returned ret_code=%s; marking OPEND_UNAVAILABLE.", ret_screen)
+                        return FetchMarketUniverseResult([], spy_change_pct, "OPEND_UNAVAILABLE", last_page_error, 0, 0)
+                    logger.warning(
+                        "OpenD cloud screening page %d (page_from=%d, mcap=[%.0f, %s)) failed with ret_code=%s; keeping %d partial results.",
+                        total_pages + 1, page_from, lower_mcap,
+                        f"{upper_mcap:.0f}" if upper_mcap is not None else "inf",
+                        ret_screen, len(seen_symbols)
+                    )
+                    break
+
+                first_page_ok = True
+                page_raw_count = 0
+                last_page = True
+                all_count: Optional[int] = None
+
+                if hasattr(screen_data, "iterrows"):
+                    page_raw_count = len(screen_data)
+                    raw_count += page_raw_count
+                    bucket_raw_count += page_raw_count
+                    last_page = page_raw_count < page_size
+                    for _, row in screen_data.iterrows():
+                        code = row.get("code")
+                        if not code:
+                            skipped_count += 1
+                            missing_breakdown["code"] = missing_breakdown.get("code", 0) + 1
+                            continue
+                        symbol = str(code).strip()
+                        if not symbol.startswith("US."):
+                            symbol = f"US.{symbol}"
+
+                        if symbol in seen_symbols:
+                            continue
+                        if len(seen_symbols) >= max_results:
+                            break
+                        seen_symbols.add(symbol)
+
+                        # OTC Filter: ensure symbol belongs to allowed exchanges (NYSE, NASDAQ, AMEX)
+                        exchange = exchange_mapping.get(symbol) or exchange_mapping.get(code)
+                        if exchange not in ScreenerConfig.ALLOWED_EXCHANGES:
+                            otc_filtered_count += 1
+                            logger.debug("Filtered OTC/unapproved stock %s (exchange=%s)", symbol, exchange)
+                            continue
+
+                        cur_price = row.get("cur_price") if "cur_price" in row else row.get("price")
+                        market_val = row.get("market_val") if "market_val" in row else row.get("market_cap")
+                        adv_val = row.get("volume") if "volume" in row else row.get("adv_20")
+                        chg_val = row.get("change_rate") if "change_rate" in row else row.get("change_pct")
+                        rvol_val = row.get("volume_ratio") if "volume_ratio" in row else row.get("rvol_15m")
+                        dist_52w = row.get("price_to_52w_high", 0.0)
+                        high_val = row.get("high") if "high" in row else row.get("high_price")
+                        low_val = row.get("low") if "low" in row else row.get("low_price")
+                        open_val = row.get("open_price") if "open_price" in row else row.get("open")
+                        chg5m_val = row.get("change_5min")
+
+                        missing = []
+                        if cur_price is None: missing.append("price")
+                        if market_val is None: missing.append("market_cap")
+                        if adv_val is None: missing.append("adv_20")
+                        if chg_val is None: missing.append("change_pct")
+                        if rvol_val is None: missing.append("rvol_15m")
+
+                        if missing:
+                            skipped_count += 1
+                            for m in missing:
+                                missing_breakdown[m] = missing_breakdown.get(m, 0) + 1
+                            continue
+
+                        try:
+                            price_f = float(cur_price)
+                            market_cap_f = float(market_val)
+                            adv_f = float(adv_val)
+                            chg_f = float(chg_val)
+                            rvol_f = float(rvol_val)
+                            dist_52w_f = float(dist_52w) if dist_52w is not None else 0.0
+                        except (ValueError, TypeError):
+                            skipped_count += 1
+                            missing_breakdown["parse_error"] = missing_breakdown.get("parse_error", 0) + 1
+                            continue
+
+                        stocks.append({
+                            "symbol": symbol,
+                            "name": str(row.get("name", symbol)),
+                            "price": price_f,
+                            "market_cap": market_cap_f,
+                            "adv_20": adv_f,
+                            "change_pct": round(chg_f, 2),
+                            "rvol_15m": round(rvol_f, 2),
+                            "price_to_52w_high": dist_52w_f,
+                            "dist_52w": dist_52w_f,
+                            "high": float(high_val) if high_val is not None else None,
+                            "low": float(low_val) if low_val is not None else None,
+                            "open_price": float(open_val) if open_val is not None else None,
+                            "change_5min": float(chg5m_val) if chg5m_val is not None else None,
+                            "exchange": exchange
+                        })
+                elif isinstance(screen_data, (tuple, list)) and len(screen_data) >= 3:
+                    last_page = bool(screen_data[0])
+                    try:
+                        all_count = int(screen_data[1]) if screen_data[1] is not None else None
+                    except (ValueError, TypeError):
+                        all_count = None
+                    data_list = screen_data[2] or []
+                    page_raw_count = len(data_list)
+                    raw_count += page_raw_count
+                    bucket_raw_count += page_raw_count
+                    for item in data_list:
+                        code = item.get("code")
+                        name = item.get("name")
+                        cur_price = item.get("cur_price") or item.get("price")
+                        market_val = item.get("market_val") or item.get("market_cap")
+                        adv_val = item.get("volume") or item.get("adv_20")
+                        chg_val = item.get("change_rate") or item.get("change_pct")
+                        rvol_val = item.get("volume_ratio") or item.get("rvol_15m")
+                        dist_52w = None
+                        high_val = item.get("high") or item.get("high_price")
+                        low_val = item.get("low") or item.get("low_price")
+                        open_val = item.get("open_price") or item.get("open")
+                        chg5m_val = item.get("change_5min")
+
+                        for res in item.get("results", []):
+                            prop = res.get("property", {})
+                            p_name = prop.get("name")
+                            val = res.get("dval") if res.get("dval") is not None else (
+                                res.get("ival") if res.get("ival") is not None else res.get("sval")
+                            )
+                            if p_name == 1101:  # BasicProperty.CODE
+                                code = val
+                            elif p_name == 1102:  # BasicProperty.NAME
+                                name = val
+                            elif p_name == 2201:  # SimpleProperty.PRICE
+                                cur_price = val
+                            elif p_name == 2202:  # SimpleProperty.OPEN_PRICE
+                                open_val = val
+                            elif p_name == 2204:  # SimpleProperty.HIGH
+                                high_val = val
+                            elif p_name == 2205:  # SimpleProperty.LOW
+                                low_val = val
+                            elif p_name == 2301:  # SimpleProperty.MARKET_CAP
+                                market_val = val
+                            elif p_name == 2206:  # SimpleProperty.PRICE_CHANGE_RATE (decimal ratio -> %)
+                                chg_val = float(val) * 100.0 if val is not None else None
+                            elif p_name == 2209:  # SimpleProperty.PRICE_TO_52W_HIGH
+                                dist_52w = float(val) if val is not None else None
+                            elif p_name == 2213:  # SimpleProperty.CHANGE_5MIN
+                                chg5m_val = float(val) * 100.0 if val is not None else None
+                            elif p_name == 2217:  # SimpleProperty.VOLUME_RATIO
+                                rvol_val = val
+                            elif p_name == 3104:  # CumulativeProperty.AVG_VOLUME
+                                adv_val = val
+
+                        if not code:
+                            skipped_count += 1
+                            missing_breakdown["code"] = missing_breakdown.get("code", 0) + 1
+                            continue
+
+                        symbol = str(code).strip()
+                        if not symbol.startswith("US."):
+                            symbol = f"US.{symbol}"
+
+                        if symbol in seen_symbols:
+                            continue
+                        if len(seen_symbols) >= max_results:
+                            break
+                        seen_symbols.add(symbol)
+
+                        missing = []
+                        if cur_price is None: missing.append("price")
+                        if market_val is None: missing.append("market_cap")
+                        if adv_val is None: missing.append("adv_20")
+                        if chg_val is None: missing.append("change_pct")
+                        if rvol_val is None: missing.append("rvol_15m")
+
+                        if missing:
+                            skipped_count += 1
+                            for m in missing:
+                                missing_breakdown[m] = missing_breakdown.get(m, 0) + 1
+                            continue
+
+                        try:
+                            price_f = float(cur_price)
+                            market_cap_f = float(market_val)
+                            adv_f = float(adv_val)
+                            chg_f = float(chg_val)
+                            rvol_f = float(rvol_val)
+                            dist_52w_f = float(dist_52w) if dist_52w is not None else 0.0
+                        except (ValueError, TypeError):
+                            skipped_count += 1
+                            missing_breakdown["parse_error"] = missing_breakdown.get("parse_error", 0) + 1
+                            continue
+
+                        # OTC Filter: ensure symbol belongs to allowed exchanges (NYSE, NASDAQ, AMEX)
+                        exchange = exchange_mapping.get(symbol) or exchange_mapping.get(code)
+                        if exchange not in ScreenerConfig.ALLOWED_EXCHANGES:
+                            otc_filtered_count += 1
+                            logger.debug("Filtered OTC/unapproved stock %s (exchange=%s)", symbol, exchange)
+                            continue
+
+                        stocks.append({
+                            "symbol": symbol,
+                            "name": str(name or symbol),
+                            "price": price_f,
+                            "market_cap": market_cap_f,
+                            "adv_20": adv_f,
+                            "change_pct": round(chg_f, 2),
+                            "rvol_15m": round(rvol_f, 2),
+                            "price_to_52w_high": dist_52w_f,
+                            "dist_52w": dist_52w_f,
+                            "high": float(high_val) if high_val is not None else None,
+                            "low": float(low_val) if low_val is not None else None,
+                            "open_price": float(open_val) if open_val is not None else None,
+                            "change_5min": float(chg5m_val) if chg5m_val is not None else None,
+                            "exchange": exchange
+                        })
+                else:
+                    break
+
+                page_from += page_size
+                total_pages += 1
+
+                if last_page or page_raw_count == 0:
+                    break
+                if all_count is not None and page_from >= all_count:
+                    break
+                if bucket_raw_count >= per_query_cap:
+                    bucket_truncated = True
+                    break
+
+            if (
+                bucket_truncated
+                and max_results > per_query_cap
+                and len(seen_symbols) < max_results
+                and upper_mcap is not None
+                and (upper_mcap - lower_mcap) >= 100_000_000.0
+                and split_depth < 2
+            ):
+                mid_mcap = (lower_mcap + upper_mcap) / 2.0
+                logger.info(
+                    "Market-cap bucket [%.0f, %.0f) hit per-query cap (%d); bisecting at %.0f.",
+                    lower_mcap, upper_mcap, per_query_cap, mid_mcap
                 )
-                break
-
-            first_page_ok = True
-            page_raw_count = 0
-            last_page = True
-            all_count: Optional[int] = None
-
-            if hasattr(screen_data, "iterrows"):
-                page_raw_count = len(screen_data)
-                raw_count += page_raw_count
-                last_page = page_raw_count < page_size
-                for _, row in screen_data.iterrows():
-                    code = row.get("code")
-                    if not code:
-                        skipped_count += 1
-                        missing_breakdown["code"] = missing_breakdown.get("code", 0) + 1
-                        continue
-                    symbol = str(code).strip()
-                    if not symbol.startswith("US."):
-                        symbol = f"US.{symbol}"
-
-                    if symbol in seen_symbols:
-                        continue
-                    if len(seen_symbols) >= max_results:
-                        break
-                    seen_symbols.add(symbol)
-
-                    # OTC Filter: ensure symbol belongs to allowed exchanges (NYSE, NASDAQ, AMEX)
-                    exchange = exchange_mapping.get(symbol) or exchange_mapping.get(code)
-                    if exchange not in ScreenerConfig.ALLOWED_EXCHANGES:
-                        otc_filtered_count += 1
-                        logger.debug("Filtered OTC/unapproved stock %s (exchange=%s)", symbol, exchange)
-                        continue
-
-                    cur_price = row.get("cur_price") if "cur_price" in row else row.get("price")
-                    market_val = row.get("market_val") if "market_val" in row else row.get("market_cap")
-                    adv_val = row.get("volume") if "volume" in row else row.get("adv_20")
-                    chg_val = row.get("change_rate") if "change_rate" in row else row.get("change_pct")
-                    rvol_val = row.get("volume_ratio") if "volume_ratio" in row else row.get("rvol_15m")
-                    dist_52w = row.get("price_to_52w_high", 0.0)
-                    high_val = row.get("high") if "high" in row else row.get("high_price")
-                    low_val = row.get("low") if "low" in row else row.get("low_price")
-                    open_val = row.get("open_price") if "open_price" in row else row.get("open")
-                    chg5m_val = row.get("change_5min")
-
-                    missing = []
-                    if cur_price is None: missing.append("price")
-                    if market_val is None: missing.append("market_cap")
-                    if adv_val is None: missing.append("adv_20")
-                    if chg_val is None: missing.append("change_pct")
-                    if rvol_val is None: missing.append("rvol_15m")
-
-                    if missing:
-                        skipped_count += 1
-                        for m in missing:
-                            missing_breakdown[m] = missing_breakdown.get("m", 0) + 1
-                        continue
-
-                    try:
-                        price_f = float(cur_price)
-                        market_cap_f = float(market_val)
-                        adv_f = float(adv_val)
-                        chg_f = float(chg_val)
-                        rvol_f = float(rvol_val)
-                        dist_52w_f = float(dist_52w) if dist_52w is not None else 0.0
-                    except (ValueError, TypeError):
-                        skipped_count += 1
-                        missing_breakdown["parse_error"] = missing_breakdown.get("parse_error", 0) + 1
-                        continue
-
-                    stocks.append({
-                        "symbol": symbol,
-                        "name": str(row.get("name", symbol)),
-                        "price": price_f,
-                        "market_cap": market_cap_f,
-                        "adv_20": adv_f,
-                        "change_pct": round(chg_f, 2),
-                        "rvol_15m": round(rvol_f, 2),
-                        "price_to_52w_high": dist_52w_f,
-                        "dist_52w": dist_52w_f,
-                        "high": float(high_val) if high_val is not None else None,
-                        "low": float(low_val) if low_val is not None else None,
-                        "open_price": float(open_val) if open_val is not None else None,
-                        "change_5min": float(chg5m_val) if chg5m_val is not None else None,
-                        "exchange": exchange
-                    })
-            elif isinstance(screen_data, (tuple, list)) and len(screen_data) >= 3:
-                last_page = bool(screen_data[0])
-                try:
-                    all_count = int(screen_data[1]) if screen_data[1] is not None else None
-                except (ValueError, TypeError):
-                    all_count = None
-                data_list = screen_data[2] or []
-                page_raw_count = len(data_list)
-                raw_count += page_raw_count
-                for item in data_list:
-                    code = item.get("code")
-                    name = item.get("name")
-                    cur_price = item.get("cur_price") or item.get("price")
-                    market_val = item.get("market_val") or item.get("market_cap")
-                    adv_val = item.get("volume") or item.get("adv_20")
-                    chg_val = item.get("change_rate") or item.get("change_pct")
-                    rvol_val = item.get("volume_ratio") or item.get("rvol_15m")
-                    dist_52w = None
-                    high_val = item.get("high") or item.get("high_price")
-                    low_val = item.get("low") or item.get("low_price")
-                    open_val = item.get("open_price") or item.get("open")
-                    chg5m_val = item.get("change_5min")
-
-                    for res in item.get("results", []):
-                        prop = res.get("property", {})
-                        p_name = prop.get("name")
-                        val = res.get("dval") if res.get("dval") is not None else (
-                            res.get("ival") if res.get("ival") is not None else res.get("sval")
-                        )
-                        if p_name == 1101:  # BasicProperty.CODE
-                            code = val
-                        elif p_name == 1102:  # BasicProperty.NAME
-                            name = val
-                        elif p_name == 2201:  # SimpleProperty.PRICE
-                            cur_price = val
-                        elif p_name == 2202:  # SimpleProperty.OPEN_PRICE
-                            open_val = val
-                        elif p_name == 2204:  # SimpleProperty.HIGH
-                            high_val = val
-                        elif p_name == 2205:  # SimpleProperty.LOW
-                            low_val = val
-                        elif p_name == 2301:  # SimpleProperty.MARKET_CAP
-                            market_val = val
-                        elif p_name == 2206:  # SimpleProperty.PRICE_CHANGE_RATE (decimal ratio -> %)
-                            chg_val = float(val) * 100.0 if val is not None else None
-                        elif p_name == 2209:  # SimpleProperty.PRICE_TO_52W_HIGH
-                            dist_52w = float(val) if val is not None else None
-                        elif p_name == 2213:  # SimpleProperty.CHANGE_5MIN
-                            chg5m_val = float(val) * 100.0 if val is not None else None
-                        elif p_name == 2217:  # SimpleProperty.VOLUME_RATIO
-                            rvol_val = val
-                        elif p_name == 3104:  # CumulativeProperty.AVG_VOLUME
-                            adv_val = val
-
-                    if not code:
-                        skipped_count += 1
-                        missing_breakdown["code"] = missing_breakdown.get("code", 0) + 1
-                        continue
-
-                    symbol = str(code).strip()
-                    if not symbol.startswith("US."):
-                        symbol = f"US.{symbol}"
-
-                    if symbol in seen_symbols:
-                        continue
-                    if len(seen_symbols) >= max_results:
-                        break
-                    seen_symbols.add(symbol)
-
-                    missing = []
-                    if cur_price is None: missing.append("price")
-                    if market_val is None: missing.append("market_cap")
-                    if adv_val is None: missing.append("adv_20")
-                    if chg_val is None: missing.append("change_pct")
-                    if rvol_val is None: missing.append("rvol_15m")
-
-                    if missing:
-                        skipped_count += 1
-                        for m in missing:
-                            missing_breakdown[m] = missing_breakdown.get(m, 0) + 1
-                        continue
-
-                    try:
-                        price_f = float(cur_price)
-                        market_cap_f = float(market_val)
-                        adv_f = float(adv_val)
-                        chg_f = float(chg_val)
-                        rvol_f = float(rvol_val)
-                        dist_52w_f = float(dist_52w) if dist_52w is not None else 0.0
-                    except (ValueError, TypeError):
-                        skipped_count += 1
-                        missing_breakdown["parse_error"] = missing_breakdown.get("parse_error", 0) + 1
-                        continue
-
-                    # OTC Filter: ensure symbol belongs to allowed exchanges (NYSE, NASDAQ, AMEX)
-                    exchange = exchange_mapping.get(symbol) or exchange_mapping.get(code)
-                    if exchange not in ScreenerConfig.ALLOWED_EXCHANGES:
-                        otc_filtered_count += 1
-                        logger.debug("Filtered OTC/unapproved stock %s (exchange=%s)", symbol, exchange)
-                        continue
-
-                    stocks.append({
-                        "symbol": symbol,
-                        "name": str(name or symbol),
-                        "price": price_f,
-                        "market_cap": market_cap_f,
-                        "adv_20": adv_f,
-                        "change_pct": round(chg_f, 2),
-                        "rvol_15m": round(rvol_f, 2),
-                        "price_to_52w_high": dist_52w_f,
-                        "dist_52w": dist_52w_f,
-                        "high": float(high_val) if high_val is not None else None,
-                        "low": float(low_val) if low_val is not None else None,
-                        "open_price": float(open_val) if open_val is not None else None,
-                        "change_5min": float(chg5m_val) if chg5m_val is not None else None,
-                        "exchange": exchange
-                    })
-            else:
-                break
-
-            page_from += page_size
-            page_index += 1
-
-            if last_page or page_raw_count == 0:
-                break
-            if all_count is not None and page_from >= all_count:
-                break
+                bucket_queue.insert(0, (mid_mcap, upper_mcap, split_depth + 1))
+                bucket_queue.insert(0, (lower_mcap, mid_mcap, split_depth + 1))
 
         logger.info(
             "Cloud Screening raw: %d returned (%d unique, %d pages, cap=%d). Valid (Main Exchanges): %d. OTC filtered: %d. Skipped incomplete: %d (reasons: %s)",
-            raw_count, len(seen_symbols), page_index, max_results, len(stocks), otc_filtered_count, skipped_count, missing_breakdown
+            raw_count, len(seen_symbols), total_pages, max_results, len(stocks), otc_filtered_count, skipped_count, missing_breakdown
         )
         return FetchMarketUniverseResult(stocks, spy_change_pct, "REAL", None, skipped_count, otc_filtered_count, kline_quota=kline_quota)
     except Exception as e:
