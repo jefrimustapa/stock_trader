@@ -40,8 +40,17 @@ class ScreenerConfig:
     # Cloud Screening Pagination & Pacing (HOM-769)
     DEFAULT_MAX_CLOUD_RESULTS: int = int(os.getenv("MAX_CLOUD_RESULTS", "1000"))
     MAX_CLOUD_RESULTS: int = DEFAULT_MAX_CLOUD_RESULTS
+    CLOUD_MAX_RESULTS_PER_QUERY: int = int(os.getenv("CLOUD_MAX_RESULTS_PER_QUERY", "2000"))
     CLOUD_PAGE_SIZE: int = int(os.getenv("CLOUD_PAGE_SIZE", "200"))
     CLOUD_PAGE_DELAY_SECONDS: float = float(os.getenv("CLOUD_PAGE_DELAY_SECONDS", "0.5"))
+    CLOUD_RATE_LIMIT_CALLS: int = int(os.getenv("CLOUD_RATE_LIMIT_CALLS", "10"))
+    CLOUD_RATE_LIMIT_WINDOW_SECONDS: float = float(os.getenv("CLOUD_RATE_LIMIT_WINDOW_SECONDS", "31.0"))
+    CLOUD_MARKET_CAP_BUCKETS: Tuple[float, ...] = (
+        1_000_000_000.0,
+        3_000_000_000.0,
+        10_000_000_000.0,
+        50_000_000_000.0,
+    )
 
     # Default configuration values (fallback / env defaults)
     DEFAULT_CLOUD_MIN_PRICE: float = float(os.getenv("CLOUD_MIN_PRICE", "10.0"))
