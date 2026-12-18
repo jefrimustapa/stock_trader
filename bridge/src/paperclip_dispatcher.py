@@ -337,8 +337,8 @@ class PaperclipDispatcher:
         corr = format_log_context(run_id=cycle_id or self.run_id, ticker=ticker)
         remote_info = self.get_agent_status(agent_id, cycle_id=cycle_id, ticker=ticker)
         remote_status = remote_info.get("status", "unknown")
-        if remote_status in ACTIVE_REMOTE_STATUSES:
-            msg = f"Skipped: Paperclip agent is currently {remote_status}"
+        if remote_status in ACTIVE_REMOTE_STATUSES or not remote_status or remote_status == "unknown":
+            msg = f"Skipped: Paperclip agent status is {remote_status}"
             logger.info("[Dispatcher] %s SKIPPED_RUNNING %s remote_status=%s", tag, corr, remote_status)
             self.update_agent_state(
                 agent_id,
@@ -771,7 +771,17 @@ class PaperclipDispatcher:
             )
             decision_note = 'For `BUY` candidates, set `"passed": true/false` with `s_total`, sizing, SL, and TP.'
 
-        eval_summary = json.dumps(l1_evaluations[:10], default=str)
+        compact_evals = []
+        for ev in l1_evaluations:
+            t = ev.get("tariq") if isinstance(ev.get("tariq"), dict) else {}
+            n = ev.get("nawwar") if isinstance(ev.get("nawwar"), dict) else {}
+            compact_evals.append({
+                "symbol": ev.get("symbol"),
+                "flow_type": ev.get("flow_type"),
+                "s_tech": t.get("s_tech"),
+                "s_sent_norm": n.get("s_sent_norm"),
+            })
+        eval_summary = json.dumps(compact_evals, default=str)
         sample_symbol = symbols[0] if symbols else "US.NVDA"
         description = (
             f"Pipeline Cycle: `{cycle_id}`\n"
@@ -780,7 +790,7 @@ class PaperclipDispatcher:
             f"### L1 Summary\n```json\n{eval_summary}\n```\n\n"
             f"### Bridge API Instructions (2 calls total)\n"
             f"Use header `Authorization: Bearer $PAPERCLIP_BRIDGE_SECRET`.\n"
-            f"1. Fetch candidates, L1 deliberations, technicals, sentiments, positions, and accounts in **one** call:\n"
+            f"1. Fetch candidates, L1 deliberations, compact technicals, positions, and accounts in **one** call:\n"
             f"   `GET {base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent=haziq`\n"
             f"2. {decision_note}\n"
             f"3. Submit L2 decisions for **all** symbols in **one** batch call:\n"
