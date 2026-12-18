@@ -20,6 +20,7 @@ import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
+import { formatDurationMmSs, formatIntervalLabel } from '../utils/timeFormat';
 import { FunnelStepper } from '../components/FunnelStepper';
 import { WatchlistTable } from '../components/WatchlistTable';
 
@@ -112,15 +113,16 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   const momentumPercent = totalCount > 0 ? Math.round((momentumCount / totalCount) * 100) : 0;
   const setupPercent = totalCount > 0 ? Math.round((setupCount / totalCount) * 100) : 0;
 
-  // Countdown timer calculation (L0 Screener runs every 300 seconds / 5 minutes)
-  const scanIntervalSeconds = 300;
+  // Countdown timer calculation (synced with L0 scan_interval_seconds)
+  const rawScanInterval = Number(localConfig?.scan_interval_seconds);
+  const scanIntervalSeconds = Number.isFinite(rawScanInterval) && rawScanInterval >= 60 ? Math.floor(rawScanInterval) : 300;
   const [secondsLeft, setSecondsLeft] = useState(() => {
     const rawTime = watchlist.generated_at || watchlist.data_as_of || dataPayload?.timestamp;
-    if (!rawTime) return 300;
+    if (!rawTime) return scanIntervalSeconds;
     const genMs = new Date(rawTime).getTime();
-    if (isNaN(genMs)) return 300;
+    if (isNaN(genMs)) return scanIntervalSeconds;
     const elapsed = Math.floor((Date.now() - genMs) / 1000);
-    if (elapsed < 0) return 300;
+    if (elapsed < 0) return scanIntervalSeconds;
     const rem = scanIntervalSeconds - (elapsed % scanIntervalSeconds);
     return rem > 0 ? rem : scanIntervalSeconds;
   });
@@ -132,11 +134,11 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
 
     const rawTime = watchlist.generated_at || watchlist.data_as_of || dataPayload?.timestamp;
     const calculateSecondsLeft = () => {
-      if (!rawTime) return 300;
+      if (!rawTime) return scanIntervalSeconds;
       const genMs = new Date(rawTime).getTime();
-      if (isNaN(genMs)) return 300;
+      if (isNaN(genMs)) return scanIntervalSeconds;
       const elapsed = Math.floor((Date.now() - genMs) / 1000);
-      if (elapsed < 0) return 300;
+      if (elapsed < 0) return scanIntervalSeconds;
       const rem = scanIntervalSeconds - (elapsed % scanIntervalSeconds);
       return rem > 0 ? rem : scanIntervalSeconds;
     };
@@ -156,11 +158,9 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isL0Disabled, watchlist.generated_at, watchlist.data_as_of, dataPayload?.timestamp, onRefresh]);
+  }, [isL0Disabled, scanIntervalSeconds, watchlist.generated_at, watchlist.data_as_of, dataPayload?.timestamp, onRefresh]);
 
-  const countdownMinutes = Math.floor(secondsLeft / 60);
-  const countdownSeconds = secondsLeft % 60;
-  const countdownFormatted = `${String(countdownMinutes).padStart(2, '0')}:${String(countdownSeconds).padStart(2, '0')}`;
+  const countdownFormatted = `${formatDurationMmSs(secondsLeft)} (${secondsLeft}s)`;
   const countdownProgressPct = Math.min(100, Math.max(0, Math.round(((scanIntervalSeconds - secondsLeft) / scanIntervalSeconds) * 100)));
 
   const tradingMode = String(dataPayload?.watchlist?.trading_mode || localConfig?.trading_mode || dataPayload?.trading_mode || 'DAY').toUpperCase();
@@ -282,7 +282,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
                   ? 'L0 Screener Disabled (Pause Buying Active)'
                   : (isSwingMode
                     ? 'Scheduled & Adaptive Top-Down L0 Radar (Swing Trading)'
-                    : 'L0 Screener Scan Countdown (5-Minute / 300s Cycle)'))}
+                    : `L0 Screener Scan Countdown (${formatIntervalLabel(scanIntervalSeconds)} Cycle)`))}
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.5, mt: 0.2 }}>
               <Typography

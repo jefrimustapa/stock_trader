@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { formatDurationMmSs } from '../utils/timeFormat';
 import {
   Box,
   Typography,
@@ -882,7 +883,7 @@ export function AgentsPage({ screenerConfig }) {
                   <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
                     Last dispatch: {dispatchTelemetry?.last_dispatch_at ? new Date(dispatchTelemetry.last_dispatch_at).toLocaleTimeString() : 'Pending'}
                     {' • '}
-                    Interval: <strong id="dispatch-interval-label">{dispatchTelemetry?.interval_seconds ?? screenerConfig?.scan_interval_seconds ?? 300}s</strong>
+                    Interval: <strong id="dispatch-interval-label">{formatDurationMmSs(dispatchTelemetry?.interval_seconds ?? screenerConfig?.scan_interval_seconds ?? 300)} ({dispatchTelemetry?.interval_seconds ?? screenerConfig?.scan_interval_seconds ?? 300}s)</strong>
                   </Typography>
                 </Box>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
@@ -902,7 +903,7 @@ export function AgentsPage({ screenerConfig }) {
                         : dispatchTelemetry?.loop_state === 'running'
                         ? 'Dispatching Cycle...'
                         : dispatchCountdownSec !== null
-                        ? `Next dispatch in ${dispatchCountdownSec}s`
+                        ? `Next dispatch in ${formatDurationMmSs(dispatchCountdownSec)} (${dispatchCountdownSec}s)`
                         : `Loop: ${dispatchTelemetry?.loop_state || 'starting'}`
                     }
                     sx={{ height: 22, fontSize: '0.7rem', fontWeight: 700 }}
