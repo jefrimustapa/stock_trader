@@ -469,7 +469,7 @@ class PaperclipDispatcher:
                     status="triggered",
                     reason=f"Task assigned ({identifier or issue_id or 'created'})",
                     cycle_id=cycle_id,
-                    paperclip_status="running",
+                    paperclip_status="queued",
                 )
                 return {
                     "status": "SUCCESS",
@@ -714,11 +714,17 @@ class PaperclipDispatcher:
             role_instr = "Perform L1 Sentiment & Corporate Buyout Screening (S_sent_norm 0-100, buyout_hard_block)."
 
         sample_symbol = symbols[0] if symbols else "US.NVDA"
+        if flow_type == "SELL":
+            flow_note = "Flow note: `SELL` positions — evaluate exit/hold risk and trend breakdown signals for held positions."
+        elif flow_type == "MIXED":
+            flow_note = "Flow note: `MIXED` — evaluate entry quality for `BUY` candidates and exit/hold risk for `SELL` positions."
+        else:
+            flow_note = "Flow note: `BUY` candidates — evaluate entry criteria and set `passed: true/false`."
         description = (
             f"Pipeline Cycle: `{cycle_id}`\n"
             f"Flow Type: `{flow_type}`\n"
             f"Symbols: `{symbols_str}`\n\n"
-            f"### Objective\n{role_instr}\n\n"
+            f"### Objective\n{role_instr}\n{flow_note}\n\n"
             f"### Bridge API Instructions (2 calls total)\n"
             f"Use header `Authorization: Bearer $PAPERCLIP_BRIDGE_SECRET` for all Bridge requests.\n"
             f"1. Fetch all cycle candidates and precomputed market context in **one** call:\n"
