@@ -245,10 +245,35 @@ app.get('/logout', (req, res) => {
     res.redirect(302, AUTHENTIK_LOGOUT_URL);
 });
 
-app.get('/health', (req, res) => {
+app.get('/health', async (req, res) => {
+    let bridgeReachable = false;
+    let bridgeStatus = 'unavailable';
+    let bridgeTokenOk = false;
+    try {
+        const bHealth = await axios.get(`${BRIDGE_URL}/health`, { timeout: 2000 });
+        bridgeReachable = true;
+        bridgeStatus = bHealth.data?.status || 'unknown';
+    } catch (_) {
+        bridgeReachable = false;
+    }
+    if (bridgeReachable && BRIDGE_SERVICE_TOKEN) {
+        try {
+            await axios.get(`${BRIDGE_URL}/status`, {
+                headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+                timeout: 2500
+            });
+            bridgeTokenOk = true;
+        } catch (_) {
+            bridgeTokenOk = false;
+        }
+    }
+    const overallStatus = (bridgeReachable && bridgeTokenOk && bridgeStatus === 'healthy') ? 'healthy' : 'degraded';
     res.json({
-        status: 'healthy',
+        status: overallStatus,
         service: 'trading-dashboard',
+        bridge_reachable: bridgeReachable,
+        bridge_status: bridgeStatus,
+        bridge_service_token_ok: bridgeTokenOk,
         uptime: process.uptime(),
         timestamp: new Date().toISOString()
     });

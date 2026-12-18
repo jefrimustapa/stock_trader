@@ -34,10 +34,17 @@ class TestHealthReadinessBVA(unittest.TestCase):
         self._orig_sentinel = BridgeConfig.SENTINEL_STATUS_PATH
         self._orig_watchlist = BridgeConfig.WATCHLIST_PATH
         self._orig_activity_db = BridgeConfig.AGENT_ACTIVITY_DB
+        self._orig_shared_dir = BridgeConfig.SHARED_DATA_DIR
+        self._orig_equity_db = BridgeConfig.EQUITY_BASELINE_DB
+        self._orig_rsa_key = BridgeConfig.RSA_KEY_PATH
 
+        BridgeConfig.SHARED_DATA_DIR = self.tmp_path
         BridgeConfig.SENTINEL_STATUS_PATH = self.sentinel_path
         BridgeConfig.WATCHLIST_PATH = self.watchlist_path
         BridgeConfig.AGENT_ACTIVITY_DB = self.activity_db
+        BridgeConfig.EQUITY_BASELINE_DB = self.tmp_path / "equity_baseline.sqlite"
+        BridgeConfig.RSA_KEY_PATH = self.tmp_path / "rsa_key.pem"
+        BridgeConfig.RSA_KEY_PATH.write_text("dummy-key", encoding="utf-8")
 
         self.app = FastAPI()
         self.app.include_router(health_router)
@@ -51,6 +58,9 @@ class TestHealthReadinessBVA(unittest.TestCase):
         BridgeConfig.SENTINEL_STATUS_PATH = self._orig_sentinel
         BridgeConfig.WATCHLIST_PATH = self._orig_watchlist
         BridgeConfig.AGENT_ACTIVITY_DB = self._orig_activity_db
+        BridgeConfig.SHARED_DATA_DIR = self._orig_shared_dir
+        BridgeConfig.EQUITY_BASELINE_DB = self._orig_equity_db
+        BridgeConfig.RSA_KEY_PATH = self._orig_rsa_key
         self.tmp_dir.cleanup()
 
     # =========================================================================
@@ -86,7 +96,9 @@ class TestHealthReadinessBVA(unittest.TestCase):
         self.assertIn("PAPERCLIP_API_KEY_missing", d_deg.get("warnings", []))
 
         BridgeConfig.PAPERCLIP_API_KEY = "test-paperclip-key"
-        r_ok = self.client.get("/health")
+        with patch("bridge.src.routes.health._probe_paperclip_auth", return_value={"ok": True, "status_code": 200, "error": None, "missing_agents": []}), \
+             patch("bridge.src.routes.health.os.path.exists", return_value=True):
+            r_ok = self.client.get("/health")
         self.assertEqual(r_ok.status_code, 200)
         self.assertEqual(r_ok.json()["status"], "healthy")
 

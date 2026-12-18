@@ -18,6 +18,12 @@ services:
       - MOOMOO_LOGIN_ACCOUNT=${MOOMOO_LOGIN_ACCOUNT:-}
       - MOOMOO_LOGIN_PWD_MD5=${MOOMOO_LOGIN_PWD_MD5:-}
       - TZ=America/New_York
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/11111'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     # Strictly isolated: No host port publication (ports:) - access only via internal bridge network.
     # Outbound egress enabled for Moomoo broker gateway authentication.
 
@@ -42,7 +48,14 @@ services:
       - TRADING_MODE=${TRADING_MODE:-DAY}
       - TZ=America/New_York
     depends_on:
-      - moomoo-opend
+      moomoo-opend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'screener.src.main' >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   mcp-bridge:
     image: stock-trader-bridge:latest
@@ -79,7 +92,14 @@ services:
       - TRADING_MODE=${TRADING_MODE:-DAY}
       - TZ=America/New_York
     depends_on:
-      - moomoo-opend
+      moomoo-opend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); assert r.status==200"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   trading-dashboard:
     image: stock_trader-trading-dashboard:latest
@@ -105,6 +125,15 @@ services:
       - FORWARD_AUTH_SECRET=${FORWARD_AUTH_SECRET:-}
       - TRADING_MODE=${TRADING_MODE:-DAY}
       - TZ=America/New_York
+    depends_on:
+      mcp-bridge:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/health', r => process.exit(r.statusCode < 500 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   trading-dashboard-beta:
     image: stock_trader-trading-dashboard-beta:latest
