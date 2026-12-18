@@ -1,5 +1,10 @@
 import json
+import os
 import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -9,19 +14,172 @@ from fastapi.responses import JSONResponse
 from ..config import BridgeConfig
 from ..security import authenticate_request
 from ..moomoo_client import get_moomoo_client
+from ..paperclip_dispatcher import (
+    DANIAL_AGENT_ID,
+    HAZIQ_AGENT_ID,
+    NAWWAR_AGENT_ID,
+    TARIQ_AGENT_ID,
+)
 
 router = APIRouter(tags=["Health & Monitoring"])
 
+_PAPERCLIP_PROBE_LOCK = threading.Lock()
+_PAPERCLIP_PROBE_CACHE: Dict[str, Any] = {"checked_at": 0.0, "api_key": "", "result": None}
+_PAPERCLIP_PROBE_TTL_SECONDS = 60.0
+_REQUIRED_TRADE_AGENT_IDS = {
+    "tariq": TARIQ_AGENT_ID,
+    "nawwar": NAWWAR_AGENT_ID,
+    "haziq": HAZIQ_AGENT_ID,
+    "danial": DANIAL_AGENT_ID,
+}
+
+
+def _reset_paperclip_probe_cache() -> None:
+    """Reset Paperclip auth probe cache (used in tests and key rotation)."""
+    with _PAPERCLIP_PROBE_LOCK:
+        _PAPERCLIP_PROBE_CACHE["checked_at"] = 0.0
+        _PAPERCLIP_PROBE_CACHE["api_key"] = ""
+        _PAPERCLIP_PROBE_CACHE["result"] = None
+
+
+def _probe_paperclip_auth() -> Dict[str, Any]:
+    """
+    Verify PAPERCLIP_API_KEY, PAPERCLIP_COMPANY_ID, and all 4 Trade agents
+    against Paperclip API (cached 60s).
+    """
+    api_key = (BridgeConfig.PAPERCLIP_API_KEY or "").strip()
+    if not api_key:
+        return {"ok": False, "status_code": None, "error": "PAPERCLIP_API_KEY_missing", "missing_agents": []}
+
+    now_mono = time.monotonic()
+    with _PAPERCLIP_PROBE_LOCK:
+        cached = _PAPERCLIP_PROBE_CACHE.get("result")
+        if (
+            cached is not None
+            and _PAPERCLIP_PROBE_CACHE.get("api_key") == api_key
+            and (now_mono - float(_PAPERCLIP_PROBE_CACHE.get("checked_at") or 0.0)) < _PAPERCLIP_PROBE_TTL_SECONDS
+        ):
+            return dict(cached)
+
+    base_url = (BridgeConfig.PAPERCLIP_API_URL or "").rstrip("/")
+    company_id = (BridgeConfig.PAPERCLIP_COMPANY_ID or "").strip()
+    url = f"{base_url}/api/companies/{company_id}/agents"
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+        method="GET",
+    )
+    result: Dict[str, Any] = {"ok": False, "status_code": None, "error": None, "missing_agents": []}
+    try:
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            agents_data = json.loads(raw) if raw else []
+            agent_list = agents_data if isinstance(agents_data, list) else agents_data.get("agents", [])
+            active_ids = {
+                str(a.get("id"))
+                for a in agent_list
+                if isinstance(a, dict) and str(a.get("status") or "").lower() != "terminated"
+            }
+            missing_agents = [
+                name for name, aid in _REQUIRED_TRADE_AGENT_IDS.items() if aid not in active_ids
+            ]
+            result = {
+                "ok": len(missing_agents) == 0,
+                "status_code": getattr(resp, "status", 200),
+                "error": f"PAPERCLIP_AGENTS_MISSING:{','.join(missing_agents)}" if missing_agents else None,
+                "missing_agents": missing_agents,
+            }
+    except urllib.error.HTTPError as e:
+        err_code = "PAPERCLIP_API_KEY_invalid" if e.code in (401, 403) else (
+            "PAPERCLIP_COMPANY_INVALID" if e.code == 404 else f"PAPERCLIP_HTTP_{e.code}"
+        )
+        result = {"ok": False, "status_code": e.code, "error": err_code, "missing_agents": []}
+    except Exception:
+        result = {"ok": False, "status_code": None, "error": "PAPERCLIP_UNREACHABLE", "missing_agents": []}
+
+    with _PAPERCLIP_PROBE_LOCK:
+        _PAPERCLIP_PROBE_CACHE["checked_at"] = now_mono
+        _PAPERCLIP_PROBE_CACHE["api_key"] = api_key
+        _PAPERCLIP_PROBE_CACHE["result"] = dict(result)
+    return result
+
+
+def _check_all_sqlite_dbs() -> Dict[str, bool]:
+    """Check readability/integrity of all 4 shared SQLite databases."""
+    dbs = {
+        "agent_activity": BridgeConfig.AGENT_ACTIVITY_DB,
+        "screener_config": BridgeConfig.SHARED_DATA_DIR / "screener_config.sqlite",
+        "equity_baseline": BridgeConfig.EQUITY_BASELINE_DB,
+        "quota_tracker": BridgeConfig.SHARED_DATA_DIR / "quota_tracker.sqlite",
+    }
+    return {name: _check_sqlite_health(path) for name, path in dbs.items()}
+
+
+def _read_dispatch_health_metrics() -> Dict[str, Any]:
+    """Read recent DISPATCH_FAILED count, last dispatch_error, and stuck cycles."""
+    metrics: Dict[str, Any] = {
+        "recent_dispatch_failures": 0,
+        "last_dispatch_error": None,
+        "stuck_cycles_count": 0,
+    }
+    db_path = BridgeConfig.AGENT_ACTIVITY_DB
+    if not db_path.exists():
+        return metrics
+    stale_timeout = int(getattr(BridgeConfig, "AGENT_CYCLE_STALE_TIMEOUT_SECONDS", 1800))
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=2.0)
+        row_fail = conn.execute(
+            "SELECT COUNT(*) FROM simulation_cycles WHERE status = 'DISPATCH_FAILED' AND created_at >= datetime('now', '-1 hour')"
+        ).fetchone()
+        metrics["recent_dispatch_failures"] = int(row_fail[0]) if row_fail else 0
+
+        row_err = conn.execute(
+            "SELECT dispatch_error FROM simulation_cycles WHERE status = 'DISPATCH_FAILED' AND dispatch_error IS NOT NULL ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        metrics["last_dispatch_error"] = row_err[0] if row_err else None
+
+        row_stuck = conn.execute(
+            "SELECT COUNT(*) FROM simulation_cycles WHERE status = 'DISPATCHED_TO_PAPERCLIP' AND created_at <= datetime('now', ?)",
+            (f"-{stale_timeout} seconds",),
+        ).fetchone()
+        metrics["stuck_cycles_count"] = int(row_stuck[0]) if row_stuck else 0
+        conn.close()
+    except Exception:
+        pass
+    return metrics
+
+
+def _read_kline_quota_remaining() -> Optional[int]:
+    """Read remaining 30-day K-line symbol quota from quota_tracker.sqlite."""
+    q_db = BridgeConfig.SHARED_DATA_DIR / "quota_tracker.sqlite"
+    if not q_db.exists():
+        return None
+    try:
+        conn = sqlite3.connect(str(q_db), timeout=2.0)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "kline_symbol_requests" in tables:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT symbol) FROM kline_symbol_requests WHERE expires_at > datetime('now')"
+            ).fetchone()
+            used = int(row[0]) if row else 0
+            conn.close()
+            return max(0, 100 - used)
+        conn.close()
+    except Exception:
+        pass
+    return None
+
 
 def _check_sqlite_health(db_path: Path) -> bool:
-    """Verify SQLite DB directory/file is readable via SELECT 1."""
+    """Verify SQLite DB file is readable and not corrupted via sqlite_master + quick_check."""
     if not db_path.exists():
         return True
     try:
         conn = sqlite3.connect(str(db_path), timeout=2.0)
-        conn.execute("SELECT 1").fetchone()
+        conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchall()
+        row = conn.execute("PRAGMA quick_check(1)").fetchone()
         conn.close()
-        return True
+        return bool(row and str(row[0]).lower() == "ok")
     except Exception:
         return False
 
@@ -41,10 +199,11 @@ def _compute_age_seconds(iso_ts: Optional[str]) -> Optional[float]:
 
 @router.get("/health")
 def get_health(request: Request):
-    """Health probe checking readiness, SQLite DBs, background tasks, and PAPERCLIP_API_KEY."""
+    """Comprehensive health probe checking readiness, all 4 DBs, tasks, Paperclip auth, RSA, OpenD, and staleness."""
     warnings: List[str] = []
     ready = getattr(request.app.state, "ready", True)
-    db_ok = _check_sqlite_health(BridgeConfig.AGENT_ACTIVITY_DB)
+    db_checks = _check_all_sqlite_dbs()
+    db_ok = all(db_checks.values())
 
     bg_tasks = getattr(request.app.state, "background_tasks", None) or {}
     dead_tasks = [
@@ -53,14 +212,70 @@ def get_health(request: Request):
         if hasattr(task, "done") and task.done() and not (hasattr(task, "cancelled") and task.cancelled())
     ]
 
+    paperclip_probe = _probe_paperclip_auth()
     paperclip_key_ok = bool(BridgeConfig.PAPERCLIP_API_KEY and BridgeConfig.PAPERCLIP_API_KEY.strip())
-    if not paperclip_key_ok:
-        warnings.append("PAPERCLIP_API_KEY_missing")
+    if not paperclip_probe.get("ok"):
+        warnings.append(str(paperclip_probe.get("error") or "PAPERCLIP_AUTH_FAILED"))
+
+    rsa_key_ok = True
+    if getattr(BridgeConfig, "ENABLE_PROTO_ENCRYPT", False):
+        rsa_key_ok = BridgeConfig.RSA_KEY_PATH.exists()
+        if not rsa_key_ok:
+            warnings.append("RSA_KEY_missing")
+
+    docker_socket_ok = os.path.exists(BridgeConfig.DOCKER_SOCKET_PATH)
+    if not docker_socket_ok:
+        warnings.append("DOCKER_SOCKET_missing")
+
+    dispatch_metrics = _read_dispatch_health_metrics()
+    if dispatch_metrics["recent_dispatch_failures"] > 0:
+        warnings.append("RECENT_DISPATCH_FAILURES")
+    if dispatch_metrics["stuck_cycles_count"] > 0:
+        warnings.append("STUCK_PIPELINE_CYCLES")
+
+    sentinel_stale = False
+    if BridgeConfig.SENTINEL_STATUS_PATH.exists():
+        try:
+            s_data = json.loads(BridgeConfig.SENTINEL_STATUS_PATH.read_text(encoding="utf-8"))
+            s_age = _compute_age_seconds(s_data.get("timestamp"))
+            if s_age is not None and s_age > 30.0:
+                sentinel_stale = True
+                warnings.append("SENTINEL_HEARTBEAT_stale")
+        except Exception:
+            pass
+
+    watchlist_stale = False
+    if BridgeConfig.WATCHLIST_PATH.exists():
+        try:
+            w_data = json.loads(BridgeConfig.WATCHLIST_PATH.read_text(encoding="utf-8"))
+            w_age = _compute_age_seconds(w_data.get("generated_at"))
+            scan_iv = BridgeConfig.get_scan_interval_seconds()
+            if w_age is not None and w_age > max(600, scan_iv * 2):
+                watchlist_stale = True
+        except Exception:
+            pass
+
+    opend_connected = False
+    try:
+        opend_connected = bool(get_moomoo_client().is_connected())
+    except Exception:
+        opend_connected = False
 
     checks: Dict[str, Any] = {
         "ready": bool(ready),
         "db_ok": db_ok,
+        "dbs": db_checks,
         "paperclip_api_key_configured": paperclip_key_ok,
+        "paperclip_auth_ok": bool(paperclip_probe.get("ok")),
+        "paperclip_status_code": paperclip_probe.get("status_code"),
+        "opend_connected": opend_connected,
+        "rsa_key_ok": rsa_key_ok,
+        "docker_socket_ok": docker_socket_ok,
+        "sentinel_stale": sentinel_stale,
+        "watchlist_stale": watchlist_stale,
+        "recent_dispatch_failures": dispatch_metrics["recent_dispatch_failures"],
+        "last_dispatch_error": dispatch_metrics["last_dispatch_error"],
+        "stuck_cycles_count": dispatch_metrics["stuck_cycles_count"],
         "dead_background_tasks": dead_tasks,
     }
 
@@ -121,25 +336,21 @@ def get_status(caller: str = Depends(authenticate_request)):
     sentinel_stale = sentinel_age is not None and sentinel_age > 30.0
 
     watchlist_gen_at: Optional[str] = None
+    watchlist_source: Optional[str] = None
     if BridgeConfig.WATCHLIST_PATH.exists():
         try:
             w_data = json.loads(BridgeConfig.WATCHLIST_PATH.read_text(encoding="utf-8"))
             watchlist_gen_at = w_data.get("generated_at")
+            watchlist_source = w_data.get("source")
         except Exception:
             pass
     watchlist_age = _compute_age_seconds(watchlist_gen_at)
 
-    recent_dispatch_failures = 0
-    if BridgeConfig.AGENT_ACTIVITY_DB.exists():
-        try:
-            conn = sqlite3.connect(str(BridgeConfig.AGENT_ACTIVITY_DB), timeout=2.0)
-            row = conn.execute(
-                "SELECT COUNT(*) FROM simulation_cycles WHERE status = 'DISPATCH_FAILED' AND created_at >= datetime('now', '-1 hour')"
-            ).fetchone()
-            conn.close()
-            recent_dispatch_failures = int(row[0]) if row else 0
-        except Exception:
-            pass
+    dispatch_metrics = _read_dispatch_health_metrics()
+    recent_dispatch_failures = dispatch_metrics["recent_dispatch_failures"]
+    paperclip_probe = _probe_paperclip_auth()
+    opend_idle_mode = (BridgeConfig.OPEND_SESSION_DATA_DIR / ".idle_mode").exists()
+    kline_quota_remaining = _read_kline_quota_remaining()
 
     market_status = {
         "raw_state": "UNAVAILABLE",
@@ -164,10 +375,20 @@ def get_status(caller: str = Depends(authenticate_request)):
         "trading_mode": BridgeConfig.get_trading_mode(),
         "trading_enabled": BridgeConfig.get_trading_enabled(),
         "paperclip_configured": bool(BridgeConfig.PAPERCLIP_API_KEY and BridgeConfig.PAPERCLIP_API_KEY.strip()),
+        "paperclip_auth_ok": bool(paperclip_probe.get("ok")),
+        "paperclip_error": paperclip_probe.get("error"),
         "paperclip_api_url": BridgeConfig.PAPERCLIP_API_URL,
+        "bridge_public_url": BridgeConfig.BRIDGE_PUBLIC_URL,
+        "paperclip_bridge_secret_configured": bool(BridgeConfig.PAPERCLIP_BRIDGE_SECRET and BridgeConfig.PAPERCLIP_BRIDGE_SECRET.strip()),
+        "finnhub_configured": bool(BridgeConfig.FINNHUB_API_KEY and BridgeConfig.FINNHUB_API_KEY.strip()),
         "recent_dispatch_failures": recent_dispatch_failures,
+        "last_dispatch_error": dispatch_metrics["last_dispatch_error"],
+        "stuck_cycles_count": dispatch_metrics["stuck_cycles_count"],
         "opend_target": f"{BridgeConfig.OPEND_HOST}:{BridgeConfig.OPEND_PORT}",
         "opend_status": account_info.get("status", "disconnected"),
+        "opend_idle_mode": opend_idle_mode,
+        "kline_quota_remaining": kline_quota_remaining,
+        "docker_socket_ok": os.path.exists(BridgeConfig.DOCKER_SOCKET_PATH),
         "account_id": account_info.get("account_id", "N/A"),
         "cash_balance": account_info.get("cash_balance"),
         "total_equity": account_info.get("total_equity"),
@@ -178,6 +399,7 @@ def get_status(caller: str = Depends(authenticate_request)):
         "sentinel_age_seconds": sentinel_age,
         "sentinel_stale": sentinel_stale,
         "watchlist_generated_at": watchlist_gen_at,
+        "watchlist_source": watchlist_source,
         "watchlist_age_seconds": watchlist_age,
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
