@@ -352,8 +352,15 @@ def submit_agent_deliberations_batch(
     """Records multiple symbol deliberations for a cycle in a single request."""
     try:
         pipeline = get_agent_pipeline()
-        results = []
         agent_key = str(payload.agent or "").strip().lower()
+        if agent_key not in ("tariq", "nawwar", "haziq", "danial"):
+            raise ValueError(f"Unsupported agent '{payload.agent}'. Must be one of: tariq, nawwar, haziq, danial.")
+        for idx, item in enumerate(payload.items):
+            if not str(item.symbol or "").strip():
+                raise ValueError(f"Batch item {idx} has an empty symbol.")
+            if not isinstance(item.analysis, dict):
+                raise ValueError(f"Batch item {idx} analysis must be a JSON object.")
+        results = []
         last_idx = len(payload.items) - 1
         for idx, item in enumerate(payload.items):
             should_wake = payload.wake_next if agent_key == "haziq" else (payload.wake_next and idx == last_idx)

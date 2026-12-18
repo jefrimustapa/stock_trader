@@ -2753,9 +2753,24 @@ class AgentPipeline:
                 dispatch_res = {"error": f"Unexpected dispatch result type: {type(dispatch_res).__name__}"}
 
             has_exception = "error" in dispatch_res
-            tariq_ok = self._is_l1_dispatch_ok(dispatch_res.get("l1_tariq"))
-            nawwar_ok = self._is_l1_dispatch_ok(dispatch_res.get("l1_nawwar"))
-            if has_exception or (not tariq_ok and not nawwar_ok):
+            tariq_entry = dispatch_res.get("l1_tariq")
+            nawwar_entry = dispatch_res.get("l1_nawwar")
+            tariq_ok = self._is_l1_dispatch_ok(tariq_entry)
+            nawwar_ok = self._is_l1_dispatch_ok(nawwar_entry)
+            busy_statuses = ("SKIPPED_RUNNING", "IN_PROGRESS_SKIPPED")
+            both_busy_skipped = (
+                not has_exception
+                and isinstance(tariq_entry, dict)
+                and isinstance(nawwar_entry, dict)
+                and str(tariq_entry.get("status") or "").upper() in busy_statuses
+                and str(nawwar_entry.get("status") or "").upper() in busy_statuses
+            )
+            if both_busy_skipped:
+                logger.info(
+                    "[AgentPipeline] Both L1 agents busy on cycle %s; keeping DISPATCHED_TO_PAPERCLIP for L1 reconciler.",
+                    cycle_id,
+                )
+            elif has_exception or (not tariq_ok and not nawwar_ok):
                 cycle_status = "DISPATCH_FAILED"
                 dispatch_error = self._format_l1_dispatch_error(dispatch_res)
                 logger.error(
@@ -3172,16 +3187,23 @@ class AgentPipeline:
                     )
                     order_req_data = analysis.get("order_request")
                     if order_req_data:
+                        tp_raw = haziq_data.get("take_profit_price") or order_req_data.get("take_profit_price")
+                        if tp_raw is None:
+                            fallback_entry = (
+                                order_req_data.get("entry_price")
+                                or haziq_data.get("entry_price")
+                                or candidate.get("price")
+                                or 0.0
+                            )
+                            if float(fallback_entry) <= 0:
+                                raise ValueError(f"Missing entry_price/take_profit_price for {sym} order_request")
+                            tp_raw = float(fallback_entry) * 1.15
                         conn.commit()
                         order_result = self._submit_approved_buy_order(
                             cycle_id=cycle_id,
                             symbol=sym,
                             order_req_data=order_req_data,
-                            take_profit_price=float(
-                                haziq_data.get("take_profit_price")
-                                or order_req_data.get("take_profit_price")
-                                or order_req_data["entry_price"] * 1.15
-                            ),
+                            take_profit_price=float(tp_raw),
                             candidate=candidate,
                             mode=mode,
                         )
