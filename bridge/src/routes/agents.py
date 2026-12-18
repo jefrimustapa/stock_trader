@@ -240,9 +240,22 @@ def get_agent_cycle_context(
         pipeline = get_agent_pipeline()
         candidates_resp = pipeline.get_pending_candidates(cycle_id=cycle_id)
         candidate_rows = candidates_resp.get("candidates", []) if isinstance(candidates_resp, dict) else []
+        stage_filter_by_role = {
+            "haziq": {"L1_PASSED", "L1_SELL_EVALUATED"},
+            "danial": {"L2_PASSED"},
+        }
+        allowed_statuses = stage_filter_by_role.get(role)
+        filtered_rows = (
+            [r for r in candidate_rows if str(r.get("pipeline_status") or "").upper() in allowed_statuses]
+            if allowed_statuses
+            else candidate_rows
+        )
+        if allowed_statuses and not filtered_rows:
+            filtered_rows = candidate_rows
+
         symbols: List[str] = []
         seen = set()
-        for row in candidate_rows:
+        for row in filtered_rows:
             sym = str(row.get("symbol", "")).strip()
             if sym and sym not in seen:
                 seen.add(sym)
@@ -340,14 +353,16 @@ def submit_agent_deliberations_batch(
     try:
         pipeline = get_agent_pipeline()
         results = []
+        agent_key = str(payload.agent or "").strip().lower()
         last_idx = len(payload.items) - 1
         for idx, item in enumerate(payload.items):
+            should_wake = payload.wake_next if agent_key == "haziq" else (payload.wake_next and idx == last_idx)
             res = pipeline.record_agent_deliberation(
                 cycle_id=payload.cycle_id,
                 symbol=item.symbol,
                 agent=payload.agent,
                 analysis=item.analysis,
-                wake_next=(payload.wake_next and idx == last_idx),
+                wake_next=should_wake,
             )
             results.append(res)
         return {

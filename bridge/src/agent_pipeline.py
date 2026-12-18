@@ -37,6 +37,7 @@ from .moomoo_client import get_moomoo_client, _evaluate_security_tradability
 from .paperclip_dispatcher import (
     ACTIVE_REMOTE_STATUSES,
     HAZIQ_AGENT_ID,
+    DANIAL_AGENT_ID,
     NAWWAR_AGENT_ID,
     TARIQ_AGENT_ID,
     get_dispatcher,
@@ -379,6 +380,7 @@ class AgentPipeline:
         self._is_running: bool = False
         self._pipeline_lock = threading.Lock()
         self._telemetry_lock = threading.Lock()
+        self._l2_wake_lock = threading.Lock()
         self._dispatch_telemetry: Dict[str, Any] = {
             "loop_state": "starting",
             "interval_seconds": BridgeConfig.get_agent_dispatch_interval_seconds(),
@@ -2225,49 +2227,52 @@ class AgentPipeline:
         if not pending_rows:
             return None
 
-        needs_tariq = any(r["status"] in ("PENDING_L1", "L1_NAWWAR_RECEIVED") for r in pending_rows)
-        needs_nawwar = any(r["status"] in ("PENDING_L1", "L1_TARIQ_RECEIVED") for r in pending_rows)
-
-        missing_targets: List[str] = []
-        if needs_tariq and self._is_agent_idle(TARIQ_AGENT_ID, active_cycle_id):
-            missing_targets.append("tariq")
-        if needs_nawwar and self._is_agent_idle(NAWWAR_AGENT_ID, active_cycle_id):
-            missing_targets.append("nawwar")
-
-        if not missing_targets:
-            return None
-
-        reconcile_candidates: List[Dict[str, Any]] = []
-        has_buy = False
-        has_sell = False
+        pending_by_agent: Dict[str, List[Dict[str, Any]]] = {"tariq": [], "nawwar": []}
         for r in pending_rows:
             ft = str(r["flow_type"] or "BUY").upper()
-            if ft == "SELL":
-                has_sell = True
-            else:
-                has_buy = True
             try:
                 cand = json.loads(r["candidate_json"]) if r["candidate_json"] else {}
             except (ValueError, TypeError):
                 cand = {}
             if not isinstance(cand, dict) or not cand.get("symbol"):
                 cand = {"symbol": r["symbol"], "flow_type": ft}
-            reconcile_candidates.append(cand)
+            st = str(r["status"] or "")
+            if st in ("PENDING_L1", "L1_NAWWAR_RECEIVED"):
+                pending_by_agent["tariq"].append(cand)
+            if st in ("PENDING_L1", "L1_TARIQ_RECEIVED"):
+                pending_by_agent["nawwar"].append(cand)
 
-        batch_flow_type = "MIXED" if (has_buy and has_sell) else ("SELL" if has_sell else "BUY")
-        logger.info(
-            "[AgentPipeline] Reconciler re-triggering L1 (%s) for cycle %s (%d symbols, flow=%s).",
-            ",".join(missing_targets),
-            active_cycle_id,
-            len(reconcile_candidates),
-            batch_flow_type,
-        )
-        reconcile_res = dispatcher.dispatch_l1_agents(
-            reconcile_candidates,
-            cycle_id=active_cycle_id,
-            flow_type=batch_flow_type,
-            target_agents=missing_targets,
-        )
+        missing_targets: List[str] = []
+        if pending_by_agent["tariq"] and self._is_agent_idle(TARIQ_AGENT_ID, active_cycle_id):
+            missing_targets.append("tariq")
+        if pending_by_agent["nawwar"] and self._is_agent_idle(NAWWAR_AGENT_ID, active_cycle_id):
+            missing_targets.append("nawwar")
+
+        if not missing_targets:
+            return None
+
+        reconcile_results: Dict[str, Any] = {}
+        for target in missing_targets:
+            agent_cands = pending_by_agent[target]
+            batch_flow_type = (
+                "MIXED"
+                if any(str(c.get("flow_type") or "BUY").upper() == "SELL" for c in agent_cands)
+                and any(str(c.get("flow_type") or "BUY").upper() != "SELL" for c in agent_cands)
+                else ("SELL" if all(str(c.get("flow_type") or "BUY").upper() == "SELL" for c in agent_cands) else "BUY")
+            )
+            logger.info(
+                "[AgentPipeline] Reconciler re-triggering L1 (%s) for cycle %s (%d symbols, flow=%s).",
+                target,
+                active_cycle_id,
+                len(agent_cands),
+                batch_flow_type,
+            )
+            reconcile_results[target] = dispatcher.dispatch_l1_agents(
+                agent_cands,
+                cycle_id=active_cycle_id,
+                flow_type=batch_flow_type,
+                target_agents=[target],
+            )
         return {
             "status": "CYCLE_PENDING_SKIPPED",
             "active_cycle_id": active_cycle_id,
@@ -2275,10 +2280,10 @@ class AgentPipeline:
             "age_seconds": round(age_seconds, 1),
             "stale_timeout_seconds": stale_timeout,
             "reconciled_l1_agents": missing_targets,
-            "reconcile_result": reconcile_res,
+            "reconcile_result": reconcile_results,
             "message": (
                 f"Previous cycle {active_cycle_id} had stalled L1 candidates; "
-                f"re-triggered {','.join(missing_targets)} for {len(reconcile_candidates)} symbol(s)."
+                f"re-triggered {','.join(missing_targets)}."
             ),
             "candidates_dispatched": 0,
         }
@@ -2419,6 +2424,54 @@ class AgentPipeline:
                                 "message": (
                                     f"Previous cycle {active_cycle_id} had stalled L2 candidates; "
                                     f"re-triggered Haziq handoff for {len(l2_batch)} symbol(s)."
+                                ),
+                                "candidates_dispatched": 0,
+                            }
+                        l3_row = conn.execute(
+                            """
+                            SELECT pc.symbol, pc.candidate_json, ad.haziq_synthesis
+                            FROM pipeline_candidates pc
+                            LEFT JOIN agent_deliberations ad
+                              ON ad.cycle_id = pc.cycle_id AND ad.symbol = pc.symbol
+                            WHERE pc.cycle_id = ? AND pc.status = 'L2_PASSED'
+                            ORDER BY pc.id ASC LIMIT 1
+                            """,
+                            (active_cycle_id,),
+                        ).fetchone()
+                        if (
+                            l3_row
+                            and getattr(self, "dispatcher", None)
+                            and hasattr(self.dispatcher, "haziq_wake_danial")
+                            and self._is_agent_idle(DANIAL_AGENT_ID, active_cycle_id)
+                        ):
+                            try:
+                                l3_cand = json.loads(l3_row["candidate_json"]) if l3_row["candidate_json"] else {"symbol": l3_row["symbol"]}
+                            except (ValueError, TypeError):
+                                l3_cand = {"symbol": l3_row["symbol"]}
+                            try:
+                                l3_haziq = json.loads(l3_row["haziq_synthesis"]) if l3_row["haziq_synthesis"] else {}
+                            except (ValueError, TypeError):
+                                l3_haziq = {}
+                            logger.info(
+                                "[AgentPipeline] Reconciler re-triggering L3 Danial handoff for cycle %s symbol=%s.",
+                                active_cycle_id,
+                                l3_row["symbol"],
+                            )
+                            l3_res = self.dispatcher.haziq_wake_danial(
+                                {"symbol": l3_row["symbol"], "candidate": l3_cand, "haziq": l3_haziq},
+                                cycle_id=active_cycle_id,
+                            )
+                            return {
+                                "status": "CYCLE_PENDING_SKIPPED",
+                                "active_cycle_id": active_cycle_id,
+                                "active_cycle_created_at": active_created_at,
+                                "age_seconds": round(age_seconds, 1),
+                                "stale_timeout_seconds": stale_timeout,
+                                "reconciled_l3_handoff": True,
+                                "reconcile_result": l3_res,
+                                "message": (
+                                    f"Previous cycle {active_cycle_id} had pending L3 candidate {l3_row['symbol']}; "
+                                    f"re-triggered Danial handoff."
                                 ),
                                 "candidates_dispatched": 0,
                             }
@@ -2952,9 +3005,10 @@ class AgentPipeline:
     ) -> Dict[str, Any]:
         with self._get_connection() as conn:
             cand_row = conn.execute(
-                "SELECT flow_type, candidate_json FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
+                "SELECT flow_type, candidate_json, status FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
                 (cycle_id, sym),
             ).fetchone()
+            prior_cand_status = str(cand_row["status"]).upper() if cand_row else None
             try:
                 candidate = json.loads(cand_row["candidate_json"]) if cand_row else {"symbol": sym}
             except (ValueError, TypeError) as e:
@@ -3003,7 +3057,8 @@ class AgentPipeline:
             l1_just_completed = False
 
             if agent_key in ("tariq", "nawwar"):
-                if tariq_data and nawwar_data:
+                already_past_l1 = cand_row is not None and prior_cand_status not in _L1_PENDING_STATUSES
+                if tariq_data and nawwar_data and not already_past_l1:
                     l1_just_completed = True
                     l1_passed = bool(tariq_data.get("passed")) and bool(nawwar_data.get("passed"))
                     if flow_type == "SELL":
@@ -3064,7 +3119,7 @@ class AgentPipeline:
                             client_order_id = exit_res.get("client_order_id")
                             order_result = exit_res
                             conn.execute(
-                                "UPDATE simulation_cycles SET orders_placed = orders_placed + 1, status = 'COMPLETED' WHERE cycle_id = ?",
+                                "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
                                 (cycle_id,),
                             )
                     else:
@@ -3133,7 +3188,7 @@ class AgentPipeline:
                         order_id = order_result["order_id"]
                         client_order_id = order_result["client_order_id"]
                         conn.execute(
-                            "UPDATE simulation_cycles SET orders_placed = orders_placed + 1, status = 'COMPLETED' WHERE cycle_id = ?",
+                            "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
                             (cycle_id,),
                         )
                     stage_reached = "L4_DISPATCH"
@@ -3197,29 +3252,30 @@ class AgentPipeline:
                     )
 
                 if l1_just_completed and wake_next and getattr(self, "dispatcher", None):
-                    l1_ph = ",".join("?" for _ in _L1_PENDING_STATUSES)
-                    l1_rem_row = conn.execute(
-                        f"SELECT COUNT(*) AS cnt FROM pipeline_candidates WHERE cycle_id = ? AND status IN ({l1_ph})",
-                        (cycle_id, *_L1_PENDING_STATUSES),
-                    ).fetchone()
-                    if l1_rem_row and int(l1_rem_row["cnt"]) == 0:
-                        l2_batch, batch_flow_type = self._collect_l2_ready_batch(conn, cycle_id)
-                        if l2_batch:
-                            conn.commit()
-                            wake_result = self.dispatcher.aggregate_and_wake_haziq(
-                                l2_batch,
-                                cycle_id=cycle_id,
-                                flow_type=batch_flow_type,
-                            )
+                    with self._l2_wake_lock:
+                        l1_ph = ",".join("?" for _ in _L1_PENDING_STATUSES)
+                        l1_rem_row = conn.execute(
+                            f"SELECT COUNT(*) AS cnt FROM pipeline_candidates WHERE cycle_id = ? AND status IN ({l1_ph})",
+                            (cycle_id, *_L1_PENDING_STATUSES),
+                        ).fetchone()
+                        if l1_rem_row and int(l1_rem_row["cnt"]) == 0:
+                            l2_batch, batch_flow_type = self._collect_l2_ready_batch(conn, cycle_id)
+                            if l2_batch:
+                                conn.commit()
+                                wake_result = self.dispatcher.aggregate_and_wake_haziq(
+                                    l2_batch,
+                                    cycle_id=cycle_id,
+                                    flow_type=batch_flow_type,
+                                )
+                            else:
+                                conn.commit()
                         else:
+                            logger.info(
+                                "[Haziq] [L2] DEFERRED_L1_BARRIER %s remaining_l1=%d",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                int(l1_rem_row["cnt"]) if l1_rem_row else 0,
+                            )
                             conn.commit()
-                    else:
-                        logger.info(
-                            "[Haziq] [L2] DEFERRED_L1_BARRIER %s remaining_l1=%d",
-                            format_log_context(run_id=cycle_id, ticker=ticker_label),
-                            int(l1_rem_row["cnt"]) if l1_rem_row else 0,
-                        )
-                        conn.commit()
                 else:
                     conn.commit()
             else:
