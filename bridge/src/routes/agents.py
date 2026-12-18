@@ -45,6 +45,18 @@ class DeliberationSubmitRequest(BaseModel):
     wake_next: bool = Field(default=True, description="Automatically wake next Paperclip agent stage")
 
 
+class BatchDeliberationItem(BaseModel):
+    symbol: str = Field(..., description="Stock symbol (e.g. US.NVDA)")
+    analysis: Dict[str, Any] = Field(..., description="Structured agent deliberation payload")
+
+
+class BatchDeliberationSubmitRequest(BaseModel):
+    cycle_id: str = Field(..., description="Pipeline cycle ID")
+    agent: str = Field(..., description="Agent name: tariq, nawwar, haziq, or danial")
+    items: List[BatchDeliberationItem] = Field(..., min_length=1, description="List of symbol deliberations")
+    wake_next: bool = Field(default=True, description="Automatically wake next Paperclip agent stage after the final item")
+
+
 @router.get("/activity")
 def get_agent_activity(
     limit: int = 10,
@@ -139,6 +151,81 @@ def get_pipeline_candidates(
         )
 
 
+@router.get("/cycle-context")
+def get_agent_cycle_context(
+    cycle_id: str = Query(..., description="Pipeline cycle ID"),
+    agent: str = Query(..., description="Agent role: tariq, nawwar, haziq, or danial"),
+    num: int = Query(60, ge=15, le=250, description="Lookback bars used to compute technical indicators"),
+    trailing_bars: int = Query(5, ge=0, le=60, description="Number of trailing raw bars to include per symbol"),
+    caller: str = Depends(authenticate_request),
+):
+    """
+    Returns all cycle data required for an agent role in a single HTTP request,
+    avoiding per-symbol and per-endpoint tool-call loops.
+    """
+    role = agent.strip().lower()
+    if role not in {"tariq", "nawwar", "haziq", "danial"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported agent '{agent}'. Expected one of: tariq, nawwar, haziq, danial.",
+        )
+
+    try:
+        from .market import build_candidate_kline_payload, build_candidate_sentiment_payload
+        from .trade import get_accounts_list, get_positions
+
+        pipeline = get_agent_pipeline()
+        candidates_resp = pipeline.get_pending_candidates(cycle_id=cycle_id)
+        candidate_rows = candidates_resp.get("candidates", []) if isinstance(candidates_resp, dict) else []
+        symbols: List[str] = []
+        seen = set()
+        for row in candidate_rows:
+            sym = str(row.get("symbol", "")).strip()
+            if sym and sym not in seen:
+                seen.add(sym)
+                symbols.append(sym)
+
+        bundle: Dict[str, Any] = {
+            "cycle_id": cycle_id,
+            "agent": role,
+            "symbols": symbols,
+            "candidates": candidates_resp,
+        }
+
+        if role in {"tariq", "haziq"}:
+            bundle["technicals"] = {
+                sym: build_candidate_kline_payload(
+                    symbol=sym,
+                    num=num,
+                    caller=caller,
+                    include_candles=False,
+                    trailing_bars=trailing_bars,
+                )
+                for sym in symbols
+            }
+
+        if role in {"nawwar", "haziq"}:
+            bundle["sentiments"] = {
+                sym: build_candidate_sentiment_payload(symbol=sym, caller=caller)
+                for sym in symbols
+            }
+
+        if role in {"haziq", "danial"}:
+            bundle["deliberations"] = pipeline.get_deliberations(cycle_id=cycle_id, limit=100)
+            bundle["positions"] = get_positions(caller=caller)
+            bundle["accounts"] = get_accounts_list(caller=caller)
+
+        return bundle
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Error building cycle context for %s (%s): %s", agent, cycle_id, e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch cycle context: {str(e)}",
+        )
+
+
 @router.post("/deliberations")
 def submit_agent_deliberation(
     payload: DeliberationSubmitRequest,
@@ -169,6 +256,50 @@ def submit_agent_deliberation(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to record agent deliberation: {str(e)}"
+        )
+
+
+@router.post("/deliberations/batch")
+def submit_agent_deliberations_batch(
+    payload: BatchDeliberationSubmitRequest,
+    caller: str = Depends(authenticate_request),
+):
+    """Records multiple symbol deliberations for a cycle in a single request."""
+    try:
+        pipeline = get_agent_pipeline()
+        results = []
+        last_idx = len(payload.items) - 1
+        for idx, item in enumerate(payload.items):
+            res = pipeline.record_agent_deliberation(
+                cycle_id=payload.cycle_id,
+                symbol=item.symbol,
+                agent=payload.agent,
+                analysis=item.analysis,
+                wake_next=(payload.wake_next and idx == last_idx),
+            )
+            results.append(res)
+        return {
+            "status": "OK",
+            "cycle_id": payload.cycle_id,
+            "agent": payload.agent,
+            "submitted": len(results),
+            "results": results,
+        }
+    except ValueError as e:
+        tag = format_agent_tag(payload.agent)
+        corr = format_log_context(run_id=payload.cycle_id, ticker="BATCH")
+        logger.warning("%s FAILURE %s error=validation_error detail=%s", tag, corr, e)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
+    except Exception as e:
+        tag = format_agent_tag(payload.agent)
+        corr = format_log_context(run_id=payload.cycle_id, ticker="BATCH")
+        logger.error("%s FAILURE %s error=unhandled_batch_deliberation_error detail=%s", tag, corr, e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to record batch agent deliberations: {str(e)}",
         )
 
 

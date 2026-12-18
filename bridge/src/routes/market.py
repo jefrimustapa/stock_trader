@@ -18,6 +18,228 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/market", tags=["Candidate Market Data"])
 
 
+def _normalize_us_symbol(symbol: str) -> str:
+    clean_symbol = symbol.strip().upper()
+    if not clean_symbol.startswith("US."):
+        clean_symbol = f"US.{clean_symbol}"
+    return clean_symbol
+
+
+def _compute_ema(values: list[float], period: int) -> Optional[float]:
+    if len(values) < period or period <= 0:
+        return None
+    k = 2.0 / (period + 1)
+    ema = sum(values[:period]) / period
+    for v in values[period:]:
+        ema = (v * k) + (ema * (1.0 - k))
+    return round(ema, 4)
+
+
+def _compute_rsi_14(closes: list[float]) -> Optional[float]:
+    if len(closes) < 15:
+        return None
+    gains = []
+    losses = []
+    for i in range(1, 15):
+        diff = closes[i] - closes[i - 1]
+        gains.append(max(diff, 0.0))
+        losses.append(max(-diff, 0.0))
+    avg_gain = sum(gains) / 14.0
+    avg_loss = sum(losses) / 14.0
+    for i in range(15, len(closes)):
+        diff = closes[i] - closes[i - 1]
+        avg_gain = ((avg_gain * 13.0) + max(diff, 0.0)) / 14.0
+        avg_loss = ((avg_loss * 13.0) + max(-diff, 0.0)) / 14.0
+    if avg_loss == 0:
+        return 100.0
+    rs = avg_gain / avg_loss
+    return round(100.0 - (100.0 / (1.0 + rs)), 2)
+
+
+def _compute_technical_summary(candles: list[dict], atr_14: Optional[float]) -> dict:
+    """Compute compact technical indicators from OHLCV candles for LLM consumption."""
+    if not candles:
+        return {}
+    closes = [float(c["close"]) for c in candles if "close" in c]
+    volumes = [float(c.get("volume", 0) or 0) for c in candles]
+    if not closes:
+        return {}
+
+    last_close = round(closes[-1], 4)
+    prev_close = round(closes[-2], 4) if len(closes) >= 2 else None
+    change_pct = (
+        round(((last_close - prev_close) / prev_close) * 100.0, 2)
+        if prev_close and prev_close > 0
+        else None
+    )
+    avg_vol_20 = (sum(volumes[-20:]) / min(len(volumes), 20)) if volumes else 0.0
+    volume_ratio = round(volumes[-1] / avg_vol_20, 2) if avg_vol_20 > 0 else None
+
+    return {
+        "last_close": last_close,
+        "prev_close": prev_close,
+        "change_pct": change_pct,
+        "ema_20": _compute_ema(closes, 20),
+        "ema_50": _compute_ema(closes, 50),
+        "rsi_14": _compute_rsi_14(closes),
+        "volume_ratio_20": volume_ratio,
+        "atr_14": atr_14,
+    }
+
+
+def build_candidate_kline_payload(
+    symbol: str,
+    num: int = 60,
+    caller: str = "system",
+    include_candles: bool = True,
+    trailing_bars: int = 5,
+) -> dict:
+    """Fetch K-line data and compute S/R, ATR-14, and optional compact technical summary."""
+    pipeline = get_agent_pipeline()
+    moomoo_client = get_moomoo_client()
+
+    # Check pause buying status to protect 30-day OpenAPI K-line quota
+    is_paused = pipeline.get_pause_buying_status()
+    clean_symbol = _normalize_us_symbol(symbol)
+
+    candles = []
+    data_source = "FALLBACK_CALCULATED"
+    kline_fresh = True
+    stale_reason = None
+
+    if not is_paused and moomoo_client is not None:
+        try:
+            if not moomoo_client.is_connected():
+                moomoo_client.connect()
+            if moomoo_client.is_connected():
+                if hasattr(moomoo_client, "get_history_kline"):
+                    kl = moomoo_client.get_history_kline(clean_symbol, interval="day", num=num)
+                    if kl.get("status") in ("OK", "HEALTHY") and kl.get("candles"):
+                        candles = kl["candles"]
+                        data_source = "MOOMOO_KLINE_REAL"
+                if not candles and hasattr(moomoo_client, "get_cur_kline_with_sub"):
+                    kl = moomoo_client.get_cur_kline_with_sub(clean_symbol, interval="day", num=num)
+                    if kl.get("status") in ("OK", "HEALTHY") and kl.get("candles"):
+                        candles = kl["candles"]
+                        data_source = "MOOMOO_KLINE_REAL"
+                        moomoo_client.release_kline_subscription(clean_symbol, interval="day")
+        except Exception as e:
+            logger.warning("Failed to fetch K-line from Moomoo OpenAPI for %s: %s", clean_symbol, e)
+
+    if candles and data_source == "MOOMOO_KLINE_REAL":
+        kline_fresh, stale_reason = is_kline_fresh(candles, interval="day")
+        if not kline_fresh:
+            logger.warning("Rejecting stale K-line for %s: %s", clean_symbol, stale_reason)
+            candles = []
+            data_source = "STALE_KLINE"
+
+    # Support & Resistance calculation from candle highs/lows
+    support_levels = []
+    resistance_levels = []
+    atr_14 = None
+
+    if candles:
+        lows = [c["low"] for c in candles if "low" in c]
+        highs = [c["high"] for c in candles if "high" in c]
+        if lows and highs:
+            support_levels = [round(min(lows[-20:]), 2), round(min(lows), 2)]
+            resistance_levels = [round(max(highs[-20:]), 2), round(max(highs), 2)]
+
+        # Simple ATR-14
+        if len(candles) >= 15:
+            tr_list = []
+            for i in range(1, len(candles)):
+                h = candles[i]["high"]
+                l = candles[i]["low"]
+                prev_c = candles[i - 1]["close"]
+                tr = max(h - l, abs(h - prev_c), abs(l - prev_c))
+                tr_list.append(tr)
+            atr_14 = round(sum(tr_list[-14:]) / 14.0, 3)
+
+    payload = {
+        "symbol": clean_symbol,
+        "data_source": data_source,
+        "kline_fresh": kline_fresh,
+        "stale_reason": stale_reason,
+        "pause_buying_active": is_paused,
+        "candles_count": len(candles),
+        "support_levels": sorted(list(set(support_levels))),
+        "resistance_levels": sorted(list(set(resistance_levels))),
+        "atr_14": atr_14,
+        "indicators": _compute_technical_summary(candles, atr_14),
+        "caller": caller,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    if include_candles:
+        payload["candles"] = candles
+    elif trailing_bars > 0:
+        payload["recent_candles"] = candles[-trailing_bars:]
+    else:
+        payload["recent_candles"] = []
+    return payload
+
+
+def build_candidate_sentiment_payload(symbol: str, caller: str = "system") -> dict:
+    """Fetch latest news headlines and upcoming corporate earnings date for a symbol."""
+    moomoo_client = get_moomoo_client()
+    clean_symbol = _normalize_us_symbol(symbol)
+
+    news_items = []
+    earnings_info = {
+        "has_upcoming": False,
+        "days_to_earnings": None,
+        "earnings_date": None,
+        "hard_gate_pass": True,
+    }
+
+    if moomoo_client is not None:
+        try:
+            if not moomoo_client.is_connected():
+                moomoo_client.connect()
+            if moomoo_client.is_connected():
+                if hasattr(moomoo_client, "get_news_for_symbol"):
+                    news_resp = moomoo_client.get_news_for_symbol(clean_symbol, max_count=5)
+                    if news_resp.get("status") in ("OK", "HEALTHY"):
+                        news_items = news_resp.get("items", [])
+
+                if hasattr(moomoo_client, "get_earnings_calendar"):
+                    earn_resp = moomoo_client.get_earnings_calendar(clean_symbol)
+                    if earn_resp.get("status") in ("OK", "HEALTHY"):
+                        earnings_list = earn_resp.get("earnings", [])
+                        now_date = datetime.now(timezone.utc).date()
+                        for item in earnings_list:
+                            earn_date_str = item.get("earnings_date")
+                            if earn_date_str:
+                                try:
+                                    ed = (
+                                        datetime.fromisoformat(earn_date_str).date()
+                                        if "T" in earn_date_str
+                                        else datetime.strptime(earn_date_str[:10], "%Y-%m-%d").date()
+                                    )
+                                    days_diff = (ed - now_date).days
+                                    if days_diff >= 0:
+                                        earnings_info["has_upcoming"] = True
+                                        earnings_info["days_to_earnings"] = days_diff
+                                        earnings_info["earnings_date"] = str(ed)
+                                        if days_diff < 5:
+                                            earnings_info["hard_gate_pass"] = False
+                                        break
+                                except Exception as parse_err:
+                                    logger.debug("Date parse error for %s: %s", earn_date_str, parse_err)
+        except Exception as e:
+            logger.warning("Failed to fetch sentiment/earnings from Moomoo for %s: %s", clean_symbol, e)
+
+    return {
+        "symbol": clean_symbol,
+        "news_count": len(news_items),
+        "news": news_items,
+        "earnings": earnings_info,
+        "hard_gate_pass": earnings_info["hard_gate_pass"],
+        "caller": caller,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 @router.get("/candidate-kline")
 def get_candidate_kline(
     symbol: str = Query(..., description="Stock symbol (e.g. US.AAPL or AAPL)"),
@@ -29,83 +251,7 @@ def get_candidate_kline(
     for candidate stock analysis by Tariq (L1 Technical Analyst).
     """
     try:
-        pipeline = get_agent_pipeline()
-        moomoo_client = get_moomoo_client()
-
-        # Check pause buying status to protect 30-day OpenAPI K-line quota
-        is_paused = pipeline.get_pause_buying_status()
-        clean_symbol = symbol.strip().upper()
-        if not clean_symbol.startswith("US."):
-            clean_symbol = f"US.{clean_symbol}"
-
-        candles = []
-        data_source = "FALLBACK_CALCULATED"
-        kline_fresh = True
-        stale_reason = None
-
-        if not is_paused and moomoo_client is not None:
-            try:
-                if not moomoo_client.is_connected():
-                    moomoo_client.connect()
-                if moomoo_client.is_connected():
-                    if hasattr(moomoo_client, "get_history_kline"):
-                        kl = moomoo_client.get_history_kline(clean_symbol, interval="day", num=num)
-                        if kl.get("status") in ("OK", "HEALTHY") and kl.get("candles"):
-                            candles = kl["candles"]
-                            data_source = "MOOMOO_KLINE_REAL"
-                    if not candles and hasattr(moomoo_client, "get_cur_kline_with_sub"):
-                        kl = moomoo_client.get_cur_kline_with_sub(clean_symbol, interval="day", num=num)
-                        if kl.get("status") in ("OK", "HEALTHY") and kl.get("candles"):
-                            candles = kl["candles"]
-                            data_source = "MOOMOO_KLINE_REAL"
-                            moomoo_client.release_kline_subscription(clean_symbol, interval="day")
-            except Exception as e:
-                logger.warning("Failed to fetch K-line from Moomoo OpenAPI for %s: %s", clean_symbol, e)
-
-        if candles and data_source == "MOOMOO_KLINE_REAL":
-            kline_fresh, stale_reason = is_kline_fresh(candles, interval="day")
-            if not kline_fresh:
-                logger.warning("Rejecting stale K-line for %s: %s", clean_symbol, stale_reason)
-                candles = []
-                data_source = "STALE_KLINE"
-
-        # Support & Resistance calculation from candle highs/lows
-        support_levels = []
-        resistance_levels = []
-        atr_14 = None
-
-        if candles:
-            lows = [c["low"] for c in candles if "low" in c]
-            highs = [c["high"] for c in candles if "high" in c]
-            if lows and highs:
-                support_levels = [round(min(lows[-20:]), 2), round(min(lows), 2)]
-                resistance_levels = [round(max(highs[-20:]), 2), round(max(highs), 2)]
-            
-            # Simple ATR-14
-            if len(candles) >= 15:
-                tr_list = []
-                for i in range(1, len(candles)):
-                    h = candles[i]["high"]
-                    l = candles[i]["low"]
-                    prev_c = candles[i-1]["close"]
-                    tr = max(h - l, abs(h - prev_c), abs(l - prev_c))
-                    tr_list.append(tr)
-                atr_14 = round(sum(tr_list[-14:]) / 14.0, 3)
-
-        return {
-            "symbol": clean_symbol,
-            "data_source": data_source,
-            "kline_fresh": kline_fresh,
-            "stale_reason": stale_reason,
-            "pause_buying_active": is_paused,
-            "candles_count": len(candles),
-            "candles": candles,
-            "support_levels": sorted(list(set(support_levels))),
-            "resistance_levels": sorted(list(set(resistance_levels))),
-            "atr_14": atr_14,
-            "caller": caller,
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        }
+        return build_candidate_kline_payload(symbol=symbol, num=num, caller=caller, include_candles=True)
     except Exception as e:
         logger.error("Error in get_candidate_kline for %s: %s", symbol, e, exc_info=True)
         raise HTTPException(
@@ -124,63 +270,7 @@ def get_candidate_sentiment(
     for candidate stock analysis by Nawwar (L1 Sentiment & Macro Scout).
     """
     try:
-        moomoo_client = get_moomoo_client()
-        clean_symbol = symbol.strip().upper()
-        if not clean_symbol.startswith("US."):
-            clean_symbol = f"US.{clean_symbol}"
-
-        news_items = []
-        earnings_info = {
-            "has_upcoming": False,
-            "days_to_earnings": None,
-            "earnings_date": None,
-            "hard_gate_pass": True
-        }
-
-        if moomoo_client is not None:
-            try:
-                if not moomoo_client.is_connected():
-                    moomoo_client.connect()
-                if moomoo_client.is_connected():
-                    # Fetch news
-                    if hasattr(moomoo_client, "get_news_for_symbol"):
-                        news_resp = moomoo_client.get_news_for_symbol(clean_symbol, max_count=5)
-                        if news_resp.get("status") in ("OK", "HEALTHY"):
-                            news_items = news_resp.get("items", [])
-                    
-                    # Fetch earnings
-                    if hasattr(moomoo_client, "get_earnings_calendar"):
-                        earn_resp = moomoo_client.get_earnings_calendar(clean_symbol)
-                        if earn_resp.get("status") in ("OK", "HEALTHY"):
-                            earnings_list = earn_resp.get("earnings", [])
-                            now_date = datetime.now(timezone.utc).date()
-                            for item in earnings_list:
-                                earn_date_str = item.get("earnings_date")
-                                if earn_date_str:
-                                    try:
-                                        ed = datetime.fromisoformat(earn_date_str).date() if "T" in earn_date_str else datetime.strptime(earn_date_str[:10], "%Y-%m-%d").date()
-                                        days_diff = (ed - now_date).days
-                                        if days_diff >= 0:
-                                            earnings_info["has_upcoming"] = True
-                                            earnings_info["days_to_earnings"] = days_diff
-                                            earnings_info["earnings_date"] = str(ed)
-                                            if days_diff < 5:
-                                                earnings_info["hard_gate_pass"] = False
-                                            break
-                                    except Exception as parse_err:
-                                        logger.debug("Date parse error for %s: %s", earn_date_str, parse_err)
-            except Exception as e:
-                logger.warning("Failed to fetch sentiment/earnings from Moomoo for %s: %s", clean_symbol, e)
-
-        return {
-            "symbol": clean_symbol,
-            "news_count": len(news_items),
-            "news": news_items,
-            "earnings": earnings_info,
-            "hard_gate_pass": earnings_info["hard_gate_pass"],
-            "caller": caller,
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        }
+        return build_candidate_sentiment_payload(symbol=symbol, caller=caller)
     except Exception as e:
         logger.error("Error in get_candidate_sentiment for %s: %s", symbol, e, exc_info=True)
         raise HTTPException(
