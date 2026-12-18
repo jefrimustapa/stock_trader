@@ -151,12 +151,75 @@ def get_pipeline_candidates(
         )
 
 
+def _compact_technical_entry(payload: Dict[str, Any], summary_only: bool = False) -> Dict[str, Any]:
+    """Strip redundant metadata from technicals payload to keep cycle-context under 6 KB."""
+    indicators = payload.get("indicators") if isinstance(payload.get("indicators"), dict) else {}
+    if summary_only:
+        return {
+            "kline_fresh": payload.get("kline_fresh"),
+            "atr_14": payload.get("atr_14"),
+            "latest_close": indicators.get("latest_close"),
+        }
+    compact: Dict[str, Any] = {
+        "data_source": payload.get("data_source"),
+        "kline_fresh": payload.get("kline_fresh"),
+        "stale_reason": payload.get("stale_reason"),
+        "atr_14": payload.get("atr_14"),
+        "support_levels": payload.get("support_levels", []),
+        "resistance_levels": payload.get("resistance_levels", []),
+        "indicators": indicators,
+    }
+    recent = payload.get("recent_candles")
+    if recent:
+        compact["recent_candles"] = recent
+    return compact
+
+
+def _compact_sentiment_entry(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Cap news headlines and strip redundant metadata from sentiments payload."""
+    raw_news = payload.get("news") if isinstance(payload.get("news"), list) else []
+    compact_news = []
+    for item in raw_news[:3]:
+        if isinstance(item, dict):
+            entry = dict(item)
+            if isinstance(entry.get("title"), str) and len(entry["title"]) > 120:
+                entry["title"] = entry["title"][:117] + "..."
+            compact_news.append(entry)
+        else:
+            compact_news.append(str(item)[:120])
+    return {
+        "news_count": payload.get("news_count", len(raw_news)),
+        "news": compact_news,
+        "earnings": payload.get("earnings"),
+        "hard_gate_pass": payload.get("hard_gate_pass"),
+    }
+
+
+def _build_danial_hard_rules_guide() -> Dict[str, Any]:
+    """Return concise 10 Hard Rules reference and rule_checks schema for L3 Danial."""
+    return {
+        "rule_checks_item_schema": {"rule": "string", "passed": "boolean", "detail": "string"},
+        "rules": [
+            "1_single_trade_risk_le_2pct_equity",
+            "2_max_position_size_le_20pct_equity",
+            "3_max_concurrent_positions_le_5",
+            "4_min_share_price_ge_5_usd",
+            "5_min_adv20_ge_1m_shares",
+            "6_pdt_day_trades_lt_4_if_equity_lt_25k",
+            "7_no_earnings_within_5_days",
+            "8_daily_drawdown_lt_3pct",
+            "9_no_active_kill_switch_or_pause_buying",
+            "10_stop_loss_valid_and_positive_rr",
+        ],
+    }
+
+
 @router.get("/cycle-context")
 def get_agent_cycle_context(
     cycle_id: str = Query(..., description="Pipeline cycle ID"),
     agent: str = Query(..., description="Agent role: tariq, nawwar, haziq, or danial"),
     num: int = Query(60, ge=15, le=250, description="Lookback bars used to compute technical indicators"),
-    trailing_bars: int = Query(5, ge=0, le=60, description="Number of trailing raw bars to include per symbol"),
+    trailing_bars: int = Query(0, ge=0, le=60, description="Number of trailing raw bars to include per symbol"),
     caller: str = Depends(authenticate_request),
 ):
     """
@@ -193,20 +256,26 @@ def get_agent_cycle_context(
         }
 
         if role in {"tariq", "haziq"}:
+            summary_only = role == "haziq"
             bundle["technicals"] = {
-                sym: build_candidate_kline_payload(
-                    symbol=sym,
-                    num=num,
-                    caller=caller,
-                    include_candles=False,
-                    trailing_bars=trailing_bars,
+                sym: _compact_technical_entry(
+                    build_candidate_kline_payload(
+                        symbol=sym,
+                        num=num,
+                        caller=caller,
+                        include_candles=False,
+                        trailing_bars=trailing_bars,
+                    ),
+                    summary_only=summary_only,
                 )
                 for sym in symbols
             }
 
-        if role in {"nawwar", "haziq"}:
+        if role == "nawwar":
             bundle["sentiments"] = {
-                sym: build_candidate_sentiment_payload(symbol=sym, caller=caller)
+                sym: _compact_sentiment_entry(
+                    build_candidate_sentiment_payload(symbol=sym, caller=caller)
+                )
                 for sym in symbols
             }
 
@@ -214,6 +283,9 @@ def get_agent_cycle_context(
             bundle["deliberations"] = pipeline.get_deliberations(cycle_id=cycle_id, limit=100)
             bundle["positions"] = get_positions(caller=caller)
             bundle["accounts"] = get_accounts_list(caller=caller)
+
+        if role == "danial":
+            bundle["hard_rules_guide"] = _build_danial_hard_rules_guide()
 
         return bundle
     except HTTPException:
