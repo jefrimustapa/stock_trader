@@ -28,10 +28,16 @@ class PositionReconciler:
     def emit_heartbeat(self, status: str = "ACTIVE") -> None:
         """Writes 5s sentinel pulse."""
         self.status_file.parent.mkdir(parents=True, exist_ok=True)
+        live_mode = self.trading_mode
+        try:
+            from .config import BridgeConfig
+            live_mode = BridgeConfig.get_trading_mode()
+        except Exception:
+            pass
         data = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "status": status,
-            "trading_mode": self.trading_mode,
+            "trading_mode": live_mode,
             "managed_positions": len(self._positions),
             "reconciliation_active": self._running
         }

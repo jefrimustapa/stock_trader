@@ -2,6 +2,7 @@ import asyncio
 import logging
 import sys
 from contextlib import asynccontextmanager
+from typing import Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -122,10 +123,11 @@ async def lifespan(app: FastAPI):
                         disp_res = await loop.run_in_executor(
                             None, lambda: pipeline.dispatch_pipeline_cycle(include_active_positions=True)
                         )
-                        if isinstance(disp_res, dict) and disp_res.get("status") == "CYCLE_PENDING_SKIPPED":
+                        if isinstance(disp_res, dict) and disp_res.get("status") in ("CYCLE_PENDING_SKIPPED", "DISPATCH_FAILED"):
                             logger.info(
-                                "[PipelineLoop] Skipped new dispatch; active cycle %s still pending.",
-                                disp_res.get("active_cycle_id"),
+                                "[PipelineLoop] Retaining watchlist timestamp; dispatch status=%s cycle=%s.",
+                                disp_res.get("status"),
+                                disp_res.get("active_cycle_id") or disp_res.get("cycle_id"),
                             )
                         else:
                             last_dispatched_generated_at = current_gen_at
@@ -156,9 +158,18 @@ async def lifespan(app: FastAPI):
     kline_cleanup_task = asyncio.create_task(run_kline_cleanup_loop())
     agent_pipeline_task = asyncio.create_task(run_agent_pipeline_loop())
 
+    app.state.background_tasks = {
+        "heartbeat": heartbeat_task,
+        "reconcile": reconcile_task,
+        "kline_cleanup": kline_cleanup_task,
+        "agent_pipeline": agent_pipeline_task,
+    }
+    app.state.ready = True
+
     logger.info("Bridge L4 Service ready on port 8000.")
     yield
 
+    app.state.ready = False
     logger.info("Shutting down Bridge L4 Service...")
     reconciler.stop()
     heartbeat_task.cancel()

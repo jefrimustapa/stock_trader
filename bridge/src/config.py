@@ -1,5 +1,8 @@
+import logging
 import os
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 class BridgeConfig:
@@ -263,4 +266,8 @@ class BridgeConfig:
             raise RuntimeError(
                 f"Missing required security credentials: {', '.join(missing)}. "
                 "Bridge L4 must fail-fast on startup when secret tokens are not configured."
+            )
+        if not cls.PAPERCLIP_API_KEY or not cls.PAPERCLIP_API_KEY.strip():
+            logger.error(
+                "PAPERCLIP_API_KEY is missing or empty! L1/L2/L3 Paperclip dispatches will fail with SKIPPED_NO_API_KEY."
             )
