@@ -29,11 +29,12 @@ The system consists of core components orchestrated via Docker Compose:
    - Dual-lane screening: MOMENTUM and SETUP.
    - Includes hard quota tracker (`quota_tracker.py`).
    - Tracks Moomoo limit: 100 symbols per 30-day rolling window.
-   - Supports dynamic hot-read of filter config from SQLite WAL (`screener_config.sqlite`).
+   - Supports dynamic hot-read of filter config and `scan_interval_seconds` (60–3600s, default 300s) from SQLite WAL (`screener_config.sqlite`).
 
 3. **MCP Bridge (`mcp-bridge`)**:
    - Container `stock_mcp_bridge` (FastAPI / FastMCP).
    - Provides integration interface and analysis tools for agent team (Tariq, Nawwar, Haziq, Danial).
+   - Event-driven L1–L3 dispatch triggered immediately when L0 writes a new `watchlist.json` (`generated_at` change), while L4 Exit Sentinel runs every 60s.
    - Bound exclusively to host loopback (`127.0.0.1:8005`).
    - Ensures secure Paperclip agent communication.
 

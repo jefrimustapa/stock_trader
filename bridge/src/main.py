@@ -66,72 +66,90 @@ async def lifespan(app: FastAPI):
                 logger.error("K-line subscription cleanup loop error: %s", e)
             await asyncio.sleep(15)
 
+    def _read_watchlist_generated_at() -> Optional[str]:
+        import json
+        try:
+            if BridgeConfig.WATCHLIST_PATH.exists():
+                data = json.loads(BridgeConfig.WATCHLIST_PATH.read_text(encoding="utf-8"))
+                gen = data.get("generated_at")
+                return str(gen) if gen else None
+        except Exception:
+            return None
+        return None
+
     async def run_agent_pipeline_loop():
         from datetime import datetime, timedelta, timezone
         from .agent_pipeline import get_agent_pipeline
         await asyncio.sleep(5)
         pipeline = get_agent_pipeline()
+        last_dispatched_generated_at: Optional[str] = None
+        last_l4_eval_at: Optional[datetime] = None
         while True:
-            interval = BridgeConfig.get_agent_dispatch_interval_seconds()
+            scan_interval = BridgeConfig.get_scan_interval_seconds()
             try:
                 if not BridgeConfig.get_trading_enabled():
                     logger.info("Trading is disabled (trading_enabled=False). Skipping periodic agent pipeline loop.")
                     pipeline.update_dispatch_telemetry(
                         loop_state="disabled",
-                        interval_seconds=interval,
+                        interval_seconds=scan_interval,
                         clear_next_dispatch=True,
                     )
-                    await asyncio.sleep(min(interval, 5))
+                    await asyncio.sleep(5)
                     continue
 
                 now_utc = datetime.now(timezone.utc)
-                pipeline.update_dispatch_telemetry(
-                    loop_state="running",
-                    interval_seconds=interval,
-                    last_dispatch_at=now_utc.isoformat(),
-                    clear_next_dispatch=True,
-                )
                 loop = asyncio.get_running_loop()
-                def _run_active_monitoring_cycle():
-                    # 1. Evaluate open portfolio positions with Exit Sentinel (SL, TP1 50%, Chandelier Trailing)
-                    pipeline.evaluate_portfolio_positions()
-                    # 2. Skip L1 agent dispatch outside NY regular trading hours to protect 30-day K-line quota
+
+                # 1. L4 Exit Sentinel runs every 60s to protect open positions (SL, TP1, Chandelier)
+                if last_l4_eval_at is None or (now_utc - last_l4_eval_at).total_seconds() >= 60:
+                    await loop.run_in_executor(None, pipeline.evaluate_portfolio_positions)
+                    last_l4_eval_at = datetime.now(timezone.utc)
+
+                # 2. Event-driven L1->L3 dispatch whenever L0 writes a new watchlist.json (generated_at changes)
+                current_gen_at = _read_watchlist_generated_at()
+                if current_gen_at and current_gen_at != last_dispatched_generated_at:
                     is_open, off_reason = pipeline.is_us_regular_trading_hours()
                     if not is_open:
                         logger.info("[PipelineLoop] Skipping L1 agent dispatch outside trading hours: %s", off_reason)
-                        return
-                    # 3. Dispatch real Paperclip agent pipeline for Buying (watchlist) & Selling (held positions)
-                    disp_res = pipeline.dispatch_pipeline_cycle(include_active_positions=True)
-                    if isinstance(disp_res, dict) and disp_res.get("status") == "CYCLE_PENDING_SKIPPED":
-                        logger.info(
-                            "[PipelineLoop] Skipped new dispatch; active cycle %s still pending.",
-                            disp_res.get("active_cycle_id"),
+                        last_dispatched_generated_at = current_gen_at
+                    else:
+                        pipeline.update_dispatch_telemetry(
+                            loop_state="running",
+                            interval_seconds=scan_interval,
+                            last_dispatch_at=now_utc.isoformat(),
+                            clear_next_dispatch=True,
                         )
-                await loop.run_in_executor(None, _run_active_monitoring_cycle)
-            except Exception as e:
-                logger.error("Periodic agent pipeline dispatch error: %s", e)
+                        disp_res = await loop.run_in_executor(
+                            None, lambda: pipeline.dispatch_pipeline_cycle(include_active_positions=True)
+                        )
+                        if isinstance(disp_res, dict) and disp_res.get("status") == "CYCLE_PENDING_SKIPPED":
+                            logger.info(
+                                "[PipelineLoop] Skipped new dispatch; active cycle %s still pending.",
+                                disp_res.get("active_cycle_id"),
+                            )
+                        else:
+                            last_dispatched_generated_at = current_gen_at
 
-            cycle_end = datetime.now(timezone.utc)
-            while True:
-                interval = BridgeConfig.get_agent_dispatch_interval_seconds()
-                if not BridgeConfig.get_trading_enabled():
-                    pipeline.update_dispatch_telemetry(
-                        loop_state="disabled",
-                        interval_seconds=interval,
-                        clear_next_dispatch=True,
-                    )
-                    break
-                next_at = cycle_end + timedelta(seconds=interval)
-                now = datetime.now(timezone.utc)
-                if now >= next_at:
-                    break
+                # Update countdown telemetry based on watchlist.generated_at + scan_interval
+                next_at_iso = None
+                if current_gen_at:
+                    try:
+                        gen_dt = datetime.fromisoformat(current_gen_at.replace("Z", "+00:00"))
+                        next_dt = gen_dt + timedelta(seconds=scan_interval)
+                        if next_dt > datetime.now(timezone.utc):
+                            next_at_iso = next_dt.isoformat()
+                    except Exception:
+                        pass
                 pipeline.update_dispatch_telemetry(
                     loop_state="sleeping",
-                    interval_seconds=interval,
-                    next_dispatch_at=next_at.isoformat(),
+                    interval_seconds=scan_interval,
+                    next_dispatch_at=next_at_iso,
+                    clear_next_dispatch=(next_at_iso is None),
                 )
-                remaining = (next_at - now).total_seconds()
-                await asyncio.sleep(min(1.0, max(0.1, remaining)))
+            except Exception as e:
+                logger.error("Event-driven agent pipeline loop error: %s", e)
+
+            await asyncio.sleep(5)
 
     heartbeat_task = asyncio.create_task(reconciler.run_heartbeat_loop())
     reconcile_task = asyncio.create_task(reconciler.run_reconciliation_loop())

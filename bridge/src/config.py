@@ -198,6 +198,29 @@ class BridgeConfig:
         return cls.AGENT_DISPATCH_INTERVAL_SECONDS
 
     @classmethod
+    def get_scan_interval_seconds(cls) -> int:
+        """
+        Dynamically reads scan_interval_seconds from screener_config.sqlite.
+        Clamps to [60, 3600] and falls back to 300 seconds.
+        """
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("SELECT scan_interval_seconds FROM screener_config WHERE id = 1")
+                row = cursor.fetchone()
+                conn.close()
+                if row and "scan_interval_seconds" in row.keys() and row["scan_interval_seconds"] is not None:
+                    val = int(row["scan_interval_seconds"])
+                    return max(60, min(3600, val))
+            except Exception:
+                pass
+        return 300
+
+    @classmethod
     def ensure_rsa_key(cls) -> Path:
         """
         Ensures a 1024-bit PKCS#1 RSA private key exists for OpenD protocol encryption.

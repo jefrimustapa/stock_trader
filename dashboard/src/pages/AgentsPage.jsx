@@ -882,7 +882,7 @@ export function AgentsPage({ screenerConfig }) {
                   <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
                     Last dispatch: {dispatchTelemetry?.last_dispatch_at ? new Date(dispatchTelemetry.last_dispatch_at).toLocaleTimeString() : 'Pending'}
                     {' • '}
-                    Interval: <strong id="dispatch-interval-label">{dispatchTelemetry?.interval_seconds ?? screenerConfig?.agent_dispatch_interval_seconds ?? 60}s</strong>
+                    Interval: <strong id="dispatch-interval-label">{dispatchTelemetry?.interval_seconds ?? screenerConfig?.scan_interval_seconds ?? 300}s</strong>
                   </Typography>
                 </Box>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
