@@ -556,6 +556,16 @@ class AgentPipeline:
                 )
             """)
 
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS watchlist_dispatch_history (
+                    symbol TEXT PRIMARY KEY,
+                    last_dispatched_at TEXT NOT NULL,
+                    last_price REAL,
+                    last_rvol REAL,
+                    trading_date TEXT NOT NULL
+                )
+            """)
+
             # One-time backfill (HOM-732): tag all pre-deployment historical records as SWING
             # so legacy swing trades do not pollute future DAY mode analytics.
             mig_key = "hom732_backfill_legacy_swing_v1"
@@ -571,6 +581,136 @@ class AgentPipeline:
                     (mig_key, datetime.now(timezone.utc).isoformat())
                 )
 
+            conn.commit()
+
+    def _get_us_trading_date_str(self, now_utc: datetime) -> str:
+        """Return US/Eastern trading date string (YYYY-MM-DD) for daily cooldown resets."""
+        try:
+            from zoneinfo import ZoneInfo
+            return now_utc.astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+        except Exception:
+            return now_utc.strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _to_optional_float(value: Any) -> Optional[float]:
+        """Convert numeric value to float when positive/valid, else None."""
+        try:
+            if value is None:
+                return None
+            num = float(value)
+            return num if num > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def _should_redispatch_candidate(
+        self,
+        cand: Dict[str, Any],
+        hist_row: Optional[sqlite3.Row],
+        now_utc: datetime,
+        trading_date: str,
+        cooldown_minutes: int,
+        price_delta_pct: float,
+        rvol_delta_pct: float,
+    ) -> bool:
+        """Decide whether a watchlist BUY candidate should be dispatched to L1."""
+        if hist_row is None or hist_row["trading_date"] != trading_date:
+            return True
+
+        try:
+            last_dt = datetime.fromisoformat(str(hist_row["last_dispatched_at"]))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            return True
+
+        if (now_utc - last_dt).total_seconds() >= cooldown_minutes * 60:
+            return True
+
+        cur_price = self._to_optional_float(cand.get("price"))
+        prev_price = self._to_optional_float(hist_row["last_price"])
+        if cur_price is not None and prev_price is not None:
+            if abs(cur_price - prev_price) / prev_price * 100.0 >= price_delta_pct:
+                return True
+
+        cur_rvol = self._to_optional_float(cand.get("rvol"))
+        prev_rvol = self._to_optional_float(hist_row["last_rvol"])
+        if cur_rvol is not None and prev_rvol is not None:
+            if (cur_rvol - prev_rvol) / prev_rvol * 100.0 >= rvol_delta_pct:
+                return True
+
+        return False
+
+    def _filter_watchlist_changes(
+        self,
+        raw_watchlist: List[Dict[str, Any]],
+        now_utc: datetime,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """Filter watchlist BUY candidates to new, expired-cooldown, or changed-delta symbols."""
+        cooldown_minutes = int(getattr(BridgeConfig, "WATCHLIST_COOLDOWN_MINUTES", 30))
+        if cooldown_minutes <= 0 or not raw_watchlist:
+            return list(raw_watchlist), 0
+
+        price_delta_pct = float(getattr(BridgeConfig, "WATCHLIST_PRICE_DELTA_PCT", 1.5))
+        rvol_delta_pct = float(getattr(BridgeConfig, "WATCHLIST_RVOL_DELTA_PCT", 25.0))
+        trading_date = self._get_us_trading_date_str(now_utc)
+
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT symbol, last_dispatched_at, last_price, last_rvol, trading_date "
+                "FROM watchlist_dispatch_history"
+            ).fetchall()
+        history_by_sym = {str(r["symbol"]).strip(): r for r in rows}
+
+        kept: List[Dict[str, Any]] = []
+        skipped = 0
+        for cand in raw_watchlist:
+            sym = str(cand.get("symbol", "")).strip()
+            if not sym:
+                continue
+            if self._should_redispatch_candidate(
+                cand,
+                history_by_sym.get(sym),
+                now_utc,
+                trading_date,
+                cooldown_minutes,
+                price_delta_pct,
+                rvol_delta_pct,
+            ):
+                kept.append(cand)
+            else:
+                skipped += 1
+
+        return kept, skipped
+
+    def _record_watchlist_dispatch(
+        self,
+        buy_candidates: List[Dict[str, Any]],
+        now_utc: datetime,
+    ) -> None:
+        """Persist dispatched BUY candidates so subsequent cycles skip unchanged symbols."""
+        if not buy_candidates:
+            return
+        trading_date = self._get_us_trading_date_str(now_utc)
+        now_iso = now_utc.isoformat()
+        with self._get_connection() as conn:
+            for cand in buy_candidates:
+                sym = str(cand.get("symbol", "")).strip()
+                if not sym:
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO watchlist_dispatch_history (
+                        symbol, last_dispatched_at, last_price, last_rvol, trading_date
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sym,
+                        now_iso,
+                        self._to_optional_float(cand.get("price")),
+                        self._to_optional_float(cand.get("rvol")),
+                        trading_date,
+                    ),
+                )
             conn.commit()
 
     def load_watchlist_candidates(self, max_candidates: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -2379,7 +2519,14 @@ class AgentPipeline:
             seen_symbols = set()
 
             if not is_buying_paused:
-                for cand in raw_watchlist:
+                filtered_watchlist, skipped_cooldown = self._filter_watchlist_changes(raw_watchlist, now_utc)
+                logger.info(
+                    "[Dispatcher] Watchlist change filter: total=%d kept=%d skipped_cooldown=%d",
+                    watchlist_candidates_count,
+                    len(filtered_watchlist),
+                    skipped_cooldown,
+                )
+                for cand in filtered_watchlist:
                     sym = str(cand.get("symbol", "")).strip()
                     if not sym:
                         continue
@@ -2575,6 +2722,9 @@ class AgentPipeline:
                 format_log_context(run_id=cycle_id, ticker=ticker_label),
                 wake_agents,
             )
+
+        if cycle_status == "DISPATCHED_TO_PAPERCLIP" and candidates is None and buy_cands and not is_buying_paused:
+            self._record_watchlist_dispatch(buy_cands, now_utc)
 
         result_payload: Dict[str, Any] = {
             "cycle_id": cycle_id,
