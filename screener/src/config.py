@@ -17,6 +17,7 @@ class ScreenerConfig:
     WATCHLIST_PATH: Path = SHARED_DATA_DIR / "watchlist.json"
     QUOTA_DB_PATH: Path = SHARED_DATA_DIR / "quota_tracker.sqlite"
     CONFIG_DB_PATH: Path = SHARED_DATA_DIR / "screener_config.sqlite"
+    EXCHANGE_CACHE_PATH: Path = SHARED_DATA_DIR / "exchange_cache.json"
     SCAN_INTERVAL_SECONDS: int = int(os.getenv("SCAN_INTERVAL_SECONDS", "300"))
     MAX_KLINE_30D_SYMBOLS: int = int(os.getenv("MAX_KLINE_30D_SYMBOLS", "100"))
     MAX_REALTIME_SUBSCRIPTIONS: int = int(os.getenv("MAX_REALTIME_SUBSCRIPTIONS", "15"))
@@ -74,6 +75,7 @@ class ScreenerConfig:
         "SWING": {
             "cloud_min_price_to_52w_high": float(os.getenv("SWING_CLOUD_MIN_PRICE_TO_52W_HIGH", "-0.25")),
             "mom_min_rvol": float(os.getenv("SWING_MOM_MIN_RVOL", "1.30")),
+            "mom_max_change_pct": float(os.getenv("SWING_MOM_MAX_CHANGE_PCT", "15.0")),
             "min_volatility_pct": float(os.getenv("SWING_MIN_VOLATILITY_PCT", "0.015")),
             "max_volatility_pct": float(os.getenv("SWING_MAX_VOLATILITY_PCT", "0.05")),
             "lane_priority": ("SETUP", "MOMENTUM"),
@@ -85,6 +87,7 @@ class ScreenerConfig:
                 else None
             ),
             "mom_min_rvol": float(os.getenv("DAY_MOM_MIN_RVOL", "1.50")),
+            "mom_max_change_pct": float(os.getenv("DAY_MOM_MAX_CHANGE_PCT", "50.0")),
             "min_volatility_pct": float(os.getenv("DAY_MIN_VOLATILITY_PCT", "0.03")),
             "max_volatility_pct": None,
             "lane_priority": ("MOMENTUM", "SETUP"),

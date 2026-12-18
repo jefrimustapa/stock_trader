@@ -1,4 +1,5 @@
 import concurrent.futures
+import json
 import logging
 import os
 import signal
@@ -136,10 +137,16 @@ _EXCHANGE_CACHE_TIME: float = 0.0
 
 
 def clear_exchange_cache() -> None:
-    """Clears the in-memory US exchange mapping cache."""
+    """Clears the in-memory US exchange mapping cache and disk fallback."""
     global _EXCHANGE_CACHE, _EXCHANGE_CACHE_TIME
     _EXCHANGE_CACHE = {}
     _EXCHANGE_CACHE_TIME = 0.0
+    try:
+        cache_path = getattr(ScreenerConfig, "EXCHANGE_CACHE_PATH", None)
+        if cache_path and cache_path.exists():
+            cache_path.unlink()
+    except Exception:
+        pass
 
 
 def get_us_exchange_mapping(quote_ctx: Any, force_refresh: bool = False) -> Dict[str, str]:
@@ -157,32 +164,53 @@ def get_us_exchange_mapping(quote_ctx: Any, force_refresh: bool = False) -> Dict
     if quote_ctx is None or Market is None or SecurityType is None or RET_OK is None:
         return _EXCHANGE_CACHE
 
-    try:
-        ret, data = quote_ctx.get_stock_basicinfo(Market.US, SecurityType.STOCK)
-        if ret == RET_OK and data is not None:
-            mapping: Dict[str, str] = {}
-            if hasattr(data, "iterrows"):
-                for _, row in data.iterrows():
-                    code = row.get("code")
-                    exch = row.get("exchange_type")
-                    if code and exch:
-                        code_str = str(code).strip()
-                        exch_str = str(exch).strip()
-                        mapping[code_str] = exch_str
-                        if not code_str.startswith("US."):
-                            mapping[f"US.{code_str}"] = exch_str
-                        else:
-                            mapping[code_str.replace("US.", "")] = exch_str
-            _EXCHANGE_CACHE = mapping
-            _EXCHANGE_CACHE_TIME = now
-            logger.info("Successfully refreshed US exchange mapping (%d symbols indexed)", len(_EXCHANGE_CACHE))
-            return _EXCHANGE_CACHE
-        else:
-            logger.warning("Failed to fetch US stock basic info: ret=%s data=%s", ret, data)
-            return _EXCHANGE_CACHE
-    except Exception as e:
-        logger.warning("Exception fetching US stock basic info: %s", e)
-        return _EXCHANGE_CACHE
+    for attempt in range(2):
+        try:
+            ret, data = quote_ctx.get_stock_basicinfo(Market.US, SecurityType.STOCK)
+            if ret == RET_OK and data is not None:
+                mapping: Dict[str, str] = {}
+                if hasattr(data, "iterrows"):
+                    for _, row in data.iterrows():
+                        code = row.get("code")
+                        exch = row.get("exchange_type")
+                        if code and exch:
+                            code_str = str(code).strip()
+                            exch_str = str(exch).strip()
+                            mapping[code_str] = exch_str
+                            if not code_str.startswith("US."):
+                                mapping[f"US.{code_str}"] = exch_str
+                            else:
+                                mapping[code_str.replace("US.", "")] = exch_str
+                _EXCHANGE_CACHE = mapping
+                _EXCHANGE_CACHE_TIME = now
+                try:
+                    cache_path = getattr(ScreenerConfig, "EXCHANGE_CACHE_PATH", None)
+                    if cache_path and mapping:
+                        cache_path.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_cache = cache_path.with_suffix(".tmp")
+                        tmp_cache.write_text(json.dumps(mapping), encoding="utf-8")
+                        tmp_cache.replace(cache_path)
+                except Exception as cache_err:
+                    logger.debug("Could not persist exchange cache: %s", cache_err)
+                logger.info("Successfully refreshed US exchange mapping (%d symbols indexed)", len(_EXCHANGE_CACHE))
+                return _EXCHANGE_CACHE
+            else:
+                logger.warning("Failed to fetch US stock basic info (attempt %d/2): ret=%s data=%s", attempt + 1, ret, data)
+        except Exception as e:
+            logger.warning("Exception fetching US stock basic info (attempt %d/2): %s", attempt + 1, e)
+
+    if not _EXCHANGE_CACHE:
+        try:
+            cache_path = getattr(ScreenerConfig, "EXCHANGE_CACHE_PATH", None)
+            if cache_path and cache_path.exists():
+                disk_map = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(disk_map, dict) and disk_map:
+                    _EXCHANGE_CACHE = disk_map
+                    _EXCHANGE_CACHE_TIME = now
+                    logger.warning("Loaded US exchange mapping fallback from disk (%d symbols)", len(_EXCHANGE_CACHE))
+        except Exception as disk_err:
+            logger.warning("Failed loading disk exchange cache fallback: %s", disk_err)
+    return _EXCHANGE_CACHE
 
 
 def build_market_cap_buckets(
@@ -218,11 +246,13 @@ def _build_screen_request(lower_mcap: float, upper_mcap: Optional[float] = None)
         req.add_retrieve_simple(SimpleProperty.VOLUME_RATIO)
         if hasattr(SimpleProperty, "PRICE_TO_52W_HIGH"):
             req.add_retrieve_simple(SimpleProperty.PRICE_TO_52W_HIGH)
-        for opt_prop in ("HIGH", "LOW", "OPEN_PRICE", "CHANGE_5MIN"):
+        for opt_prop in ("HIGH", "LOW", "OPEN_PRICE", "LAST_CLOSE", "CHANGE_5MIN"):
             if hasattr(SimpleProperty, opt_prop):
                 req.add_retrieve_simple(getattr(SimpleProperty, opt_prop))
     if CumulativeProperty is not None:
         req.add_retrieve_cumulative(CumulativeProperty.AVG_VOLUME, days=20)
+        if hasattr(CumulativeProperty, "PRICE_CHANGE_PCT"):
+            req.add_retrieve_cumulative(CumulativeProperty.PRICE_CHANGE_PCT, days=1)
 
     mode_preset = ScreenerConfig.get_mode_preset(ScreenerConfig.TRADING_MODE)
     raw_min_52w = mode_preset.get("cloud_min_price_to_52w_high")
@@ -453,9 +483,15 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         cur_price = row.get("cur_price") if "cur_price" in row else row.get("price")
                         market_val = row.get("market_val") if "market_val" in row else row.get("market_cap")
                         adv_val = row.get("volume") if "volume" in row else row.get("adv_20")
+                        last_close_val = row.get("last_close") if "last_close" in row else row.get("prev_close_price")
+                        cum_chg_val = row.get("price_change_pct")
                         chg_val = row.get("change_rate") if "change_rate" in row else row.get("change_pct")
+                        if cum_chg_val is not None:
+                            chg_val = float(cum_chg_val) * 100.0
+                        elif cur_price is not None and last_close_val is not None and float(last_close_val) > 0:
+                            chg_val = ((float(cur_price) - float(last_close_val)) / float(last_close_val)) * 100.0
                         rvol_val = row.get("volume_ratio") if "volume_ratio" in row else row.get("rvol_15m")
-                        dist_52w = row.get("price_to_52w_high", 0.0)
+                        dist_52w = row.get("price_to_52w_high")
                         high_val = row.get("high") if "high" in row else row.get("high_price")
                         low_val = row.get("low") if "low" in row else row.get("low_price")
                         open_val = row.get("open_price") if "open_price" in row else row.get("open")
@@ -480,7 +516,8 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                             adv_f = float(adv_val)
                             chg_f = float(chg_val)
                             rvol_f = float(rvol_val)
-                            dist_52w_f = float(dist_52w) if dist_52w is not None else 0.0
+                            dist_52w_f = float(dist_52w) if dist_52w is not None else None
+                            prev_close_f = float(last_close_val) if last_close_val is not None else None
                         except (ValueError, TypeError):
                             skipped_count += 1
                             missing_breakdown["parse_error"] = missing_breakdown.get("parse_error", 0) + 1
@@ -490,6 +527,7 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                             "symbol": symbol,
                             "name": str(row.get("name", symbol)),
                             "price": price_f,
+                            "prev_close": prev_close_f,
                             "market_cap": market_cap_f,
                             "adv_20": adv_f,
                             "change_pct": round(chg_f, 2),
@@ -518,6 +556,8 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                         cur_price = item.get("cur_price") or item.get("price")
                         market_val = item.get("market_val") or item.get("market_cap")
                         adv_val = item.get("volume") or item.get("adv_20")
+                        last_close_val = item.get("last_close") or item.get("prev_close_price")
+                        cum_chg_val = None
                         chg_val = item.get("change_rate") or item.get("change_pct")
                         rvol_val = item.get("volume_ratio") or item.get("rvol_15m")
                         dist_52w = None
@@ -540,13 +580,15 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                                 cur_price = val
                             elif p_name == 2202:  # SimpleProperty.OPEN_PRICE
                                 open_val = val
+                            elif p_name == 2203:  # SimpleProperty.LAST_CLOSE
+                                last_close_val = val
                             elif p_name == 2204:  # SimpleProperty.HIGH
                                 high_val = val
                             elif p_name == 2205:  # SimpleProperty.LOW
                                 low_val = val
                             elif p_name == 2301:  # SimpleProperty.MARKET_CAP
                                 market_val = val
-                            elif p_name == 2206:  # SimpleProperty.PRICE_CHANGE_RATE (decimal ratio -> %)
+                            elif p_name == 2206:  # SimpleProperty.PRICE_CHANGE_RATE (tick/short-term fallback)
                                 chg_val = float(val) * 100.0 if val is not None else None
                             elif p_name == 2209:  # SimpleProperty.PRICE_TO_52W_HIGH
                                 dist_52w = float(val) if val is not None else None
@@ -554,8 +596,19 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                                 chg5m_val = float(val) * 100.0 if val is not None else None
                             elif p_name == 2217:  # SimpleProperty.VOLUME_RATIO
                                 rvol_val = val
+                            elif p_name == 3102:  # CumulativeProperty.PRICE_CHANGE_PCT (true daily % change)
+                                cum_chg_val = float(val) * 100.0 if val is not None else None
                             elif p_name == 3104:  # CumulativeProperty.AVG_VOLUME
                                 adv_val = val
+
+                        if cum_chg_val is not None:
+                            chg_val = cum_chg_val
+                        elif cur_price is not None and last_close_val is not None:
+                            try:
+                                if float(last_close_val) > 0:
+                                    chg_val = ((float(cur_price) - float(last_close_val)) / float(last_close_val)) * 100.0
+                            except (ValueError, TypeError):
+                                pass
 
                         if not code:
                             skipped_count += 1
@@ -591,7 +644,8 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                             adv_f = float(adv_val)
                             chg_f = float(chg_val)
                             rvol_f = float(rvol_val)
-                            dist_52w_f = float(dist_52w) if dist_52w is not None else 0.0
+                            dist_52w_f = float(dist_52w) if dist_52w is not None else None
+                            prev_close_f = float(last_close_val) if last_close_val is not None else None
                         except (ValueError, TypeError):
                             skipped_count += 1
                             missing_breakdown["parse_error"] = missing_breakdown.get("parse_error", 0) + 1
@@ -608,6 +662,7 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
                             "symbol": symbol,
                             "name": str(name or symbol),
                             "price": price_f,
+                            "prev_close": prev_close_f,
                             "market_cap": market_cap_f,
                             "adv_20": adv_f,
                             "change_pct": round(chg_f, 2),
