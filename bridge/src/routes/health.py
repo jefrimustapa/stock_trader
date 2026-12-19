@@ -380,7 +380,7 @@ def get_status(caller: str = Depends(authenticate_request)):
         "paperclip_api_url": BridgeConfig.PAPERCLIP_API_URL,
         "bridge_public_url": BridgeConfig.BRIDGE_PUBLIC_URL,
         "paperclip_bridge_secret_configured": bool(BridgeConfig.PAPERCLIP_BRIDGE_SECRET and BridgeConfig.PAPERCLIP_BRIDGE_SECRET.strip()),
-        "finnhub_configured": bool(BridgeConfig.FINNHUB_API_KEY and BridgeConfig.FINNHUB_API_KEY.strip()),
+        "finnhub_configured": bool(BridgeConfig.get_finnhub_api_key()),
         "recent_dispatch_failures": recent_dispatch_failures,
         "last_dispatch_error": dispatch_metrics["last_dispatch_error"],
         "stuck_cycles_count": dispatch_metrics["stuck_cycles_count"],

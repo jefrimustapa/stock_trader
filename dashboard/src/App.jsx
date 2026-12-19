@@ -16,8 +16,9 @@ import { PortfolioPage } from './pages/PortfolioPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { LogsPage } from './pages/LogsPage';
 import { DocumentationPage } from './pages/DocumentationPage';
+import { NewsPage } from './pages/NewsPage';
 
-const VALID_PAGES = ['overview', 'portfolio', 'analytics', 'l0', 'agents', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs', 'docs'];
+const VALID_PAGES = ['overview', 'portfolio', 'analytics', 'l0', 'agents', 'news', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs', 'docs'];
 
 export const THEME_STORAGE_KEY = 'stock_trader_theme_mode';
 
@@ -118,7 +119,8 @@ export function App() {
     if (VALID_PAGES.includes(pageOnly)) {
       setCurrentPage(pageOnly);
       if (typeof window !== 'undefined') {
-        window.location.hash = tab ? `#/${pageOnly}?tab=${tab}` : `#/${pageOnly}`;
+        const hasQuery = pageId && pageId.includes('?');
+        window.location.hash = hasQuery ? `#/${pageId}` : (tab ? `#/${pageOnly}?tab=${tab}` : `#/${pageOnly}`);
       }
     }
   };
@@ -220,7 +222,9 @@ export function App() {
       case 'analytics':
         return <AnalyticsPage />;
       case 'agents':
-        return <AgentsPage screenerConfig={screenerConfig} />;
+        return <AgentsPage screenerConfig={screenerConfig} onNavigate={navigateTo} />;
+      case 'news':
+        return <NewsPage />;
       case 'opend':
         return <OpendPage statusData={statusData} onRefresh={fetchDashboardData} />;
       case 'l0':

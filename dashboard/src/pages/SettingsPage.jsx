@@ -176,6 +176,120 @@ export function SettingsPage({
   const [tradingEnabled, setTradingEnabled] = useState(true);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [finnhubKeyInput, setFinnhubKeyInput] = useState('');
+  const [finnhubSaving, setFinnhubSaving] = useState(false);
+
+  const handleSaveFinnhubKey = async () => {
+    setFinnhubSaving(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await apiFetch('/api/screener/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ finnhub_api_key: finnhubKeyInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data?.error || 'Failed to save Finnhub API key');
+      } else {
+        setConfig((prev) => ({ ...prev, ...data.config }));
+        setFinnhubKeyInput('');
+        setSuccessMsg('Finnhub API key saved.');
+      }
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to save Finnhub API key');
+    } finally {
+      setFinnhubSaving(false);
+    }
+  };
+
+  const handleClearFinnhubKey = async () => {
+    setFinnhubSaving(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await apiFetch('/api/screener/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ finnhub_api_key: '' }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data?.error || 'Failed to clear Finnhub API key');
+      } else {
+        setConfig((prev) => ({ ...prev, ...data.config }));
+        setFinnhubKeyInput('');
+        setSuccessMsg('Finnhub API key cleared.');
+      }
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to clear Finnhub API key');
+    } finally {
+      setFinnhubSaving(false);
+    }
+  };
+
+  const renderFinnhubApiKeyCard = () => (
+    <Card id="card-finnhub-api-key" sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
+      <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
+          <Typography variant="h6" sx={CARD_TITLE_SX}>
+            Finnhub News API Key
+          </Typography>
+          <Chip
+            size="small"
+            data-testid="finnhub-status-chip"
+            color={config.finnhub_configured ? 'success' : 'default'}
+            variant="outlined"
+            label={config.finnhub_configured ? `Configured (${config.finnhub_key_masked || '••••'})` : 'Not configured'}
+          />
+        </Box>
+
+        <TextField
+          id="inputFinnhubApiKey"
+          name="finnhub_api_key"
+          type="password"
+          fullWidth
+          size="small"
+          placeholder={config.finnhub_configured ? 'Enter a new key to replace existing...' : 'Enter Finnhub API key...'}
+          value={finnhubKeyInput}
+          onChange={(e) => setFinnhubKeyInput(e.target.value)}
+          inputProps={{ 'data-testid': 'finnhub-api-key-input', autoComplete: 'off' }}
+          helperText={
+            <span>
+              Used by Bridge news search &amp; L1 Nawwar. Get a free key at{' '}
+              <a href="https://finnhub.io/register" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>
+                finnhub.io/register
+              </a>.
+            </span>
+          }
+          FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
+        />
+
+        <Box sx={{ display: 'flex', gap: 1.25, mt: 1.5, flexWrap: 'wrap' }}>
+          <Button
+            size="small"
+            variant="contained"
+            disabled={finnhubSaving || !finnhubKeyInput.trim()}
+            data-testid="finnhub-save-button"
+            onClick={handleSaveFinnhubKey}
+          >
+            {finnhubSaving ? 'Saving...' : 'Save Key'}
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            color="error"
+            disabled={finnhubSaving || !config.finnhub_configured}
+            data-testid="finnhub-clear-button"
+            onClick={handleClearFinnhubKey}
+          >
+            Clear Key
+          </Button>
+        </Box>
+      </CardContent>
+    </Card>
+  );
 
   // Field validation errors
   const [errors, setErrors] = useState({});
@@ -1378,6 +1492,9 @@ export function SettingsPage({
                   </CardContent>
                 </Card>
 
+                {/* Finnhub News API Key Card */}
+                {renderFinnhubApiKeyCard()}
+
                 {/* Form Action Controls Card */}
                 <Card
                   id="card-capital-actions"
@@ -2251,6 +2368,9 @@ export function SettingsPage({
                     </Box>
                   </CardContent>
                 </Card>
+
+                {/* Finnhub News API Key Card */}
+                {renderFinnhubApiKeyCard()}
 
                 {/* Form Action Controls Card */}
                 <Card
