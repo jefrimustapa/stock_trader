@@ -172,6 +172,29 @@ class TestAgentBatchContext(unittest.TestCase):
         self.assertIn("/api/v1/agents/deliberations/batch", l2_desc)
         self.assertIn("/api/v1/agents/cycle-context?cycle_id=CYC-1&agent=danial", l3_desc)
 
+    def test_dispatcher_prompts_enforce_two_turn_contract_and_bva(self) -> None:
+        dispatcher = PaperclipDispatcher(bridge_base_url="http://mcp-bridge:8000")
+        specs = [
+            dispatcher._build_l1_task_spec("tariq", "CYC-BVA-1", "BUY", ["US.AAPL"]),
+            dispatcher._build_l1_task_spec("nawwar", "CYC-BVA-2", "SELL", []),
+            dispatcher._build_l1_task_spec("tariq", "CYC-BVA-3", "MIXED", ["US.NVDA", "US.TSLA"]),
+            dispatcher._build_l2_task_spec("CYC-BVA-4", "BUY", [], []),
+            dispatcher._build_l3_task_spec("CYC-BVA-5", "US.AAPL", {"symbol": "US.AAPL", "note": "x" * 2000}),
+        ]
+        for title, desc in specs:
+            self.assertLessEqual(len(title), 180)
+            self.assertIn("2 turns max", desc)
+            self.assertIn("Turn 1 (`run_command` #1)", desc)
+            self.assertIn("Turn 2 (`run_command` #2)", desc)
+            self.assertIn("curl -sS --fail-with-body", desc)
+            self.assertIn("PATCH $PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID", desc)
+            self.assertIn("Do NOT run `checkout`", desc)
+
+        self.assertIn("pending candidates", specs[1][1])
+        self.assertIn("US.NVDA", specs[1][1])
+        self.assertIn("L1-passed candidates", specs[3][1])
+        self.assertIn("/api/v1/agents/deliberations", specs[4][1])
+
 
 if __name__ == "__main__":
     unittest.main()

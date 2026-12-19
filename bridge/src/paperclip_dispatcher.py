@@ -688,6 +688,29 @@ class PaperclipDispatcher:
                 with self._lock:
                     self._in_flight_agents.discard(agent_id)
 
+    def _build_execution_instructions(
+        self,
+        get_url: str,
+        get_desc: str,
+        post_url: str,
+        post_desc: str,
+        payload_example: str,
+    ) -> str:
+        """Builds concise 2-turn execution instructions shared across L1, L2, and L3 tasks."""
+        return (
+            f"### Execution Instructions (2 turns max)\n"
+            f"Use `Authorization: Bearer $PAPERCLIP_BRIDGE_SECRET` for Bridge calls. "
+            f"Do NOT run `checkout`, extra `GET` verification, or comment reads, and do NOT search or read repository source files or skill files.\n"
+            f"1. **Turn 1 (`run_command` #1):** {get_desc}:\n"
+            f"   `GET {get_url}`\n"
+            f"2. **Turn 2 (`run_command` #2):** {post_desc} with `curl -sS --fail-with-body`, "
+            f"chained (`&&`) with `PATCH $PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID` (`done` per `AGENTS.md`):\n"
+            f"   `POST {post_url}`\n"
+            f"   ```json\n"
+            f"{payload_example}\n"
+            f"   ```\n"
+        )
+
     def _build_l1_task_spec(
         self,
         agent_key: str,
@@ -720,18 +743,8 @@ class PaperclipDispatcher:
             flow_note = "Flow note: `MIXED` — evaluate entry quality for `BUY` candidates and exit/hold risk for `SELL` positions."
         else:
             flow_note = "Flow note: `BUY` candidates — evaluate entry criteria and set `passed: true/false`."
-        description = (
-            f"Pipeline Cycle: `{cycle_id}`\n"
-            f"Flow Type: `{flow_type}`\n"
-            f"Symbols: `{symbols_str}`\n\n"
-            f"### Objective\n{role_instr}\n{flow_note}\n\n"
-            f"### Bridge API Instructions (2 calls total)\n"
-            f"Use header `Authorization: Bearer $PAPERCLIP_BRIDGE_SECRET` for all Bridge requests.\n"
-            f"1. Fetch all cycle candidates and precomputed market context in **one** call:\n"
-            f"   `GET {base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent={agent_key}`\n"
-            f"2. Submit deliberations for **all** symbols in **one** batch call:\n"
-            f"   `POST {base}/api/v1/agents/deliberations/batch`\n"
-            f"   ```json\n"
+
+        payload_example = (
             f"   {{\n"
             f"     \"cycle_id\": \"{cycle_id}\",\n"
             f"     \"agent\": \"{agent_key}\",\n"
@@ -739,9 +752,21 @@ class PaperclipDispatcher:
             f"       {{\"symbol\": \"{sample_symbol}\", \"analysis\": {analysis_example}}}\n"
             f"     ],\n"
             f"     \"wake_next\": true\n"
-            f"   }}\n"
-            f"   ```\n"
-            f"3. Mark this Paperclip task `done` after submitting.\n"
+            f"   }}"
+        )
+        instructions = self._build_execution_instructions(
+            get_url=f"{base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent={agent_key}",
+            get_desc="Fetch all cycle candidates and precomputed market context in **one** call",
+            post_url=f"{base}/api/v1/agents/deliberations/batch",
+            post_desc="Submit deliberations for **all** symbols in **one** batch call",
+            payload_example=payload_example,
+        )
+        description = (
+            f"Pipeline Cycle: `{cycle_id}`\n"
+            f"Flow Type: `{flow_type}`\n"
+            f"Symbols: `{symbols_str}`\n\n"
+            f"### Objective\n{role_instr}\n{flow_note}\n\n"
+            f"{instructions}"
         )
         return title[:180], description
 
@@ -789,19 +814,7 @@ class PaperclipDispatcher:
             })
         eval_summary = json.dumps(compact_evals, default=str)
         sample_symbol = symbols[0] if symbols else "US.NVDA"
-        description = (
-            f"Pipeline Cycle: `{cycle_id}`\n"
-            f"Flow Type: `{flow_type}`\n"
-            f"Symbols: `{symbols_str}`\n\n"
-            f"### L1 Summary\n```json\n{eval_summary}\n```\n\n"
-            f"### Bridge API Instructions (2 calls total)\n"
-            f"Use header `Authorization: Bearer $PAPERCLIP_BRIDGE_SECRET`.\n"
-            f"1. Fetch candidates, L1 deliberations, compact technicals, positions, and accounts in **one** call:\n"
-            f"   `GET {base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent=haziq`\n"
-            f"2. {decision_note}\n"
-            f"3. Submit L2 decisions for **all** symbols in **one** batch call:\n"
-            f"   `POST {base}/api/v1/agents/deliberations/batch`\n"
-            f"   ```json\n"
+        payload_example = (
             f"   {{\n"
             f"     \"cycle_id\": \"{cycle_id}\",\n"
             f"     \"agent\": \"haziq\",\n"
@@ -809,9 +822,21 @@ class PaperclipDispatcher:
             f"       {{\"symbol\": \"{sample_symbol}\", \"analysis\": {analysis_example}}}\n"
             f"     ],\n"
             f"     \"wake_next\": true\n"
-            f"   }}\n"
-            f"   ```\n"
-            f"4. Mark this Paperclip task `done` after submitting.\n"
+            f"   }}"
+        )
+        instructions = self._build_execution_instructions(
+            get_url=f"{base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent=haziq",
+            get_desc="Fetch candidates, L1 deliberations, compact technicals, positions, and accounts in **one** call",
+            post_url=f"{base}/api/v1/agents/deliberations/batch",
+            post_desc=f"{decision_note} Submit L2 decisions for **all** symbols in **one** batch call",
+            payload_example=payload_example,
+        )
+        description = (
+            f"Pipeline Cycle: `{cycle_id}`\n"
+            f"Flow Type: `{flow_type}`\n"
+            f"Symbols: `{symbols_str}`\n\n"
+            f"### L1 Summary\n```json\n{eval_summary}\n```\n\n"
+            f"{instructions}"
         )
         return title[:180], description
 
@@ -825,19 +850,7 @@ class PaperclipDispatcher:
         base = self.bridge_base_url
         title = f"[Trade L3 Risk Audit] {symbol} ({cycle_id})"
         proposal_summary = json.dumps(order_proposal, default=str)[:1500]
-        description = (
-            f"Pipeline Cycle: `{cycle_id}`\n"
-            f"Symbol: `{symbol}`\n"
-            f"Flow Type: `BUY`\n\n"
-            f"### L2 Order Proposal\n```json\n{proposal_summary}\n```\n\n"
-            f"### Bridge API Instructions (2 calls total)\n"
-            f"All rules and schemas are provided in `cycle-context` (`hard_rules_guide`) — do NOT search or read repository source files.\n"
-            f"Use header `Authorization: Bearer $PAPERCLIP_BRIDGE_SECRET`.\n"
-            f"1. Review deliberations, positions, accounts, and `hard_rules_guide` in **one** call:\n"
-            f"   `GET {base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent=danial`\n"
-            f"2. Audit against the 10 Hard Rules and submit:\n"
-            f"   `POST {base}/api/v1/agents/deliberations`\n"
-            f"   ```json\n"
+        payload_example = (
             f"   {{\n"
             f"     \"cycle_id\": \"{cycle_id}\",\n"
             f"     \"symbol\": \"{symbol}\",\n"
@@ -849,9 +862,21 @@ class PaperclipDispatcher:
             f"       \"order_request\": {{\"client_order_id\": \"ORD-{cycle_id}-{symbol}\", \"symbol\": \"{symbol}\", \"order_side\": \"BUY\", \"quantity\": 1, \"entry_price\": 100.0, \"stop_loss_price\": 95.0}}\n"
             f"     }},\n"
             f"     \"wake_next\": true\n"
-            f"   }}\n"
-            f"   ```\n"
-            f"3. Mark this Paperclip task `done` after submitting.\n"
+            f"   }}"
+        )
+        instructions = self._build_execution_instructions(
+            get_url=f"{base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent=danial",
+            get_desc="Review deliberations, positions, accounts, and `hard_rules_guide` in **one** call",
+            post_url=f"{base}/api/v1/agents/deliberations",
+            post_desc="Audit against the 10 Hard Rules and submit",
+            payload_example=payload_example,
+        )
+        description = (
+            f"Pipeline Cycle: `{cycle_id}`\n"
+            f"Symbol: `{symbol}`\n"
+            f"Flow Type: `BUY`\n\n"
+            f"### L2 Order Proposal\n```json\n{proposal_summary}\n```\n\n"
+            f"{instructions}"
         )
         return title[:180], description
 
