@@ -325,6 +325,7 @@ def submit_agent_deliberation(
             agent=payload.agent,
             analysis=payload.analysis,
             wake_next=payload.wake_next,
+            async_wake=True,
         )
     except ValueError as e:
         tag = format_agent_tag(payload.agent)
@@ -370,6 +371,7 @@ def submit_agent_deliberations_batch(
                 agent=payload.agent,
                 analysis=item.analysis,
                 wake_next=should_wake,
+                async_wake=True,
             )
             results.append(res)
         return {

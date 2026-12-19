@@ -186,7 +186,7 @@ class TestAgentBatchContext(unittest.TestCase):
             self.assertIn("2 turns max", desc)
             self.assertIn("Turn 1 (`run_command` #1)", desc)
             self.assertIn("Turn 2 (`run_command` #2)", desc)
-            self.assertIn("curl -sS --fail-with-body", desc)
+            self.assertIn("/paperclip/bin/trade-cli", desc)
             self.assertIn("PATCH $PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID", desc)
             self.assertIn("Do NOT run `checkout`", desc)
 
@@ -194,6 +194,159 @@ class TestAgentBatchContext(unittest.TestCase):
         self.assertIn("US.NVDA", specs[1][1])
         self.assertIn("L1-passed candidates", specs[3][1])
         self.assertIn("/api/v1/agents/deliberations", specs[4][1])
+
+
+
+
+class TestAsyncWakeAndTradeCli(unittest.TestCase):
+    def test_async_wake_returns_fast_across_l1_and_l2_sites(self) -> None:
+        import tempfile
+        import time
+        from src.agent_pipeline import AgentPipeline
+
+        called = []
+
+        class SlowDispatcher:
+            def update_agent_state(self, *args, **kwargs):
+                pass
+
+            def aggregate_and_wake_haziq(self, batch, cycle_id=None, flow_type=None):
+                time.sleep(1.0)
+                called.append(("haziq", cycle_id, len(batch)))
+                return {"status": "DISPATCHED"}
+
+            def haziq_wake_danial(self, item, cycle_id=None):
+                time.sleep(1.0)
+                called.append(("danial", cycle_id, item["symbol"]))
+                return {"status": "DISPATCHED"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pipeline = AgentPipeline(
+                db_path=Path(tmpdir) / "activity.db",
+                moomoo_client=MagicMock(),
+                dispatcher=SlowDispatcher(),
+            )
+            # 1) L1 without cand_row -> aggregate_and_wake_haziq
+            pipeline.record_agent_deliberation(
+                cycle_id="CYC-ASYNC-1",
+                symbol="US.AAPL",
+                agent="tariq",
+                analysis={"agent": "Tariq", "passed": True, "s_tech": 85.0},
+                wake_next=False,
+                async_wake=True,
+            )
+            t0 = time.monotonic()
+            res_l1 = pipeline.record_agent_deliberation(
+                cycle_id="CYC-ASYNC-1",
+                symbol="US.AAPL",
+                agent="nawwar",
+                analysis={"agent": "Nawwar", "passed": True, "s_sent_norm": 85.0},
+                wake_next=True,
+                async_wake=True,
+            )
+            elapsed_l1 = time.monotonic() - t0
+            self.assertLess(elapsed_l1, 0.5)
+            self.assertEqual(res_l1["wake"], {"status": "QUEUED_ASYNC"})
+
+            # 2) L2 passed -> haziq_wake_danial
+            t1 = time.monotonic()
+            res_l2 = pipeline.record_agent_deliberation(
+                cycle_id="CYC-ASYNC-1",
+                symbol="US.AAPL",
+                agent="haziq",
+                analysis={
+                    "agent": "Haziq",
+                    "passed": True,
+                    "s_total": 85.0,
+                    "entry_price": 100.0,
+                    "stop_loss_price": 95.0,
+                    "take_profit_price": 110.0,
+                    "quantity": 10,
+                },
+                wake_next=True,
+                async_wake=True,
+            )
+            elapsed_l2 = time.monotonic() - t1
+            self.assertLess(elapsed_l2, 0.5)
+            self.assertEqual(res_l2["wake"], {"status": "QUEUED_ASYNC"})
+
+            pipeline._wake_executor.shutdown(wait=True)
+            self.assertEqual(len(called), 2)
+            self.assertEqual(called[0][0], "haziq")
+            self.assertEqual(called[1][0], "danial")
+
+    def test_batch_endpoint_passes_async_wake_true(self) -> None:
+        mock_pipeline = MagicMock()
+        mock_pipeline.record_agent_deliberation.return_value = {"status": "OK", "wake": {"status": "QUEUED_ASYNC"}}
+        with (
+            patch("src.routes.agents.get_agent_pipeline", return_value=mock_pipeline),
+            patch("src.routes.agents.authenticate_request", return_value="test"),
+        ):
+            app.dependency_overrides.clear()
+            from src.security import authenticate_request
+            app.dependency_overrides[authenticate_request] = lambda: "test"
+            try:
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/v1/agents/deliberations/batch",
+                    json={
+                        "cycle_id": "CYC-ASYNC-2",
+                        "agent": "tariq",
+                        "items": [
+                            {"symbol": "US.AAPL", "analysis": {"passed": True}},
+                            {"symbol": "US.NVDA", "analysis": {"passed": True}},
+                        ],
+                        "wake_next": True,
+                    },
+                )
+            finally:
+                app.dependency_overrides.clear()
+        self.assertEqual(resp.status_code, 200)
+        calls = mock_pipeline.record_agent_deliberation.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0].kwargs["async_wake"])
+        self.assertTrue(calls[1].kwargs["async_wake"])
+
+    def test_trade_cli_bva_and_submit(self) -> None:
+        import json
+        import os
+        import tempfile
+        from scripts import trade_cli
+
+        # Missing secret
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(trade_cli.main(["fetch", "--cycle-id", "C1", "--agent", "tariq"]), 2)
+
+        # Missing file & invalid JSON
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_json = Path(tmpdir) / "bad.json"
+            bad_json.write_text("{not-json")
+            good_json = Path(tmpdir) / "good.json"
+            good_json.write_text(json.dumps({"cycle_id": "C1", "agent": "tariq", "items": []}))
+
+            with patch.dict(os.environ, {"PAPERCLIP_BRIDGE_SECRET": "sec"}, clear=True):
+                self.assertEqual(trade_cli.main(["submit", "--url", "http://x", "--file", str(Path(tmpdir) / "missing.json")]), 2)
+                self.assertEqual(trade_cli.main(["submit", "--url", "http://x", "--file", str(bad_json)]), 2)
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "PAPERCLIP_BRIDGE_SECRET": "sec",
+                        "PAPERCLIP_API_URL": "http://pc:3100",
+                        "PAPERCLIP_API_KEY": "k1",
+                        "PAPERCLIP_TASK_ID": "t1",
+                        "PAPERCLIP_RUN_ID": "r1",
+                    },
+                    clear=True,
+                ),
+                patch.object(trade_cli, "_http_json", side_effect=[(200, {"status": "OK"}), (200, {"id": "t1"})]) as m_http,
+            ):
+                rc = trade_cli.main(["submit", "--url", "http://mcp-bridge:8000/api/v1/agents/deliberations/batch", "--file", str(good_json)])
+                self.assertEqual(rc, 0)
+                self.assertEqual(m_http.call_count, 2)
+                self.assertEqual(m_http.call_args_list[0].args[0], "POST")
+                self.assertEqual(m_http.call_args_list[1].args[0], "PATCH")
 
 
 if __name__ == "__main__":

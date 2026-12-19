@@ -383,6 +383,7 @@ class AgentPipeline:
         self._pipeline_lock = threading.Lock()
         self._telemetry_lock = threading.Lock()
         self._l2_wake_lock = threading.Lock()
+        self._wake_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="paperclip-wake")
         self._dispatch_telemetry: Dict[str, Any] = {
             "loop_state": "starting",
             "interval_seconds": BridgeConfig.get_scan_interval_seconds(),
@@ -3161,6 +3162,26 @@ class AgentPipeline:
             "opend_status": opend_status,
         }
 
+    def _dispatch_wake_async(self, label: str, cycle_id: str, ticker_label: str, fn) -> Dict[str, Any]:
+        """Submits a Paperclip wake call to a bounded background executor with error logging."""
+        def _runner():
+            try:
+                fn()
+            except Exception as exc:
+                logger.error(
+                    "%s ASYNC_WAKE_FAILURE %s error=%s",
+                    label,
+                    format_log_context(run_id=cycle_id, ticker=ticker_label),
+                    exc,
+                    exc_info=True,
+                )
+        executor = getattr(self, "_wake_executor", None)
+        if executor is not None:
+            executor.submit(_runner)
+        else:
+            _runner()
+        return {"status": "QUEUED_ASYNC"}
+
     def record_agent_deliberation(
         self,
         cycle_id: str,
@@ -3168,6 +3189,7 @@ class AgentPipeline:
         agent: str,
         analysis: Dict[str, Any],
         wake_next: bool = True,
+        async_wake: bool = False,
     ) -> Dict[str, Any]:
         """
         Records a real Paperclip agent's deliberation (Tariq, Nawwar, Haziq, or Danial)
@@ -3205,6 +3227,7 @@ class AgentPipeline:
                 tag=tag,
                 analysis=analysis,
                 wake_next=wake_next,
+                async_wake=async_wake,
                 now_utc=now_utc,
                 start_ns=start_ns,
             )
@@ -3227,9 +3250,11 @@ class AgentPipeline:
         tag: str,
         analysis: Dict[str, Any],
         wake_next: bool,
+        async_wake: bool,
         now_utc: datetime,
         start_ns: int,
     ) -> Dict[str, Any]:
+        pending_wakes = []
         with self._get_connection() as conn:
             cand_row = conn.execute(
                 "SELECT flow_type, candidate_json, status FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
@@ -3361,10 +3386,12 @@ class AgentPipeline:
                             (cycle_id,),
                         )
                         if wake_next and getattr(self, "dispatcher", None):
-                            wake_result = self.dispatcher.haziq_wake_danial(
-                                {"symbol": sym, "candidate": candidate, "haziq": analysis},
-                                cycle_id=cycle_id,
-                            )
+                            _l3_payload = {"symbol": sym, "candidate": candidate, "haziq": analysis}
+                            if async_wake:
+                                pending_wakes.append(("[Danial] [L3]", lambda p=_l3_payload: self.dispatcher.haziq_wake_danial(p, cycle_id=cycle_id)))
+                                wake_result = {"status": "QUEUED_ASYNC"}
+                            else:
+                                wake_result = self.dispatcher.haziq_wake_danial(_l3_payload, cycle_id=cycle_id)
                         else:
                             logger.info(
                                 "[Danial] [L3] SKIPPED_HANDOFF %s reason=wake_next_disabled",
@@ -3496,11 +3523,15 @@ class AgentPipeline:
                             l2_batch, batch_flow_type = self._collect_l2_ready_batch(conn, cycle_id)
                             if l2_batch:
                                 conn.commit()
-                                wake_result = self.dispatcher.aggregate_and_wake_haziq(
-                                    l2_batch,
-                                    cycle_id=cycle_id,
-                                    flow_type=batch_flow_type,
-                                )
+                                if async_wake:
+                                    pending_wakes.append(("[Haziq] [L2]", lambda b=l2_batch, ft=batch_flow_type: self.dispatcher.aggregate_and_wake_haziq(b, cycle_id=cycle_id, flow_type=ft)))
+                                    wake_result = {"status": "QUEUED_ASYNC"}
+                                else:
+                                    wake_result = self.dispatcher.aggregate_and_wake_haziq(
+                                        l2_batch,
+                                        cycle_id=cycle_id,
+                                        flow_type=batch_flow_type,
+                                    )
                             else:
                                 conn.commit()
                         else:
@@ -3520,11 +3551,16 @@ class AgentPipeline:
                     and wake_next
                     and getattr(self, "dispatcher", None)
                 ):
-                    wake_result = self.dispatcher.aggregate_and_wake_haziq(
-                        [{"symbol": sym, "flow_type": flow_type, "tariq": tariq_data, "nawwar": nawwar_data}],
-                        cycle_id=cycle_id,
-                        flow_type=flow_type,
-                    )
+                    _l2_single = [{"symbol": sym, "flow_type": flow_type, "tariq": tariq_data, "nawwar": nawwar_data}]
+                    if async_wake:
+                        pending_wakes.append(("[Haziq] [L2]", lambda b=_l2_single, ft=flow_type: self.dispatcher.aggregate_and_wake_haziq(b, cycle_id=cycle_id, flow_type=ft)))
+                        wake_result = {"status": "QUEUED_ASYNC"}
+                    else:
+                        wake_result = self.dispatcher.aggregate_and_wake_haziq(
+                            _l2_single,
+                            cycle_id=cycle_id,
+                            flow_type=flow_type,
+                        )
 
         duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
         logger.info(
@@ -3535,6 +3571,9 @@ class AgentPipeline:
             stage_reached,
             final_decision,
         )
+
+        for wake_label, wake_fn in pending_wakes:
+            wake_result = self._dispatch_wake_async(wake_label, cycle_id, ticker_label, wake_fn)
 
         return {
             "status": "OK",
