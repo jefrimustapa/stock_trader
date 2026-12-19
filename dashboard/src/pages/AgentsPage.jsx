@@ -136,7 +136,7 @@ const formatOrderTimestamp = (rawTs) => {
   return d.toLocaleString();
 };
 
-export function AgentsPage({ screenerConfig }) {
+export function AgentsPage({ screenerConfig, onNavigate }) {
   const formatCurrency = (val) => {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
@@ -1417,9 +1417,13 @@ export function AgentsPage({ screenerConfig }) {
                     </Typography>
                     <Button
                       component="a"
-                      href={selectedDelib.nawwar?.news_url || `https://finance.yahoo.com/quote/${(selectedDelib.symbol || '').replace(/^US\./, '')}/news/`}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      href={`#/news?symbol=${encodeURIComponent(selectedDelib.symbol || '')}`}
+                      onClick={(e) => {
+                        if (onNavigate) {
+                          e.preventDefault();
+                          onNavigate(`news?symbol=${encodeURIComponent(selectedDelib.symbol || '')}`);
+                        }
+                      }}
                       size="small"
                       variant="outlined"
                       color="primary"

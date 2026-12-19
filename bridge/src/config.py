@@ -224,6 +224,32 @@ class BridgeConfig:
         return 300
 
     @classmethod
+    def get_finnhub_api_key(cls) -> str:
+        """
+        Dynamically reads finnhub_api_key from screener_config.sqlite,
+        falling back to FINNHUB_API_KEY env var.
+        """
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                try:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT finnhub_api_key FROM screener_config WHERE id = 1")
+                    row = cursor.fetchone()
+                    if row and "finnhub_api_key" in row.keys() and row["finnhub_api_key"]:
+                        val = str(row["finnhub_api_key"]).strip()
+                        if val:
+                            return val
+                finally:
+                    conn.close()
+            except Exception:
+                pass
+        return (cls.FINNHUB_API_KEY or "").strip()
+
+    @classmethod
     def ensure_rsa_key(cls) -> Path:
         """
         Ensures a 1024-bit PKCS#1 RSA private key exists for OpenD protocol encryption.

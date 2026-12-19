@@ -277,3 +277,33 @@ def get_candidate_sentiment(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Gagal memproses data sentimen calon: {str(e)}"
         )
+
+
+@router.get("/news/search")
+def search_symbol_news(
+    symbol: str = Query(..., description="Stock symbol (e.g. US.NVDA or NVDA)"),
+    caller: str = Depends(authenticate_request),
+):
+    """
+    Searches available news and SEC filings across all 5 sources in parallel
+    (Moomoo OpenD, Yahoo RSS, SEC EDGAR, Google News RSS, Finnhub) for a ticker symbol.
+    """
+    raw = (symbol or "").strip().upper()
+    clean = raw.replace("US.", "", 1) if raw.startswith("US.") else raw
+    if not clean or not all(ch.isalnum() or ch in ".-" for ch in clean):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Simbol kaunter tidak sah.",
+        )
+    norm_symbol = _normalize_us_symbol(clean)
+    try:
+        pipeline = get_agent_pipeline()
+        payload = pipeline.fetch_all_news_sources(norm_symbol, include_moomoo=True)
+        payload["caller"] = caller
+        return payload
+    except Exception as e:
+        logger.error("Error in search_symbol_news for %s: %s", norm_symbol, e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Gagal mencari berita untuk {norm_symbol}: {str(e)}",
+        )

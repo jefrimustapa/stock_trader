@@ -16,9 +16,11 @@ import sqlite3
 import threading
 import time as time_mod
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -1093,76 +1095,294 @@ class AgentPipeline:
     # =========================================================================
     # L1: Nawwar (Sentiment & Macro Scout)
     # =========================================================================
-    def _fetch_external_news(self, symbol: str, clean_ticker: str) -> List[Dict[str, Any]]:
-        """
-        Fetches external news feeds when Moomoo broker news is unavailable.
-        - Tier 2: Yahoo Finance RSS feed (zero-config, real-time).
-        - Tier 4: Finnhub Company News API (when FINNHUB_API_KEY is configured).
-        Fails safely on network timeout or error without throwing 500.
-        """
-        news_items: List[Dict[str, Any]] = []
+    _SEC_TICKERS_LOCK = threading.Lock()
+    _SEC_TICKERS_MAP: Dict[str, Dict[str, str]] = {}
+    _SEC_TICKERS_FETCHED_AT: float = 0.0
+    _SEC_TICKERS_TTL_SEC: float = 86400.0
+    _SEC_MATERIAL_FORMS = {"8-K", "4", "S-1", "S-3", "424B5", "SC 13D", "SC 13G"}
 
-        # 1. Tier 2: Yahoo Finance RSS
+    def _get_sec_company_info(self, clean_ticker: str) -> Optional[Dict[str, str]]:
+        """Resolves ticker to SEC CIK and company title using a TTL-cached SEC mapping."""
+        ticker = clean_ticker.strip().upper()
+        if not ticker:
+            return None
+        now_ts = time_mod.time()
+        with self._SEC_TICKERS_LOCK:
+            if self._SEC_TICKERS_MAP and (now_ts - self._SEC_TICKERS_FETCHED_AT) < self._SEC_TICKERS_TTL_SEC:
+                return self._SEC_TICKERS_MAP.get(ticker) or self._SEC_TICKERS_MAP.get(ticker.replace(".", "-"))
         try:
-            ticker_encoded = clean_ticker.strip().upper()
-            rss_url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker_encoded}"
             req = urllib.request.Request(
-                rss_url,
-                headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT}
+                "https://www.sec.gov/files/company_tickers.json",
+                headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT},
             )
             with urllib.request.urlopen(req, timeout=5.0) as resp:
-                content = resp.read()
-                root = ET.fromstring(content)
-                for item in root.findall(".//item"):
-                    t_elem = item.find("title")
-                    l_elem = item.find("link")
-                    d_elem = item.find("pubDate")
-                    title = t_elem.text.strip() if t_elem is not None and t_elem.text else ""
-                    link = l_elem.text.strip() if l_elem is not None and l_elem.text else ""
-                    pub_date = d_elem.text.strip() if d_elem is not None and d_elem.text else ""
-                    if title:
-                        news_items.append({
-                            "title": title,
-                            "url": link,
-                            "pub_date": pub_date,
-                            "source": "YAHOO_RSS"
-                        })
+                data = json.loads(resp.read().decode("utf-8"))
+            mapping: Dict[str, Dict[str, str]] = {}
+            if isinstance(data, dict):
+                for entry in data.values():
+                    if not isinstance(entry, dict):
+                        continue
+                    t = str(entry.get("ticker") or "").strip().upper()
+                    cik_val = entry.get("cik_str")
+                    if t and cik_val is not None:
+                        mapping[t] = {
+                            "cik": f"{int(cik_val):010d}",
+                            "title": str(entry.get("title") or "").strip(),
+                        }
+            if mapping:
+                with self._SEC_TICKERS_LOCK:
+                    AgentPipeline._SEC_TICKERS_MAP = mapping
+                    AgentPipeline._SEC_TICKERS_FETCHED_AT = now_ts
+                return mapping.get(ticker) or mapping.get(ticker.replace(".", "-"))
         except Exception as e:
-            logger.warning("[Nawwar] Yahoo Finance RSS fetch failed for %s (%s): %s", symbol, clean_ticker, e)
+            logger.warning("[Nawwar] SEC company_tickers fetch failed for %s: %s", ticker, e)
+        with self._SEC_TICKERS_LOCK:
+            return self._SEC_TICKERS_MAP.get(ticker) or self._SEC_TICKERS_MAP.get(ticker.replace(".", "-"))
 
-        # 2. Tier 4: Finnhub API (Optional)
-        if BridgeConfig.FINNHUB_API_KEY and BridgeConfig.FINNHUB_API_KEY.strip():
-            try:
-                today = datetime.now(timezone.utc).date()
-                from_date = (today - timedelta(days=7)).strftime("%Y-%m-%d")
-                to_date = today.strftime("%Y-%m-%d")
-                finnhub_url = (
-                    f"https://finnhub.io/api/v1/company-news?"
-                    f"symbol={clean_ticker.strip().upper()}&from={from_date}&to={to_date}"
-                    f"&token={BridgeConfig.FINNHUB_API_KEY.strip()}"
-                )
-                req_finn = urllib.request.Request(
-                    finnhub_url,
-                    headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT}
-                )
-                with urllib.request.urlopen(req_finn, timeout=5.0) as resp:
-                    raw_json = resp.read().decode("utf-8")
-                    data = json.loads(raw_json)
-                    if isinstance(data, list):
-                        for item in data[:5]:
-                            headline = item.get("headline") or ""
-                            url = item.get("url") or ""
-                            if headline:
-                                news_items.append({
-                                    "title": headline,
-                                    "url": url,
-                                    "pub_date": str(item.get("datetime", "")),
-                                    "source": "FINNHUB"
-                                })
-            except Exception as e:
-                logger.warning("[Nawwar] Finnhub news fetch failed for %s (%s): %s", symbol, clean_ticker, e)
+    @staticmethod
+    def _parse_rss_items(content: bytes, source_name: str, limit: int = 5) -> List[Dict[str, Any]]:
+        """Parses standard RSS 2.0 XML bytes into normalized news item dicts."""
+        root = ET.fromstring(content)
+        items: List[Dict[str, Any]] = []
+        for item in root.findall(".//item")[:limit]:
+            t_elem = item.find("title")
+            l_elem = item.find("link")
+            d_elem = item.find("pubDate")
+            title = t_elem.text.strip() if t_elem is not None and t_elem.text else ""
+            link = l_elem.text.strip() if l_elem is not None and l_elem.text else ""
+            pub_date = d_elem.text.strip() if d_elem is not None and d_elem.text else ""
+            if title:
+                items.append({
+                    "title": title,
+                    "url": link,
+                    "pub_date": pub_date,
+                    "source": source_name,
+                })
+        return items
 
-        return news_items
+    def _fetch_moomoo_news(self, symbol: str) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+        """Fetches news from local Moomoo OpenD."""
+        if self.moomoo_client is None:
+            return [], "not_configured", "Moomoo client unavailable"
+        try:
+            if not self.moomoo_client.is_connected():
+                self.moomoo_client.connect()
+            if not self.moomoo_client.is_connected():
+                return [], "error", "Moomoo OpenD not connected"
+            news_resp = self.moomoo_client.get_news_for_symbol(symbol=symbol, max_count=5)
+            if news_resp.get("status") == "OK":
+                raw_items = news_resp.get("items") or []
+                items = [
+                    {
+                        "title": str(it.get("title") or "").strip(),
+                        "url": str(it.get("url") or "").strip(),
+                        "pub_date": str(it.get("pub_date") or it.get("time") or "").strip(),
+                        "source": "MOOMOO_OPEND",
+                    }
+                    for it in raw_items
+                    if str(it.get("title") or "").strip()
+                ]
+                return items, ("ok" if items else "empty"), None
+            return [], "error", str(news_resp.get("error") or news_resp.get("status") or "Moomoo error")
+        except Exception as e:
+            logger.warning("[Nawwar] Moomoo news fetch failed for %s: %s", symbol, e)
+            return [], "error", str(e)
+
+    def _fetch_yahoo_rss_news(self, clean_ticker: str) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+        """Fetches real-time ticker headlines from Yahoo Finance RSS."""
+        try:
+            ticker_encoded = urllib.parse.quote(clean_ticker.strip().upper())
+            rss_url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker_encoded}"
+            req = urllib.request.Request(rss_url, headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                items = self._parse_rss_items(resp.read(), "YAHOO_RSS", limit=5)
+            return items, ("ok" if items else "empty"), None
+        except Exception as e:
+            logger.warning("[Nawwar] Yahoo Finance RSS fetch failed for %s: %s", clean_ticker, e)
+            return [], "error", str(e)
+
+    def _fetch_google_news_rss(
+        self, clean_ticker: str, company_title: Optional[str] = None
+    ) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+        """Fetches aggregated headlines from Google News RSS using company name + ticker."""
+        try:
+            ticker = clean_ticker.strip().upper()
+            query = f'"{company_title}" {ticker} stock' if company_title else f"{ticker} stock"
+            rss_url = (
+                "https://news.google.com/rss/search?"
+                f"q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
+            )
+            req = urllib.request.Request(rss_url, headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                items = self._parse_rss_items(resp.read(), "GOOGLE_NEWS_RSS", limit=5)
+            return items, ("ok" if items else "empty"), None
+        except Exception as e:
+            logger.warning("[Nawwar] Google News RSS fetch failed for %s: %s", clean_ticker, e)
+            return [], "error", str(e)
+
+    def _fetch_sec_edgar_filings(
+        self, clean_ticker: str, company_info: Optional[Dict[str, str]] = None
+    ) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+        """Fetches recent (<=14d) material SEC EDGAR filings with direct sec.gov links."""
+        try:
+            info = company_info or self._get_sec_company_info(clean_ticker)
+            if not info or not info.get("cik"):
+                return [], "empty", "CIK not found"
+            cik_padded = info["cik"]
+            cik_int = int(cik_padded)
+            company_title = info.get("title") or clean_ticker.upper()
+            sub_url = f"https://data.sec.gov/submissions/CIK{cik_padded}.json"
+            req = urllib.request.Request(sub_url, headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+
+            recent = (data.get("filings") or {}).get("recent") or {}
+            forms = recent.get("form") or []
+            dates = recent.get("filingDate") or []
+            acc_nums = recent.get("accessionNumber") or []
+            primary_docs = recent.get("primaryDocument") or []
+            descs = recent.get("primaryDocDescription") or []
+
+            cutoff = (datetime.now(timezone.utc).date() - timedelta(days=14))
+            items: List[Dict[str, Any]] = []
+            for idx, form_raw in enumerate(forms):
+                form = str(form_raw or "").strip().upper()
+                if form not in self._SEC_MATERIAL_FORMS:
+                    continue
+                fdate_str = str(dates[idx] if idx < len(dates) else "").strip()
+                try:
+                    if datetime.strptime(fdate_str[:10], "%Y-%m-%d").date() < cutoff:
+                        continue
+                except ValueError:
+                    continue
+                acc_raw = str(acc_nums[idx] if idx < len(acc_nums) else "").strip()
+                acc_nodash = acc_raw.replace("-", "")
+                pdoc = str(primary_docs[idx] if idx < len(primary_docs) else "").strip()
+                pdesc = str(descs[idx] if idx < len(descs) else "").strip()
+                if acc_nodash and pdoc:
+                    filing_url = f"https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodash}/{pdoc}"
+                else:
+                    filing_url = f"https://www.sec.gov/edgar/browse/?CIK={cik_padded}"
+                title = f"SEC {form}: {company_title} ({fdate_str})"
+                if pdesc:
+                    title = f"{title} — {pdesc}"
+                items.append({
+                    "title": title,
+                    "url": filing_url,
+                    "pub_date": fdate_str,
+                    "source": "SEC_EDGAR",
+                })
+                if len(items) >= 5:
+                    break
+            return items, ("ok" if items else "empty"), None
+        except Exception as e:
+            logger.warning("[Nawwar] SEC EDGAR fetch failed for %s: %s", clean_ticker, e)
+            return [], "error", str(e)
+
+    def _fetch_finnhub_news(self, clean_ticker: str) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+        """Fetches recent 7-day company news from Finnhub API when configured."""
+        api_key = BridgeConfig.get_finnhub_api_key()
+        if not api_key:
+            return [], "not_configured", None
+        try:
+            today = datetime.now(timezone.utc).date()
+            from_date = (today - timedelta(days=7)).strftime("%Y-%m-%d")
+            to_date = today.strftime("%Y-%m-%d")
+            finnhub_url = (
+                f"https://finnhub.io/api/v1/company-news?"
+                f"symbol={urllib.parse.quote(clean_ticker.strip().upper())}"
+                f"&from={from_date}&to={to_date}&token={api_key}"
+            )
+            req = urllib.request.Request(finnhub_url, headers={"User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            items: List[Dict[str, Any]] = []
+            if isinstance(data, list):
+                for item in data[:5]:
+                    headline = str(item.get("headline") or "").strip()
+                    if headline:
+                        dt_val = item.get("datetime")
+                        pub_str = (
+                            datetime.fromtimestamp(int(dt_val), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                            if isinstance(dt_val, (int, float)) and dt_val > 0
+                            else str(dt_val or "")
+                        )
+                        items.append({
+                            "title": headline,
+                            "url": str(item.get("url") or "").strip(),
+                            "pub_date": pub_str,
+                            "source": "FINNHUB",
+                        })
+            return items, ("ok" if items else "empty"), None
+        except Exception as e:
+            logger.warning("[Nawwar] Finnhub news fetch failed for %s: %s", clean_ticker, e)
+            return [], "error", str(e)
+
+    @staticmethod
+    def _merge_and_dedupe_news(item_lists: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        """Merges news lists from multiple sources while removing duplicate URLs or titles."""
+        merged: List[Dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for lst in item_lists:
+            for item in lst:
+                url_key = str(item.get("url") or "").strip().lower()
+                title_key = str(item.get("title") or "").strip().lower()
+                dedupe_key = url_key or title_key
+                if not title_key or dedupe_key in seen_keys:
+                    continue
+                seen_keys.add(dedupe_key)
+                merged.append(item)
+        return merged
+
+    def fetch_all_news_sources(self, symbol: str, include_moomoo: bool = True) -> Dict[str, Any]:
+        """Fetches and merges news from all 5 sources in parallel with per-source status."""
+        clean_ticker = symbol.strip().upper().removeprefix("US.")
+        norm_symbol = f"US.{clean_ticker}" if clean_ticker else symbol.strip().upper()
+        company_info = self._get_sec_company_info(clean_ticker)
+        company_title = company_info.get("title") if company_info else None
+
+        source_order = ["MOOMOO_OPEND", "YAHOO_RSS", "SEC_EDGAR", "GOOGLE_NEWS_RSS", "FINNHUB"]
+        results: Dict[str, Tuple[List[Dict[str, Any]], str, Optional[str]]] = {}
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures = {
+                "YAHOO_RSS": pool.submit(self._fetch_yahoo_rss_news, clean_ticker),
+                "SEC_EDGAR": pool.submit(self._fetch_sec_edgar_filings, clean_ticker, company_info),
+                "GOOGLE_NEWS_RSS": pool.submit(self._fetch_google_news_rss, clean_ticker, company_title),
+                "FINNHUB": pool.submit(self._fetch_finnhub_news, clean_ticker),
+            }
+            if include_moomoo:
+                futures["MOOMOO_OPEND"] = pool.submit(self._fetch_moomoo_news, norm_symbol)
+            for name, fut in futures.items():
+                try:
+                    results[name] = fut.result(timeout=6.0)
+                except Exception as e:
+                    results[name] = ([], "error", str(e))
+
+        ordered_lists = [results[name][0] for name in source_order if name in results]
+        merged = self._merge_and_dedupe_news(ordered_lists)
+        sources_meta = {
+            name: {
+                "status": results[name][1],
+                "count": len(results[name][0]),
+                "error": results[name][2],
+            }
+            for name in source_order
+            if name in results
+        }
+        return {
+            "symbol": norm_symbol,
+            "ticker": clean_ticker,
+            "company_name": company_title,
+            "total_count": len(merged),
+            "items": merged,
+            "sources": sources_meta,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def _fetch_external_news(self, symbol: str, clean_ticker: str) -> List[Dict[str, Any]]:
+        """Fetches and merges all external news tiers (Yahoo RSS, SEC EDGAR, Google News, Finnhub) in parallel."""
+        return self.fetch_all_news_sources(symbol or clean_ticker, include_moomoo=False)["items"]
 
     def _screen_corporate_buyout(
         self,
@@ -1324,24 +1544,16 @@ class AgentPipeline:
         news_url = candidate.get("news_url")
         news_source = candidate.get("news_source") or ("CANDIDATE_PAYLOAD" if news_items else "NONE")
 
-        if news_items is None and self.moomoo_client is not None:
-            if not self.moomoo_client.is_connected():
-                self.moomoo_client.connect()
-            if self.moomoo_client.is_connected():
-                try:
-                    news_resp = self.moomoo_client.get_news_for_symbol(symbol=symbol, max_count=5)
-                    if news_resp.get("status") == "OK" and news_resp.get("items"):
-                        news_items = news_resp["items"]
-                        news_source = "MOOMOO_OPEND"
-                except Exception as e:
-                    logger.warning("Failed to fetch live news for %s: %s", symbol, e)
-
-        # Fallback to secondary external news feeds (Tier 2 Yahoo RSS & Tier 4 Finnhub)
         if news_items is None:
-            external_news = self._fetch_external_news(symbol, clean_ticker)
-            if external_news:
-                news_items = external_news
-                news_source = external_news[0].get("source") or "EXTERNAL_NEWS"
+            all_news = self.fetch_all_news_sources(symbol, include_moomoo=(self.moomoo_client is not None))
+            merged_items = all_news.get("items") or []
+            if merged_items:
+                news_items = merged_items
+                sources_present = [
+                    name for name, meta in (all_news.get("sources") or {}).items()
+                    if meta.get("count", 0) > 0
+                ]
+                news_source = "+".join(sources_present) if sources_present else (merged_items[0].get("source") or "MULTI_SOURCE")
 
         # Determine news confidence
         if not news_items or len(news_items) == 0:

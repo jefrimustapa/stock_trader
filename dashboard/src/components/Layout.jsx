@@ -33,6 +33,7 @@ import PsychologyIcon from '@mui/icons-material/Psychology';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
+import NewspaperIcon from '@mui/icons-material/Newspaper';
 import { getMoomooTokens, moomooTokens } from '../theme';
 
 const SIDEBAR_WIDTH = 260;
@@ -43,6 +44,7 @@ export const navItems = [
   { id: 'analytics', label: 'P/L Analytics', shortLabel: 'Analytics', subtitle: 'Realized, Charts & Ledger', icon: <ShowChartIcon sx={{ fontSize: 20 }} /> },
   { id: 'l0', label: 'L0: Screening & Watchlist', shortLabel: 'L0 Screener', subtitle: 'Funnel & Watchlist', icon: <FilterAltIcon sx={{ fontSize: 20 }} /> },
   { id: 'agents', label: 'L1–L4: Agent Team Activity', shortLabel: 'L1–L4 Agents', subtitle: 'Pipeline & Paper Trading', icon: <PsychologyIcon sx={{ fontSize: 20 }} /> },
+  { id: 'news', label: 'News Explorer', shortLabel: 'News', subtitle: 'Multi-Source Search', icon: <NewspaperIcon sx={{ fontSize: 20 }} /> },
   { id: 'quota', label: 'K-Line Quota', shortLabel: 'Quota', subtitle: '30-Day History & Expiry', icon: <QueryStatsIcon sx={{ fontSize: 20 }} /> },
   { id: 'settings', label: 'Settings & Gateway', shortLabel: 'Settings', subtitle: 'L0, Capital & OpenD', icon: <SettingsIcon sx={{ fontSize: 20 }} /> },
   { id: 'logs', label: 'Container Logs', shortLabel: 'Logs', subtitle: 'Multi-Service Log Viewer', icon: <TerminalIcon sx={{ fontSize: 20 }} /> },

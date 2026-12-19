@@ -594,6 +594,12 @@ function getScreenerDb() {
             screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN scan_interval_seconds INTEGER NOT NULL DEFAULT 300 CHECK (scan_interval_seconds >= 60 AND scan_interval_seconds <= 3600);');
         }
 
+        // Migration check: ensure finnhub_api_key exists in screener_config
+        const hasFinnhubApiKey = tableCols.some(col => col.name === 'finnhub_api_key');
+        if (!hasFinnhubApiKey) {
+            screenerDbInstance.exec("ALTER TABLE screener_config ADD COLUMN finnhub_api_key TEXT NOT NULL DEFAULT '';");
+        }
+
         const row = screenerDbInstance.prepare('SELECT * FROM screener_config WHERE id = 1').get();
         if (!row) {
             const initStmt = screenerDbInstance.prepare(`
@@ -606,13 +612,20 @@ function getScreenerDb() {
     return screenerDbInstance;
 }
 
+function maskSecretValue(val) {
+    const str = String(val || '').trim();
+    if (!str) return '';
+    return str.length <= 4 ? '••••' : `••••${str.slice(-4)}`;
+}
+
 app.get('/api/screener/config', authenticateDashboard, (req, res) => {
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, finnhub_api_key, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!row) {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
+        const finnhubKey = String(row.finnhub_api_key || '').trim();
         return res.json({
             config: {
                 min_price: Number(row.min_price),
@@ -629,7 +642,9 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
                 trading_enabled: row.trading_enabled === undefined || row.trading_enabled === null ? true : Number(row.trading_enabled) !== 0,
                 agent_dispatch_interval_seconds: Number(row.agent_dispatch_interval_seconds ?? 60),
                 scan_interval_seconds: Number(row.scan_interval_seconds ?? 300),
-                mode_exit_enforcement_enabled: Boolean(row.mode_exit_enforcement_enabled === 1)
+                mode_exit_enforcement_enabled: Boolean(row.mode_exit_enforcement_enabled === 1),
+                finnhub_configured: Boolean(finnhubKey),
+                finnhub_key_masked: maskSecretValue(finnhubKey)
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: row.updated_at,
@@ -676,7 +691,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         }
         const body = req.body;
         const db = getScreenerDb();
-        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, finnhub_api_key, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!current) {
             return res.status(500).json({ error: 'Original screener configuration not found' });
         }
@@ -849,6 +864,18 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newScanInterval = val;
         }
 
+        const currentFinnhubKey = String(current.finnhub_api_key || '').trim();
+        let newFinnhubKey = currentFinnhubKey;
+        if (body.finnhub_api_key !== undefined) {
+            if (typeof body.finnhub_api_key !== 'string') {
+                return res.status(400).json({ error: 'finnhub_api_key must be a string.' });
+            }
+            newFinnhubKey = body.finnhub_api_key.trim();
+            if (newFinnhubKey.length > 256) {
+                return res.status(400).json({ error: 'finnhub_api_key is too long.' });
+            }
+        }
+
         const hasChanges = (
             newMinPrice !== current.min_price ||
             newMinMarketCap !== current.min_market_cap ||
@@ -863,7 +890,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newTradingMode !== (current.trading_mode || 'DAY') ||
             newDispatchInterval !== (current.agent_dispatch_interval_seconds ?? 60) ||
             newScanInterval !== (current.scan_interval_seconds ?? 300) ||
-            newModeExitEnforcement !== (current.mode_exit_enforcement_enabled ?? 0)
+            newModeExitEnforcement !== (current.mode_exit_enforcement_enabled ?? 0) ||
+            newFinnhubKey !== currentFinnhubKey
         );
 
         if (!hasChanges) {
@@ -883,7 +911,9 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                     trading_mode: String(current.trading_mode || 'DAY').toUpperCase(),
                     agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60,
                     scan_interval_seconds: current.scan_interval_seconds ?? 300,
-                    mode_exit_enforcement_enabled: Boolean((current.mode_exit_enforcement_enabled ?? 0) === 1)
+                    mode_exit_enforcement_enabled: Boolean((current.mode_exit_enforcement_enabled ?? 0) === 1),
+                    finnhub_configured: Boolean(currentFinnhubKey),
+                    finnhub_key_masked: maskSecretValue(currentFinnhubKey)
                 },
                 limits: SCREENER_CONFIG_LIMITS,
                 updated_at: current.updated_at,
@@ -908,7 +938,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             trading_mode: current.trading_mode || 'DAY',
             agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60,
             scan_interval_seconds: current.scan_interval_seconds ?? 300,
-            mode_exit_enforcement_enabled: current.mode_exit_enforcement_enabled ?? 0
+            mode_exit_enforcement_enabled: current.mode_exit_enforcement_enabled ?? 0,
+            finnhub_api_key: currentFinnhubKey ? '[REDACTED]' : ''
         });
 
         const newValues = JSON.stringify({
@@ -925,15 +956,16 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             trading_mode: newTradingMode,
             agent_dispatch_interval_seconds: newDispatchInterval,
             scan_interval_seconds: newScanInterval,
-            mode_exit_enforcement_enabled: newModeExitEnforcement
+            mode_exit_enforcement_enabled: newModeExitEnforcement,
+            finnhub_api_key: newFinnhubKey ? '[REDACTED]' : ''
         });
 
         const updateStmt = db.prepare(`
             UPDATE screener_config
-            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, scan_interval_seconds = ?, mode_exit_enforcement_enabled = ?, updated_at = ?, updated_by = ?
+            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, scan_interval_seconds = ?, mode_exit_enforcement_enabled = ?, finnhub_api_key = ?, updated_at = ?, updated_by = ?
             WHERE id = 1
         `);
-        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newScanInterval, newModeExitEnforcement, now, user);
+        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newScanInterval, newModeExitEnforcement, newFinnhubKey, now, user);
         process.env.TRADING_MODE = newTradingMode;
 
         const auditStmt = db.prepare(`
@@ -958,7 +990,9 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                 trading_mode: newTradingMode,
                 agent_dispatch_interval_seconds: newDispatchInterval,
                 scan_interval_seconds: newScanInterval,
-                mode_exit_enforcement_enabled: Boolean(newModeExitEnforcement === 1)
+                mode_exit_enforcement_enabled: Boolean(newModeExitEnforcement === 1),
+                finnhub_configured: Boolean(newFinnhubKey),
+                finnhub_key_masked: maskSecretValue(newFinnhubKey)
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: now,
@@ -1437,6 +1471,30 @@ app.get('/api/agents/activity', authenticateDashboard, async (req, res) => {
         console.error('[Dashboard] Error fetching agent activity from bridge:', err.message);
         return res.status(err.response?.status || 502).json({
             error: 'Gagal menghubungi pelayan Bridge untuk aktiviti ejen: ' + (err.response?.data?.detail || err.message)
+        });
+    }
+});
+
+app.get('/api/market/news/search', authenticateDashboard, async (req, res) => {
+    try {
+        if (!BRIDGE_SERVICE_TOKEN) {
+            return res.status(500).json({ error: 'Bridge service token is not configured' });
+        }
+        const symbol = String(req.query.symbol || '').trim();
+        if (!symbol) {
+            return res.status(400).json({ error: 'Symbol is required' });
+        }
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/market/news/search`, {
+            params: { symbol },
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 12000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        console.error('[Dashboard] Error searching news from bridge:', err.message);
+        return res.status(err.response?.status || 502).json({
+            error: 'Failed to search news from Bridge: ' + (err.response?.data?.detail || err.message)
         });
     }
 });
