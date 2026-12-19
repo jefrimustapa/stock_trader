@@ -43,8 +43,14 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if not secret:
         print("ERROR: PAPERCLIP_BRIDGE_SECRET is not set", file=sys.stderr)
         return 2
-    qs = urllib.parse.urlencode({"cycle_id": args.cycle_id, "agent": args.agent})
-    url = f"{args.base_url.rstrip('/')}/api/v1/agents/cycle-context?{qs}"
+    if args.url:
+        url = args.url
+    elif args.cycle_id and args.agent:
+        qs = urllib.parse.urlencode({"cycle_id": args.cycle_id, "agent": args.agent})
+        url = f"{args.base_url.rstrip('/')}/api/v1/agents/cycle-context?{qs}"
+    else:
+        print("ERROR: Provide --url or both --cycle-id and --agent", file=sys.stderr)
+        return 2
     status, payload = _http_json("GET", url, {"Authorization": f"Bearer {secret}"})
     out_text = json.dumps(payload, separators=(",", ":")) if isinstance(payload, dict) else str(payload)
     if args.out:
@@ -110,8 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_fetch = sub.add_parser("fetch", help="Fetch cycle-context JSON")
-    p_fetch.add_argument("--cycle-id", required=True)
-    p_fetch.add_argument("--agent", required=True)
+    p_fetch.add_argument("--url", default="")
+    p_fetch.add_argument("--cycle-id", default="")
+    p_fetch.add_argument("--agent", default="")
     p_fetch.add_argument("--base-url", default="http://mcp-bridge:8000")
     p_fetch.add_argument("--out", default="")
     p_fetch.set_defaults(func=cmd_fetch)

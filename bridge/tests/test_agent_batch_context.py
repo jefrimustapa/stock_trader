@@ -313,6 +313,13 @@ class TestAsyncWakeAndTradeCli(unittest.TestCase):
         import tempfile
         from scripts import trade_cli
 
+        # Missing args on fetch
+        with patch.dict(os.environ, {"PAPERCLIP_BRIDGE_SECRET": "sec"}, clear=True):
+            self.assertEqual(trade_cli.main(["fetch"]), 2)
+            with patch.object(trade_cli, "_http_json", return_value=(200, {"ok": True})) as m_get:
+                self.assertEqual(trade_cli.main(["fetch", "--url", "http://mcp-bridge:8000/api/v1/agents/cycle-context?cycle_id=C1&agent=tariq"]), 0)
+                self.assertEqual(m_get.call_args.args[1], "http://mcp-bridge:8000/api/v1/agents/cycle-context?cycle_id=C1&agent=tariq")
+
         # Missing secret
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(trade_cli.main(["fetch", "--cycle-id", "C1", "--agent", "tariq"]), 2)
