@@ -181,11 +181,43 @@ async def lifespan(app: FastAPI):
                 logger.error("Scheduled data retention loop error: %s", e)
             await asyncio.sleep(3600)
 
+    async def run_retrospective_loop():
+        """Generates post-session retrospective on weekdays at >= 16:05 America/New_York (05:05 MYT std)."""
+        last_generated_date: Optional[str] = None
+        while True:
+            try:
+                from datetime import datetime, timezone
+                from zoneinfo import ZoneInfo
+                from .agent_pipeline import get_agent_pipeline
+                ny_now = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
+                ny_date_str = ny_now.date().isoformat()
+                if (
+                    ny_now.weekday() < 5
+                    and (ny_now.hour, ny_now.minute) >= (16, 5)
+                    and last_generated_date != ny_date_str
+                ):
+                    pipeline = get_agent_pipeline()
+                    record = await asyncio.to_thread(pipeline.generate_session_retrospective, ny_date_str)
+                    last_generated_date = ny_date_str
+                    logger.info(
+                        "[Retrospective] Auto-generated %s: orders=%d gross=$%.2f fees=$%.2f net=$%.2f fee_drag=%.2f%%",
+                        ny_date_str,
+                        record.get("orders_count", 0),
+                        record.get("gross_pnl", 0.0),
+                        record.get("est_fees", 0.0),
+                        record.get("net_pnl", 0.0),
+                        record.get("fee_drag_pct", 0.0),
+                    )
+            except Exception as e:
+                logger.error("Scheduled retrospective loop error: %s", e)
+            await asyncio.sleep(60)
+
     heartbeat_task = asyncio.create_task(reconciler.run_heartbeat_loop())
     reconcile_task = asyncio.create_task(reconciler.run_reconciliation_loop())
     kline_cleanup_task = asyncio.create_task(run_kline_cleanup_loop())
     agent_pipeline_task = asyncio.create_task(run_agent_pipeline_loop())
     retention_task = asyncio.create_task(run_retention_loop())
+    retrospective_task = asyncio.create_task(run_retrospective_loop())
 
     app.state.background_tasks = {
         "heartbeat": heartbeat_task,
@@ -193,6 +225,7 @@ async def lifespan(app: FastAPI):
         "kline_cleanup": kline_cleanup_task,
         "agent_pipeline": agent_pipeline_task,
         "retention": retention_task,
+        "retrospective": retrospective_task,
     }
     app.state.ready = True
 
@@ -207,9 +240,10 @@ async def lifespan(app: FastAPI):
     kline_cleanup_task.cancel()
     agent_pipeline_task.cancel()
     retention_task.cancel()
+    retrospective_task.cancel()
     try:
         await asyncio.gather(
-            heartbeat_task, reconcile_task, kline_cleanup_task, agent_pipeline_task, retention_task,
+            heartbeat_task, reconcile_task, kline_cleanup_task, agent_pipeline_task, retention_task, retrospective_task,
             return_exceptions=True,
         )
     except Exception:

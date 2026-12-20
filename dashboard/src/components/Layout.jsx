@@ -34,6 +34,7 @@ import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import NewspaperIcon from '@mui/icons-material/Newspaper';
+import AssessmentIcon from '@mui/icons-material/Assessment';
 import { getMoomooTokens, moomooTokens } from '../theme';
 
 const SIDEBAR_WIDTH = 260;
@@ -42,6 +43,7 @@ export const navItems = [
   { id: 'overview', label: 'Overview & Metrics', shortLabel: 'Overview', subtitle: 'KPI & System Status', icon: <DashboardIcon sx={{ fontSize: 20 }} /> },
   { id: 'portfolio', label: 'Portfolio Holdings', shortLabel: 'Portfolio', subtitle: 'Buy Price & Current', icon: <AccountBalanceWalletIcon sx={{ fontSize: 20 }} /> },
   { id: 'analytics', label: 'P/L Analytics', shortLabel: 'Analytics', subtitle: 'Realized, Charts & Ledger', icon: <ShowChartIcon sx={{ fontSize: 20 }} /> },
+  { id: 'retrospective', label: 'Retrospective', shortLabel: 'Retro', subtitle: 'Gross vs Net & Fee Drag', icon: <AssessmentIcon sx={{ fontSize: 20 }} /> },
   { id: 'l0', label: 'L0: Screening & Watchlist', shortLabel: 'L0 Screener', subtitle: 'Funnel & Watchlist', icon: <FilterAltIcon sx={{ fontSize: 20 }} /> },
   { id: 'agents', label: 'L1–L4: Agent Team Activity', shortLabel: 'L1–L4 Agents', subtitle: 'Pipeline & Paper Trading', icon: <PsychologyIcon sx={{ fontSize: 20 }} /> },
   { id: 'news', label: 'News Explorer', shortLabel: 'News', subtitle: 'Multi-Source Search', icon: <NewspaperIcon sx={{ fontSize: 20 }} /> },

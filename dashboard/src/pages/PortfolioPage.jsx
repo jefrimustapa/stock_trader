@@ -278,6 +278,10 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     ? Number(closedTradesSummary.total_net_realized_pnl)
     : Number((totalGrossRealizedPl - totalRealizedFees).toFixed(2));
   const totalNetRealizedPlPct = Number(closedTradesSummary.total_net_realized_pnl_pct || 0);
+  const totalRealizedCostBasis = Number(closedTradesSummary.total_cost_basis || 0);
+  const realizedFeeDragPct = totalRealizedCostBasis > 0
+    ? Number(((totalRealizedFees / totalRealizedCostBasis) * 100).toFixed(2))
+    : 0;
   const isPositiveRealizedNet = totalNetRealizedPl >= 0;
   const todayNetUnrealizedPl = summary.today_net_unrealized_pl !== undefined
     ? Number(summary.today_net_unrealized_pl)
@@ -557,8 +561,8 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                   />
                 </Box>
               )}
-              <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.5, display: 'block' }}>
-                Gross: {formatCurrency(totalGrossRealizedPl, true)} | Fees: -${totalRealizedFees.toFixed(2)}
+              <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.5, display: 'block' }} data-testid="portfolio-realized-fee-drag">
+                Gross: {formatCurrency(totalGrossRealizedPl, true)} | Fees: -${totalRealizedFees.toFixed(2)} | Fee Drag: {realizedFeeDragPct.toFixed(2)}%
               </Typography>
               <Typography
                 variant="caption"

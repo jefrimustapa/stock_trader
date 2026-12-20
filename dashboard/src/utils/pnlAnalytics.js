@@ -228,6 +228,8 @@ export function computeKpis(trades = [], unrealizedData = {}) {
   }
 
   const totalTrades = list.length;
+  const grossRealizedPnl = netRealizedPnl + totalFees;
+  const feeDragPct = totalCostBasis > 0 ? (totalFees / totalCostBasis) * 100 : 0;
   const netRealizedPnlPct = totalCostBasis > 0 ? (netRealizedPnl / totalCostBasis) * 100 : 0;
   const winRate = totalTrades > 0 ? (winnersCount / totalTrades) * 100 : 0;
   const profitFactor =
@@ -246,8 +248,11 @@ export function computeKpis(trades = [], unrealizedData = {}) {
   const openPositionsCount = Number(unrealizedData?.position_count ?? 0);
 
   return {
+    grossRealizedPnl: Number(grossRealizedPnl.toFixed(2)),
     netRealizedPnl: Number(netRealizedPnl.toFixed(2)),
     netRealizedPnlPct: Number(netRealizedPnlPct.toFixed(2)),
+    totalCostBasis: Number(totalCostBasis.toFixed(2)),
+    feeDragPct: Number(feeDragPct.toFixed(2)),
     unrealizedPnl: Number.isFinite(unrealizedPnl) ? Number(unrealizedPnl.toFixed(2)) : 0,
     unrealizedPnlPct: Number.isFinite(unrealizedPnlPct) ? Number(unrealizedPnlPct.toFixed(2)) : 0,
     openPositionsCount: Number.isFinite(openPositionsCount) ? openPositionsCount : 0,
