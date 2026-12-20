@@ -16,7 +16,7 @@ class BVAValidator:
     - R4: $5.00 vs $4.99
     - R5: 1.00% vs 1.01% of ADV20
     - R6a: 09:44:59 vs 09:45:00 NY
-    - R6b: 15:44:59 vs 15:45:00 NY
+    - R6b: 14:44:59 vs 14:45:00 NY (DAY entry cutoff; 15:45 NY is mandatory time-exit)
     - R7: New UUID vs duplicate
     - R8: Kill switch latency < 3.0s
     """

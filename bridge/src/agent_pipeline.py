@@ -2001,7 +2001,7 @@ class AgentPipeline:
         3. PDT guard (< $25k, max 3 day trades; SWING multi-day overnight holding exempt)
         4. Penny stock filter (Price >= $5.00)
         5. Order volume <= 1.0% ADV20
-        6. Market time window: DAY [09:45 - 15:45 NY] vs SWING [09:30 - 16:00 NY]
+        6. Market time window: DAY [09:45 - 14:45 NY] vs SWING [09:30 - 16:00 NY]
         7. Idempotency key (UUIDv4)
         8. Manual kill switch & OpenD alive
         """
@@ -3085,6 +3085,139 @@ class AgentPipeline:
         order_req_payload = {k: v for k, v in order_req_data.items() if k != "take_profit_price"}
         order_req_obj = OrderRequest(**order_req_payload)
         client_order_id = order_req_data.get("client_order_id") or f"ORDER-{uuid.uuid4().hex[:8]}"
+        opend_status = client.get_connection_status() if hasattr(client, "get_connection_status") else "UNKNOWN"
+
+        def _reject_guardrail(reason: str) -> Dict[str, Any]:
+            logger.warning("Approved BUY order for %s blocked by backend guardrail: %s", symbol, reason)
+            return {
+                "success": False,
+                "order_id": None,
+                "client_order_id": client_order_id,
+                "symbol": symbol,
+                "quantity": order_req_obj.quantity,
+                "entry_price": order_req_obj.entry_price,
+                "status": "REJECTED",
+                "opend_status": opend_status,
+                "message": reason,
+            }
+
+        # Fail-closed backend guardrails for Paperclip-approved BUY orders (#122):
+        # 1) HardRulesEngine.validate_all() (incl. Rule 6 14:45 NY DAY cutoff, ADV20, price, risk, cap, PDT)
+        now_ny = datetime.now(NY_TZ)
+        if now_ny.tzinfo is None:
+            now_ny = now_ny.replace(tzinfo=NY_TZ)
+        else:
+            now_ny = now_ny.astimezone(NY_TZ)
+        trade_date = now_ny.strftime("%Y-%m-%d")
+
+        allocated_equity = None
+        try:
+            allocated_equity = self.get_max_buying_power_limit()
+        except Exception:
+            allocated_equity = None
+        raw_equity = candidate.get("account_equity") or allocated_equity or 0.0
+        try:
+            account_equity = float(raw_equity)
+        except (ValueError, TypeError):
+            account_equity = 0.0
+        if account_equity <= 0:
+            return _reject_guardrail("HARD_RULE_VIOLATION (EQUITY_UNVERIFIED): Account equity cannot be verified.")
+
+        effective_equity = min(account_equity, float(allocated_equity)) if (allocated_equity and allocated_equity > 0) else account_equity
+        market_data_cache: Optional[Dict[str, Any]] = None
+        if candidate.get("adv_20") is not None:
+            try:
+                market_data_cache = {symbol: {"adv_20": float(candidate["adv_20"])}}
+            except (ValueError, TypeError):
+                market_data_cache = None
+        if not market_data_cache:
+            try:
+                watchlist_path = getattr(BridgeConfig, "WATCHLIST_PATH", None)
+                if watchlist_path and Path(watchlist_path).exists():
+                    with open(watchlist_path, "r", encoding="utf-8") as wf:
+                        wl_data = json.load(wf)
+                    if isinstance(wl_data, dict):
+                        items = wl_data.get("watchlist") or wl_data.get("candidates")
+                    else:
+                        items = wl_data
+                    if isinstance(items, list):
+                        market_data_cache = {
+                            str(it.get("symbol", "")).strip(): it
+                            for it in items
+                            if isinstance(it, dict) and it.get("symbol")
+                        }
+            except Exception:
+                market_data_cache = None
+
+        try:
+            self.hard_rules_engine.validate_all(
+                order=order_req_obj,
+                account_equity=account_equity,
+                trade_date=trade_date,
+                current_equity=account_equity,
+                check_time_ny=now_ny,
+                market_data_cache=market_data_cache,
+                allocated_equity=allocated_equity,
+            )
+        except HardRuleViolation as hrv:
+            return _reject_guardrail(f"{hrv.rule_code}: {hrv.message}")
+        except Exception as exc:
+            return _reject_guardrail(f"HARD_RULE_ERROR: {exc}")
+
+        # 2) Combined scale-in exposure & risk check against effective equity (20% cap / 2.0% risk)
+        exposure = self._get_existing_symbol_exposure(symbol, candidate, order_req_obj.entry_price)
+        existing_val = float(exposure.get("existing_symbol_value", 0.0))
+        existing_risk = float(exposure.get("existing_symbol_risk", 0.0))
+        if existing_val <= 0.0 and hasattr(client, "query_positions"):
+            try:
+                held_pos_qty = 0
+                for pos in (client.query_positions() or []):
+                    if str(pos.get("code", "")).strip() == symbol:
+                        pos_qty = abs(int(pos.get("qty", 0)))
+                        if pos_qty > 0:
+                            held_pos_qty += pos_qty
+                            existing_val += round(pos_qty * order_req_obj.entry_price, 2)
+                if held_pos_qty > 0 and existing_risk <= 0.0:
+                    with self._get_connection() as conn:
+                        last_buy = conn.execute(
+                            """
+                            SELECT entry_price, stop_loss_price
+                            FROM paper_orders
+                            WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
+                            ORDER BY id DESC LIMIT 1
+                            """,
+                            (symbol,),
+                        ).fetchone()
+                    if last_buy and float(last_buy["stop_loss_price"] or 0.0) > 0:
+                        sl_px = float(last_buy["stop_loss_price"])
+                        ref_px = max(float(last_buy["entry_price"] or 0.0), order_req_obj.entry_price)
+                        existing_risk = round(max(0.0, ref_px - sl_px) * held_pos_qty, 2)
+            except Exception:
+                pass
+        new_notional = round(order_req_obj.entry_price * order_req_obj.quantity, 2)
+        new_risk = round(max(0.0, order_req_obj.entry_price - order_req_obj.stop_loss_price) * order_req_obj.quantity, 2)
+        combined_notional = round(existing_val + new_notional, 2)
+        combined_risk = round(existing_risk + new_risk, 2)
+        max_notional_cap = round(effective_equity * 0.20, 2)
+        max_risk_cap = round(effective_equity * 0.02, 2)
+        if combined_notional > max_notional_cap:
+            return _reject_guardrail(
+                f"COMBINED_POSITION_CAP: Combined notional ${combined_notional:.2f} exceeds 20% cap (${max_notional_cap:.2f})."
+            )
+        if combined_risk > max_risk_cap:
+            return _reject_guardrail(
+                f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds 2.0% cap (${max_risk_cap:.2f})."
+            )
+
+        # 3) Moomoo fee-drag & minimum notional gate
+        fee_gate = MoomooFeeModel.evaluate_fee_drag_gate(
+            entry_price=order_req_obj.entry_price,
+            target_price=float(take_profit_price),
+            quantity=order_req_obj.quantity,
+        )
+        if not fee_gate["passed"]:
+            return _reject_guardrail(f"FEE_DRAG_GATE: {fee_gate['reason']}")
+
         gateway_resp = client.submit_order(order_req_data)
         opend_status = client.get_connection_status()
         order_id = gateway_resp.get("order_id")
@@ -3446,14 +3579,23 @@ class AgentPipeline:
                             candidate=candidate,
                             mode=mode,
                         )
-                        order_id = order_result["order_id"]
-                        client_order_id = order_result["client_order_id"]
-                        conn.execute(
-                            "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
-                            (cycle_id,),
-                        )
-                    stage_reached = "L4_DISPATCH"
-                    final_decision = "APPROVED_FOR_EXECUTION"
+                        order_id = order_result.get("order_id")
+                        client_order_id = order_result.get("client_order_id")
+                        order_status = str(order_result.get("status") or "").upper()
+                        if order_result.get("success") is False or order_status in ("REJECTED", "FAILED", "CANCELLED"):
+                            stage_reached = "L3_RISK"
+                            reject_msg = order_result.get("message") or f"Order {order_status or 'REJECTED'}"
+                            final_decision = f"REJECTED_BACKEND_GUARDRAIL ({reject_msg})"
+                        else:
+                            conn.execute(
+                                "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
+                                (cycle_id,),
+                            )
+                            stage_reached = "L4_DISPATCH"
+                            final_decision = "APPROVED_FOR_EXECUTION"
+                    else:
+                        stage_reached = "L4_DISPATCH"
+                        final_decision = "APPROVED_FOR_EXECUTION"
 
             if delib_row is None:
                 conn.execute("""
@@ -3796,7 +3938,10 @@ class AgentPipeline:
             logger.warning("Error cancelling pending orders for %s: %s", symbol, c_err)
 
         opend_status = client.get_connection_status() if hasattr(client, "get_connection_status") else "CONNECTED"
-        gateway_resp = client.submit_order(order_data)
+        submit_payload = dict(order_data)
+        if reason == "EXIT_SENTINEL_DAY_TIME_EXIT":
+            submit_payload["order_type"] = "MARKET"
+        gateway_resp = client.submit_order(submit_payload)
         order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
         status_str = str(gateway_resp.get("status") or "REJECTED").upper()
 
@@ -3933,11 +4078,20 @@ class AgentPipeline:
             conn.commit()
 
     DAY_EOD_CUTOFF = time(15, 50, 0)
+    MARKET_CLOSE_TIME = time(16, 0, 0)
+
+    def _is_day_eod_flatten_window(self, now_ny: datetime) -> bool:
+        """Returns True only during active Mon-Fri regular-hours EOD flatten window [15:50, 16:00) NY."""
+        if now_ny.tzinfo is None:
+            current_ny = now_ny.replace(tzinfo=NY_TZ)
+        else:
+            current_ny = now_ny.astimezone(NY_TZ)
+        return current_ny.weekday() < 5 and (self.DAY_EOD_CUTOFF <= current_ny.time() < self.MARKET_CLOSE_TIME)
 
     def cancel_unfilled_day_orders(self, now_ny: Optional[datetime] = None) -> List[Dict[str, Any]]:
         """
-        Cancels all unfilled (PENDING/SUBMITTED) DAY-mode orders at or after the 15:50 NY EOD cutoff.
-        Never cancels SWING-mode orders.
+        Cancels all unfilled (PENDING/SUBMITTED) DAY-mode orders during the Mon-Fri [15:50, 16:00) NY EOD window.
+        Never cancels SWING-mode orders or runs after hours / on weekends.
         """
         current_ny = now_ny or datetime.now(NY_TZ)
         if current_ny.tzinfo is None:
@@ -3945,7 +4099,7 @@ class AgentPipeline:
         else:
             current_ny = current_ny.astimezone(NY_TZ)
 
-        if current_ny.time() < self.DAY_EOD_CUTOFF:
+        if not self._is_day_eod_flatten_window(current_ny):
             return []
 
         cancelled: List[Dict[str, Any]] = []
@@ -4029,8 +4183,8 @@ class AgentPipeline:
             current_ny = current_ny.astimezone(NY_TZ)
         default_mode = BridgeConfig.get_trading_mode() if enforce_mode_exit else getattr(self, "trading_mode", BridgeConfig.TRADING_MODE).upper()
 
-        # Hard EOD cutoff (15:50 NY): cancel any unfilled DAY orders before flattening open DAY positions.
-        if current_ny.time() >= self.DAY_EOD_CUTOFF:
+        # Hard EOD cutoff (Mon-Fri 15:50-16:00 NY): cancel any unfilled DAY orders before flattening open DAY positions.
+        if self._is_day_eod_flatten_window(current_ny):
             self.cancel_unfilled_day_orders(now_ny=current_ny)
 
         client = self.moomoo_client or get_moomoo_client()
@@ -4147,8 +4301,8 @@ class AgentPipeline:
                 if candidate_mode in ("DAY", "SWING"):
                     pos_mode = candidate_mode
 
-            # 0. Hard DAY EOD Time-Exit (15:50 America/New_York). Never auto-flattens SWING positions.
-            if pos_mode == "DAY" and current_ny.time() >= self.DAY_EOD_CUTOFF:
+            # 0. Hard DAY EOD Time-Exit (Mon-Fri 15:50-16:00 America/New_York). Never auto-flattens SWING positions or runs on weekends/after-hours.
+            if pos_mode == "DAY" and self._is_day_eod_flatten_window(current_ny):
                 if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
                     continue
                 logger.warning(

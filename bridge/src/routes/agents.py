@@ -210,6 +210,8 @@ def _build_danial_hard_rules_guide() -> Dict[str, Any]:
             "8_daily_drawdown_lt_3pct",
             "9_no_active_kill_switch_or_pause_buying",
             "10_stop_loss_valid_and_positive_rr",
+            "day_trading_window_0945_1445_ny",
+            "fee_drag_and_min_notional_gate",
         ],
     }
 

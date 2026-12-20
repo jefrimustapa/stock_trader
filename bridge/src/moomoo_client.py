@@ -2010,7 +2010,11 @@ class MoomooClient:
 
         side_raw = str(order_dict.get("order_side", "BUY")).strip().upper()
         trd_side = TrdSide.SELL if side_raw == "SELL" else (TrdSide.BUY if TrdSide else "BUY")
-        order_type = OrderType.NORMAL if OrderType else "NORMAL"
+        order_type_raw = str(order_dict.get("order_type") or "NORMAL").strip().upper()
+        if order_type_raw == "MARKET":
+            order_type = OrderType.MARKET if OrderType else "MARKET"
+        else:
+            order_type = OrderType.NORMAL if OrderType else "NORMAL"
         tif_raw = str(order_dict.get("time_in_force") or "DAY").strip().upper()
         tif_norm = "GTC" if tif_raw == "GTC" else "DAY"
         if TimeInForce is not None:
