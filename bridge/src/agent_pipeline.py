@@ -5946,7 +5946,7 @@ class AgentPipeline:
             try:
                 self.moomoo_client.close()
             except Exception as exc:
-                logger.warning("Error during combined scale-in broker position fallback for %s: %s", symbol, exc)
+                logger.warning("Error closing moomoo_client: %s", exc)
 
 
 # Module-level singleton
