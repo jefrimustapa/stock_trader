@@ -42,6 +42,12 @@ function formatUsd(val, showSign = false) {
   })}`;
 }
 
+function formatFeeUsd(val) {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num) || num === 0) return '$0.00';
+  return `-${formatUsd(Math.abs(num))}`;
+}
+
 function formatNyDateTime(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -225,7 +231,7 @@ export function RetrospectivePage() {
             value={generateDate}
             onChange={(e) => setGenerateDate(e.target.value)}
             inputProps={{ 'data-testid': 'retro-generate-date' }}
-            sx={{ minWidth: 165 }}
+            sx={{ minWidth: 165, mt: { xs: 0.75, sm: 0 } }}
           />
           <Button
             variant="contained"
@@ -292,8 +298,8 @@ export function RetrospectivePage() {
             <Grid item xs={12} sm={6} md={4} lg={2}>
               <Card data-testid="retro-kpi-gross" sx={{ height: '100%' }}>
                 <CardContent>
-                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                    GROSS P&amp;L ({selectedDate})
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }} noWrap display="block">
+                    GROSS P&amp;L
                   </Typography>
                   <Typography
                     variant="h6"
@@ -319,7 +325,7 @@ export function RetrospectivePage() {
                     EST. MOOMOO FEES
                   </Typography>
                   <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, color: sneatTokens.warning.main }}>
-                    -{formatUsd(estFees)}
+                    {formatFeeUsd(estFees)}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
                     Max BP: {formatUsd(maxBp)}
@@ -464,7 +470,7 @@ export function RetrospectivePage() {
                             {formatUsd(s.gross_pnl, true)}
                           </TableCell>
                           <TableCell align="right" sx={{ fontFamily: 'monospace' }}>
-                            -{formatUsd(s.est_fees)}
+                            {formatFeeUsd(s.est_fees)}
                           </TableCell>
                           <TableCell
                             align="right"
@@ -574,7 +580,7 @@ export function RetrospectivePage() {
                                 {formatUsd(row.gross_pnl, true)}
                               </TableCell>
                               <TableCell align="right" sx={{ fontFamily: 'monospace' }}>
-                                -{formatUsd(row.est_fees)}
+                                {formatFeeUsd(row.est_fees)}
                               </TableCell>
                               <TableCell
                                 align="right"
@@ -731,7 +737,7 @@ export function RetrospectivePage() {
                 <Accordion>
                   <AccordionSummary expandIcon={<ExpandMoreIcon />}>
                     <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-                      Raw Markdown Report (`summary_md`)
+                      Raw Markdown Report (summary_md)
                     </Typography>
                   </AccordionSummary>
                   <Divider />

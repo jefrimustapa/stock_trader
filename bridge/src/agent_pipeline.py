@@ -5081,7 +5081,16 @@ class AgentPipeline:
                     raw_actual_fee = b_ord.get("actual_fee")
                     if raw_actual_fee is None:
                         raw_actual_fee = b_ord.get("fee")
-                    b_actual_fee = float(raw_actual_fee) if raw_actual_fee is not None else None
+                    b_actual_fee: Optional[float] = None
+                    if raw_actual_fee is not None and str(raw_actual_fee).strip() != "":
+                        try:
+                            parsed_fee = float(raw_actual_fee)
+                            if math.isfinite(parsed_fee) and parsed_fee >= 0.0:
+                                b_actual_fee = round(parsed_fee, 4)
+                            else:
+                                logger.warning("Ignoring non-finite/negative broker fee for order %s: %r", b_id, raw_actual_fee)
+                        except (ValueError, TypeError):
+                            logger.warning("Ignoring unparseable broker fee for order %s: %r", b_id, raw_actual_fee)
 
                     if existing:
                         prev_dealt_qty = int(existing["dealt_qty"] or 0)
@@ -6457,7 +6466,7 @@ class AgentPipeline:
         ts_utc = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         target_date = (
             validate_trade_date(trade_date)
-            if trade_date
+            if trade_date is not None
             else ts_utc.astimezone(NY_TZ).date().isoformat()
         )
         with self._get_connection() as conn:

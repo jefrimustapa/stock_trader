@@ -245,6 +245,30 @@ class TestPipelineSchemaAndPersistence:
                 "actual_fee": 1.25,
                 "create_time": "2026-12-18 11:00:00",
             },
+            {
+                "order_id": "ORD-BADFEE",
+                "code": "US.BAD",
+                "trd_side": "BUY",
+                "qty": 1,
+                "price": 20.0,
+                "order_status": "FILLED_ALL",
+                "dealt_qty": 1,
+                "dealt_avg_price": 20.0,
+                "actual_fee": "N/A",
+                "create_time": "2026-12-18 11:05:00",
+            },
+            {
+                "order_id": "ORD-NANFEE",
+                "code": "US.NAN",
+                "trd_side": "BUY",
+                "qty": 1,
+                "price": 20.0,
+                "order_status": "FILLED_ALL",
+                "dealt_qty": 1,
+                "dealt_avg_price": 20.0,
+                "actual_fee": float("nan"),
+                "create_time": "2026-12-18 11:06:00",
+            },
         ]
         mock_client.query_history_orders.return_value = []
         pipeline.moomoo_client = mock_client
@@ -256,6 +280,8 @@ class TestPipelineSchemaAndPersistence:
             conn.row_factory = sqlite3.Row
             updated = dict(conn.execute("SELECT * FROM paper_orders WHERE order_id = 'ORD-1'").fetchone())
             imported = dict(conn.execute("SELECT * FROM paper_orders WHERE order_id = 'ORD-IMP'").fetchone())
+            bad_fee = dict(conn.execute("SELECT * FROM paper_orders WHERE order_id = 'ORD-BADFEE'").fetchone())
+            nan_fee = dict(conn.execute("SELECT * FROM paper_orders WHERE order_id = 'ORD-NANFEE'").fetchone())
 
         assert updated["entry_slippage"] == 0.05
         assert updated["estimated_fee"] is not None and updated["estimated_fee"] >= 0.99
@@ -265,6 +291,8 @@ class TestPipelineSchemaAndPersistence:
         assert imported["estimated_fee"] is not None and imported["estimated_fee"] >= 0.99
         assert imported["actual_fee"] == 1.25
         assert imported["max_buying_power_snapshot"] == 250.0
+        assert bad_fee["actual_fee"] is None
+        assert nan_fee["actual_fee"] is None
 
 
 class TestRetrospectiveApiRoutes:
@@ -285,10 +313,12 @@ class TestRetrospectiveApiRoutes:
                 resp = client.get("/api/v1/agents/retrospectives/2026-12-18")
                 assert resp.status_code == 404
 
-                # 400 invalid date
+                # 400 invalid date (including explicit empty string)
                 resp = client.get("/api/v1/agents/retrospectives/bad-date")
                 assert resp.status_code == 400
                 resp = client.post("/api/v1/agents/retrospectives/generate", json={"trade_date": "bad-date"})
+                assert resp.status_code == 400
+                resp = client.post("/api/v1/agents/retrospectives/generate", json={"trade_date": ""})
                 assert resp.status_code == 400
 
                 # Generate valid date
