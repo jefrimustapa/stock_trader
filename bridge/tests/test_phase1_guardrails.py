@@ -329,11 +329,12 @@ class TestPhase1Guardrails(unittest.TestCase):
             )
         with self.pipeline._get_connection() as conn:
             cyc = conn.execute(
-                "SELECT orders_placed FROM simulation_cycles WHERE cycle_id = 'CYC-TEST-1'"
+                "SELECT passed_l3, orders_placed FROM simulation_cycles WHERE cycle_id = 'CYC-TEST-1'"
             ).fetchone()
             delib = conn.execute(
                 "SELECT final_decision FROM agent_deliberations WHERE cycle_id = 'CYC-TEST-1' AND symbol = 'US.CBLL'"
             ).fetchone()
+        self.assertEqual(cyc["passed_l3"], 0)
         self.assertEqual(cyc["orders_placed"], 0)
         self.assertIsNotNone(delib)
         self.assertTrue(delib["final_decision"].startswith("REJECTED_BACKEND_GUARDRAIL"))
@@ -378,6 +379,32 @@ class TestPhase1Guardrails(unittest.TestCase):
         rules_text = " ".join(guide.get("rules", []))
         self.assertIn("1445", rules_text.replace(":", ""))
         self.assertIn("fee_drag", rules_text.lower())
+
+    def test_submit_approved_buy_rejects_extra_order_request_field_cleanly(self):
+        cand = self._seed_cycle_and_candidate(price=31.62)
+        order_req = {
+            "client_order_id": "ORD-EXTRA-1",
+            "symbol": "US.CBLL",
+            "quantity": 5,
+            "entry_price": 31.62,
+            "stop_loss_price": 30.16,
+            "order_side": "BUY",
+            "time_in_force": "DAY",
+            "trading_mode": "DAY",
+            "order_type": "MARKET",  # forbidden extra field on OrderRequest
+        }
+        res = self.pipeline._submit_approved_buy_order(
+            cycle_id="CYC-TEST-1",
+            symbol="US.CBLL",
+            order_req_data=order_req,
+            take_profit_price=35.0,
+            candidate=cand,
+            mode="DAY",
+        )
+        self.assertFalse(res["success"])
+        self.assertEqual(res["status"], "REJECTED")
+        self.assertIn("INVALID_ORDER_REQUEST", res["message"])
+        self.assertEqual(self.client.submitted_orders, [])
 
 
 if __name__ == "__main__":

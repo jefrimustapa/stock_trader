@@ -3082,10 +3082,9 @@ class AgentPipeline:
         if hasattr(client, "connect") and not client.is_connected():
             client.connect()
 
-        order_req_payload = {k: v for k, v in order_req_data.items() if k != "take_profit_price"}
-        order_req_obj = OrderRequest(**order_req_payload)
         client_order_id = order_req_data.get("client_order_id") or f"ORDER-{uuid.uuid4().hex[:8]}"
         opend_status = client.get_connection_status() if hasattr(client, "get_connection_status") else "UNKNOWN"
+        order_req_payload = {k: v for k, v in order_req_data.items() if k != "take_profit_price"}
 
         def _reject_guardrail(reason: str) -> Dict[str, Any]:
             logger.warning("Approved BUY order for %s blocked by backend guardrail: %s", symbol, reason)
@@ -3094,12 +3093,17 @@ class AgentPipeline:
                 "order_id": None,
                 "client_order_id": client_order_id,
                 "symbol": symbol,
-                "quantity": order_req_obj.quantity,
-                "entry_price": order_req_obj.entry_price,
+                "quantity": order_req_data.get("quantity", 0),
+                "entry_price": order_req_data.get("entry_price", 0.0),
                 "status": "REJECTED",
                 "opend_status": opend_status,
                 "message": reason,
             }
+
+        try:
+            order_req_obj = OrderRequest(**order_req_payload)
+        except Exception as exc:
+            return _reject_guardrail(f"INVALID_ORDER_REQUEST: {exc}")
 
         # Fail-closed backend guardrails for Paperclip-approved BUY orders (#122):
         # 1) HardRulesEngine.validate_all() (incl. Rule 6 14:45 NY DAY cutoff, ADV20, price, risk, cap, PDT)
@@ -3149,12 +3153,22 @@ class AgentPipeline:
             except Exception:
                 market_data_cache = None
 
+        broker_equity: Optional[float] = None
+        if hasattr(client, "get_account_equity"):
+            try:
+                eq_val = client.get_account_equity()
+                if eq_val is not None and float(eq_val) > 0:
+                    broker_equity = float(eq_val)
+            except Exception as exc:
+                logger.warning("Could not fetch broker equity for Rule 2 check on %s: %s", symbol, exc)
+        current_equity = broker_equity if broker_equity is not None else account_equity
+
         try:
             self.hard_rules_engine.validate_all(
                 order=order_req_obj,
                 account_equity=account_equity,
                 trade_date=trade_date,
-                current_equity=account_equity,
+                current_equity=current_equity,
                 check_time_ny=now_ny,
                 market_data_cache=market_data_cache,
                 allocated_equity=allocated_equity,
@@ -3192,8 +3206,8 @@ class AgentPipeline:
                         sl_px = float(last_buy["stop_loss_price"])
                         ref_px = max(float(last_buy["entry_price"] or 0.0), order_req_obj.entry_price)
                         existing_risk = round(max(0.0, ref_px - sl_px) * held_pos_qty, 2)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Error during combined scale-in broker position fallback for %s: %s", symbol, exc)
         new_notional = round(order_req_obj.entry_price * order_req_obj.quantity, 2)
         new_risk = round(max(0.0, order_req_obj.entry_price - order_req_obj.stop_loss_price) * order_req_obj.quantity, 2)
         combined_notional = round(existing_val + new_notional, 2)
@@ -3553,10 +3567,6 @@ class AgentPipeline:
                         final_decision,
                     )
                 else:
-                    conn.execute(
-                        "UPDATE simulation_cycles SET passed_l3 = passed_l3 + 1 WHERE cycle_id = ?",
-                        (cycle_id,),
-                    )
                     order_req_data = analysis.get("order_request")
                     if order_req_data:
                         tp_raw = haziq_data.get("take_profit_price") or order_req_data.get("take_profit_price")
@@ -3588,12 +3598,16 @@ class AgentPipeline:
                             final_decision = f"REJECTED_BACKEND_GUARDRAIL ({reject_msg})"
                         else:
                             conn.execute(
-                                "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
+                                "UPDATE simulation_cycles SET passed_l3 = passed_l3 + 1, orders_placed = orders_placed + 1 WHERE cycle_id = ?",
                                 (cycle_id,),
                             )
                             stage_reached = "L4_DISPATCH"
                             final_decision = "APPROVED_FOR_EXECUTION"
                     else:
+                        conn.execute(
+                            "UPDATE simulation_cycles SET passed_l3 = passed_l3 + 1 WHERE cycle_id = ?",
+                            (cycle_id,),
+                        )
                         stage_reached = "L4_DISPATCH"
                         final_decision = "APPROVED_FOR_EXECUTION"
 
@@ -5931,8 +5945,8 @@ class AgentPipeline:
         if self.moomoo_client is not None and hasattr(self.moomoo_client, "close"):
             try:
                 self.moomoo_client.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Error during combined scale-in broker position fallback for %s: %s", symbol, exc)
 
 
 # Module-level singleton
