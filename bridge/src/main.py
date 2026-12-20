@@ -153,16 +153,46 @@ async def lifespan(app: FastAPI):
 
             await asyncio.sleep(5)
 
+    async def run_retention_loop():
+        """Runs scheduled off-hours data retention cleanup at most once per UTC day."""
+        last_run_date = None
+        while True:
+            try:
+                from .config import BridgeConfig
+                from .agent_pipeline import get_agent_pipeline
+                from datetime import datetime, timezone
+                policy = BridgeConfig.get_retention_policy()
+                now_utc = datetime.now(timezone.utc)
+                today_str = now_utc.strftime("%Y-%m-%d")
+                if policy.get("retention_enabled") and last_run_date != today_str:
+                    pipeline = get_agent_pipeline()
+                    is_open, _ = pipeline.is_us_regular_trading_hours(check_broker_status=False)
+                    if not is_open:
+                        result = await asyncio.to_thread(pipeline.run_retention_cleanup, None, True)
+                        last_run_date = today_str
+                        logger.info(
+                            "[Retention] Scheduled off-hours cleanup done: delib=%d cycles=%d backups=%d vacuum=%s",
+                            result["deleted"]["deliberations"],
+                            result["deleted"]["cycles"],
+                            result["deleted"]["backup_files"],
+                            result["vacuum_status"],
+                        )
+            except Exception as e:
+                logger.error("Scheduled data retention loop error: %s", e)
+            await asyncio.sleep(3600)
+
     heartbeat_task = asyncio.create_task(reconciler.run_heartbeat_loop())
     reconcile_task = asyncio.create_task(reconciler.run_reconciliation_loop())
     kline_cleanup_task = asyncio.create_task(run_kline_cleanup_loop())
     agent_pipeline_task = asyncio.create_task(run_agent_pipeline_loop())
+    retention_task = asyncio.create_task(run_retention_loop())
 
     app.state.background_tasks = {
         "heartbeat": heartbeat_task,
         "reconcile": reconcile_task,
         "kline_cleanup": kline_cleanup_task,
         "agent_pipeline": agent_pipeline_task,
+        "retention": retention_task,
     }
     app.state.ready = True
 
@@ -176,8 +206,12 @@ async def lifespan(app: FastAPI):
     reconcile_task.cancel()
     kline_cleanup_task.cancel()
     agent_pipeline_task.cancel()
+    retention_task.cancel()
     try:
-        await asyncio.gather(heartbeat_task, reconcile_task, kline_cleanup_task, agent_pipeline_task, return_exceptions=True)
+        await asyncio.gather(
+            heartbeat_task, reconcile_task, kline_cleanup_task, agent_pipeline_task, retention_task,
+            return_exceptions=True,
+        )
     except Exception:
         pass
     logger.info("Bridge L4 Service shutdown complete.")

@@ -477,7 +477,9 @@ const SCREENER_CONFIG_LIMITS = {
     max_buying_power: { min: 50.0, max: 100000000.0, default: 100000.0 },
     agent_orders_per_page: { options: [5, 10, 25, 50], default: 10 },
     agent_dispatch_interval_seconds: { min: 10, max: 3600, default: 60 },
-    scan_interval_seconds: { min: 60, max: 3600, default: 300 }
+    scan_interval_seconds: { min: 60, max: 3600, default: 300 },
+    deliberations_retention_days: { min: 1, max: 365, default: 14 },
+    cycles_retention_days: { min: 1, max: 365, default: 30 }
 };
 
 let screenerDbInstance = null;
@@ -600,11 +602,31 @@ function getScreenerDb() {
             screenerDbInstance.exec("ALTER TABLE screener_config ADD COLUMN finnhub_api_key TEXT NOT NULL DEFAULT '';");
         }
 
+        // Migration check: allow_scale_in & data retention policy columns (Issue #123)
+        if (!tableCols.some(col => col.name === 'allow_scale_in')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN allow_scale_in INTEGER NOT NULL DEFAULT 1 CHECK (allow_scale_in IN (0, 1));');
+        }
+        if (!tableCols.some(col => col.name === 'retention_enabled')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN retention_enabled INTEGER NOT NULL DEFAULT 0 CHECK (retention_enabled IN (0, 1));');
+        }
+        if (!tableCols.some(col => col.name === 'deliberations_retention_days')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN deliberations_retention_days INTEGER NOT NULL DEFAULT 14 CHECK (deliberations_retention_days >= 1 AND deliberations_retention_days <= 365);');
+        }
+        if (!tableCols.some(col => col.name === 'cycles_retention_days')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN cycles_retention_days INTEGER NOT NULL DEFAULT 30 CHECK (cycles_retention_days >= 1 AND cycles_retention_days <= 365);');
+        }
+        if (!tableCols.some(col => col.name === 'keep_order_linked_deliberations')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN keep_order_linked_deliberations INTEGER NOT NULL DEFAULT 1 CHECK (keep_order_linked_deliberations IN (0, 1));');
+        }
+        if (!tableCols.some(col => col.name === 'prune_backup_files')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN prune_backup_files INTEGER NOT NULL DEFAULT 0 CHECK (prune_backup_files IN (0, 1));');
+        }
+
         const row = screenerDbInstance.prepare('SELECT * FROM screener_config WHERE id = 1').get();
         if (!row) {
             const initStmt = screenerDbInstance.prepare(`
-                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, updated_at, updated_by)
-                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 1000, 100000.0, 10, 0, 'DAY', 1, 60, 300, 0, ?, 'system')
+                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, updated_at, updated_by)
+                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 1000, 100000.0, 10, 0, 'DAY', 1, 60, 300, 0, 1, 0, 14, 30, 1, 0, ?, 'system')
             `);
             initStmt.run(new Date().toISOString());
         }
@@ -621,7 +643,7 @@ function maskSecretValue(val) {
 app.get('/api/screener/config', authenticateDashboard, (req, res) => {
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, finnhub_api_key, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!row) {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
@@ -643,6 +665,12 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
                 agent_dispatch_interval_seconds: Number(row.agent_dispatch_interval_seconds ?? 60),
                 scan_interval_seconds: Number(row.scan_interval_seconds ?? 300),
                 mode_exit_enforcement_enabled: Boolean(row.mode_exit_enforcement_enabled === 1),
+                allow_scale_in: row.allow_scale_in === undefined || row.allow_scale_in === null ? true : Number(row.allow_scale_in) !== 0,
+                retention_enabled: Boolean(row.retention_enabled === 1),
+                deliberations_retention_days: Number(row.deliberations_retention_days ?? 14),
+                cycles_retention_days: Number(row.cycles_retention_days ?? 30),
+                keep_order_linked_deliberations: row.keep_order_linked_deliberations === undefined || row.keep_order_linked_deliberations === null ? true : Number(row.keep_order_linked_deliberations) !== 0,
+                prune_backup_files: Boolean(row.prune_backup_files === 1),
                 finnhub_configured: Boolean(finnhubKey),
                 finnhub_key_masked: maskSecretValue(finnhubKey)
             },
@@ -691,7 +719,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         }
         const body = req.body;
         const db = getScreenerDb();
-        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, finnhub_api_key, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!current) {
             return res.status(500).json({ error: 'Original screener configuration not found' });
         }
@@ -710,12 +738,64 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         let newDispatchInterval = current.agent_dispatch_interval_seconds ?? 60;
         let newScanInterval = current.scan_interval_seconds ?? 300;
         let newModeExitEnforcement = current.mode_exit_enforcement_enabled ?? 0;
+        let newAllowScaleIn = current.allow_scale_in ?? 1;
+        let newRetentionEnabled = current.retention_enabled ?? 0;
+        let newDelibRetentionDays = current.deliberations_retention_days ?? 14;
+        let newCyclesRetentionDays = current.cycles_retention_days ?? 30;
+        let newKeepOrderLinked = current.keep_order_linked_deliberations ?? 1;
+        let newPruneBackups = current.prune_backup_files ?? 0;
 
         if (body.mode_exit_enforcement_enabled !== undefined) {
             if (typeof body.mode_exit_enforcement_enabled !== 'boolean') {
                 return res.status(400).json({ error: 'Invalid mode_exit_enforcement_enabled. Must be a boolean.' });
             }
             newModeExitEnforcement = body.mode_exit_enforcement_enabled ? 1 : 0;
+        }
+
+        if (body.allow_scale_in !== undefined) {
+            if (typeof body.allow_scale_in !== 'boolean') {
+                return res.status(400).json({ error: 'Invalid allow_scale_in. Must be a boolean.' });
+            }
+            newAllowScaleIn = body.allow_scale_in ? 1 : 0;
+        }
+
+        if (body.retention_enabled !== undefined) {
+            if (typeof body.retention_enabled !== 'boolean') {
+                return res.status(400).json({ error: 'Invalid retention_enabled. Must be a boolean.' });
+            }
+            newRetentionEnabled = body.retention_enabled ? 1 : 0;
+        }
+
+        if (body.deliberations_retention_days !== undefined) {
+            const parsed = parseStrictIntegerField(body.deliberations_retention_days, 'deliberations_retention_days');
+            if (parsed.error) return res.status(400).json({ error: parsed.error });
+            if (parsed.value < 1 || parsed.value > 365) {
+                return res.status(400).json({ error: 'deliberations_retention_days must be between 1 and 365.' });
+            }
+            newDelibRetentionDays = parsed.value;
+        }
+
+        if (body.cycles_retention_days !== undefined) {
+            const parsed = parseStrictIntegerField(body.cycles_retention_days, 'cycles_retention_days');
+            if (parsed.error) return res.status(400).json({ error: parsed.error });
+            if (parsed.value < 1 || parsed.value > 365) {
+                return res.status(400).json({ error: 'cycles_retention_days must be between 1 and 365.' });
+            }
+            newCyclesRetentionDays = parsed.value;
+        }
+
+        if (body.keep_order_linked_deliberations !== undefined) {
+            if (typeof body.keep_order_linked_deliberations !== 'boolean') {
+                return res.status(400).json({ error: 'Invalid keep_order_linked_deliberations. Must be a boolean.' });
+            }
+            newKeepOrderLinked = body.keep_order_linked_deliberations ? 1 : 0;
+        }
+
+        if (body.prune_backup_files !== undefined) {
+            if (typeof body.prune_backup_files !== 'boolean') {
+                return res.status(400).json({ error: 'Invalid prune_backup_files. Must be a boolean.' });
+            }
+            newPruneBackups = body.prune_backup_files ? 1 : 0;
         }
 
         if (body.trading_mode !== undefined) {
@@ -891,6 +971,12 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newDispatchInterval !== (current.agent_dispatch_interval_seconds ?? 60) ||
             newScanInterval !== (current.scan_interval_seconds ?? 300) ||
             newModeExitEnforcement !== (current.mode_exit_enforcement_enabled ?? 0) ||
+            newAllowScaleIn !== (current.allow_scale_in ?? 1) ||
+            newRetentionEnabled !== (current.retention_enabled ?? 0) ||
+            newDelibRetentionDays !== (current.deliberations_retention_days ?? 14) ||
+            newCyclesRetentionDays !== (current.cycles_retention_days ?? 30) ||
+            newKeepOrderLinked !== (current.keep_order_linked_deliberations ?? 1) ||
+            newPruneBackups !== (current.prune_backup_files ?? 0) ||
             newFinnhubKey !== currentFinnhubKey
         );
 
@@ -912,6 +998,12 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                     agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60,
                     scan_interval_seconds: current.scan_interval_seconds ?? 300,
                     mode_exit_enforcement_enabled: Boolean((current.mode_exit_enforcement_enabled ?? 0) === 1),
+                    allow_scale_in: (current.allow_scale_in ?? 1) !== 0,
+                    retention_enabled: Boolean((current.retention_enabled ?? 0) === 1),
+                    deliberations_retention_days: Number(current.deliberations_retention_days ?? 14),
+                    cycles_retention_days: Number(current.cycles_retention_days ?? 30),
+                    keep_order_linked_deliberations: (current.keep_order_linked_deliberations ?? 1) !== 0,
+                    prune_backup_files: Boolean((current.prune_backup_files ?? 0) === 1),
                     finnhub_configured: Boolean(currentFinnhubKey),
                     finnhub_key_masked: maskSecretValue(currentFinnhubKey)
                 },
@@ -939,6 +1031,12 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60,
             scan_interval_seconds: current.scan_interval_seconds ?? 300,
             mode_exit_enforcement_enabled: current.mode_exit_enforcement_enabled ?? 0,
+            allow_scale_in: current.allow_scale_in ?? 1,
+            retention_enabled: current.retention_enabled ?? 0,
+            deliberations_retention_days: current.deliberations_retention_days ?? 14,
+            cycles_retention_days: current.cycles_retention_days ?? 30,
+            keep_order_linked_deliberations: current.keep_order_linked_deliberations ?? 1,
+            prune_backup_files: current.prune_backup_files ?? 0,
             finnhub_api_key: currentFinnhubKey ? '[REDACTED]' : ''
         });
 
@@ -957,15 +1055,21 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             agent_dispatch_interval_seconds: newDispatchInterval,
             scan_interval_seconds: newScanInterval,
             mode_exit_enforcement_enabled: newModeExitEnforcement,
+            allow_scale_in: newAllowScaleIn,
+            retention_enabled: newRetentionEnabled,
+            deliberations_retention_days: newDelibRetentionDays,
+            cycles_retention_days: newCyclesRetentionDays,
+            keep_order_linked_deliberations: newKeepOrderLinked,
+            prune_backup_files: newPruneBackups,
             finnhub_api_key: newFinnhubKey ? '[REDACTED]' : ''
         });
 
         const updateStmt = db.prepare(`
             UPDATE screener_config
-            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, scan_interval_seconds = ?, mode_exit_enforcement_enabled = ?, finnhub_api_key = ?, updated_at = ?, updated_by = ?
+            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, scan_interval_seconds = ?, mode_exit_enforcement_enabled = ?, allow_scale_in = ?, retention_enabled = ?, deliberations_retention_days = ?, cycles_retention_days = ?, keep_order_linked_deliberations = ?, prune_backup_files = ?, finnhub_api_key = ?, updated_at = ?, updated_by = ?
             WHERE id = 1
         `);
-        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newScanInterval, newModeExitEnforcement, newFinnhubKey, now, user);
+        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newScanInterval, newModeExitEnforcement, newAllowScaleIn, newRetentionEnabled, newDelibRetentionDays, newCyclesRetentionDays, newKeepOrderLinked, newPruneBackups, newFinnhubKey, now, user);
         process.env.TRADING_MODE = newTradingMode;
 
         const auditStmt = db.prepare(`
@@ -991,6 +1095,12 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                 agent_dispatch_interval_seconds: newDispatchInterval,
                 scan_interval_seconds: newScanInterval,
                 mode_exit_enforcement_enabled: Boolean(newModeExitEnforcement === 1),
+                allow_scale_in: Boolean(newAllowScaleIn === 1),
+                retention_enabled: Boolean(newRetentionEnabled === 1),
+                deliberations_retention_days: newDelibRetentionDays,
+                cycles_retention_days: newCyclesRetentionDays,
+                keep_order_linked_deliberations: Boolean(newKeepOrderLinked === 1),
+                prune_backup_files: Boolean(newPruneBackups === 1),
                 finnhub_configured: Boolean(newFinnhubKey),
                 finnhub_key_masked: maskSecretValue(newFinnhubKey)
             },
@@ -1454,6 +1564,57 @@ app.get('/api/data', authenticateDashboard, async (req, res) => {
 });
 
 // Agent Coordination & Paper Trading Simulation Proxy Endpoints (HOM-291)
+app.get('/api/agents/retention/status', authenticateDashboard, async (req, res) => {
+    try {
+        if (!BRIDGE_SERVICE_TOKEN) {
+            return res.status(500).json({ error: 'Bridge service token is not configured' });
+        }
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/agents/retention/status`, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        const statusCode = err?.response?.status || 502;
+        return res.status(statusCode).json({ error: err?.response?.data?.detail || err.message || 'Failed to read retention status' });
+    }
+});
+
+app.post('/api/agents/retention/preview', authenticateDashboard, async (req, res) => {
+    try {
+        if (!BRIDGE_SERVICE_TOKEN) {
+            return res.status(500).json({ error: 'Bridge service token is not configured' });
+        }
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const bridgeRes = await axios.post(`${targetUrl}/api/v1/agents/retention/preview`, req.body || {}, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 30000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        const statusCode = err?.response?.status || 502;
+        return res.status(statusCode).json({ error: err?.response?.data?.detail || err.message || 'Failed to preview retention cleanup' });
+    }
+});
+
+app.post('/api/agents/retention/run', authenticateDashboard, async (req, res) => {
+    try {
+        if (!BRIDGE_SERVICE_TOKEN) {
+            return res.status(500).json({ error: 'Bridge service token is not configured' });
+        }
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const bridgeRes = await axios.post(`${targetUrl}/api/v1/agents/retention/run`, req.body || {}, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 120000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        const statusCode = err?.response?.status || 502;
+        return res.status(statusCode).json({ error: err?.response?.data?.detail || err.message || 'Failed to run retention cleanup' });
+    }
+});
+
 app.get('/api/agents/activity', authenticateDashboard, async (req, res) => {
     try {
         if (!BRIDGE_SERVICE_TOKEN) {

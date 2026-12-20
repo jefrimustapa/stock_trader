@@ -157,19 +157,43 @@ class HardRulesEngine:
             """, (trade_date, opening_equity, opening_equity))
             conn.commit()
 
-    def update_current_equity(self, trade_date: str, current_equity: float) -> None:
-        """Updates current equity and evaluates the 5% drawdown circuit breaker (Rule 2)."""
+    def ensure_daily_baseline(self, trade_date: str, live_equity: float) -> bool:
+        """
+        Initializes today's daily_baseline row once using INSERT OR IGNORE.
+        Never overwrites an existing opening_equity mid-day.
+        Returns True if a new row was created, False if it already existed or equity invalid.
+        """
+        if not trade_date or live_equity is None or float(live_equity) <= 0:
+            return False
+        equity = float(live_equity)
         with self._get_connection() as conn:
-            row = conn.execute("SELECT opening_equity FROM daily_baseline WHERE trade_date = ?", (trade_date,)).fetchone()
+            cur = conn.execute("""
+                INSERT OR IGNORE INTO daily_baseline (trade_date, opening_equity, current_equity, circuit_breaker_active)
+                VALUES (?, ?, ?, 0)
+            """, (trade_date, equity, equity))
+            conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    def update_current_equity(self, trade_date: str, current_equity: float) -> None:
+        """Updates current equity and latches the 5% drawdown circuit breaker (Rule 2)."""
+        if not trade_date or current_equity is None or float(current_equity) <= 0:
+            return
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT opening_equity, circuit_breaker_active FROM daily_baseline WHERE trade_date = ?",
+                (trade_date,),
+            ).fetchone()
             if row:
-                opening = row["opening_equity"]
-                drawdown_pct = ((opening - current_equity) / opening) * 100.0 if opening > 0 else 0.0
-                cb = 1 if drawdown_pct > 5.0 else 0
+                opening = float(row["opening_equity"])
+                existing_cb = 1 if int(row["circuit_breaker_active"] or 0) != 0 else 0
+                drawdown_pct = ((opening - float(current_equity)) / opening) * 100.0 if opening > 0 else 0.0
+                # Latch circuit breaker for the remainder of the trading day once breached.
+                cb = 1 if (existing_cb == 1 or drawdown_pct > 5.0) else 0
                 conn.execute("""
-                    UPDATE daily_baseline 
+                    UPDATE daily_baseline
                     SET current_equity = ?, circuit_breaker_active = ?
                     WHERE trade_date = ?
-                """, (current_equity, cb, trade_date))
+                """, (float(current_equity), cb, trade_date))
                 conn.commit()
 
     def get_circuit_breaker_status(self, trade_date: str) -> bool:

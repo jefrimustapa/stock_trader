@@ -350,10 +350,47 @@ class CloudScreener:
         Scoring: 40% Norm(52W_Prox) + 35% Norm(Tightness) + 25% Norm(RS_trend)
         """
         qualifying = []
+        setup_min_rvol = (
+            float(ScreenerConfig.MOM_MIN_RVOL)
+            if float(ScreenerConfig.MOM_MIN_RVOL) < float(ScreenerConfig.SETUP_MAX_RVOL)
+            else 0.50
+        )
         for s in stocks:
             symbol = str(s.get("symbol", "N/A"))
             change_pct = float(s.get("change_pct", 0.0))
-            rvol = float(s.get("rvol_15m", 1.0))
+            raw_rvol = s.get("rvol_15m")
+            if raw_rvol is None:
+                if funnel:
+                    funnel.dropped_reasons.append({
+                        "symbol": symbol,
+                        "stage": "LANE_SETUP",
+                        "reason": "RVOL_MISSING",
+                        "actual_value": None,
+                        "threshold": setup_min_rvol
+                    })
+                continue
+            try:
+                rvol = float(raw_rvol)
+            except (TypeError, ValueError):
+                if funnel:
+                    funnel.dropped_reasons.append({
+                        "symbol": symbol,
+                        "stage": "LANE_SETUP",
+                        "reason": "RVOL_INVALID",
+                        "actual_value": raw_rvol,
+                        "threshold": setup_min_rvol
+                    })
+                continue
+            if rvol < setup_min_rvol:
+                if funnel:
+                    funnel.dropped_reasons.append({
+                        "symbol": symbol,
+                        "stage": "LANE_SETUP",
+                        "reason": "RVOL_BELOW_MIN",
+                        "actual_value": rvol,
+                        "threshold": setup_min_rvol
+                    })
+                continue
             raw_dist_52w = s.get("dist_52w")
             if raw_dist_52w is None:
                 if funnel:

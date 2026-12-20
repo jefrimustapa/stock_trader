@@ -524,9 +524,19 @@ class AgentPipeline:
                     position_side TEXT NOT NULL,
                     high_water_mark REAL,
                     low_water_mark REAL,
+                    phase TEXT NOT NULL DEFAULT 'POST_TP1',
                     updated_at TEXT NOT NULL
                 )
             """)
+            wm_cols = [r["name"] for r in conn.execute("PRAGMA table_info(exit_sentinel_watermarks)").fetchall()]
+            if "phase" not in wm_cols:
+                conn.execute("ALTER TABLE exit_sentinel_watermarks ADD COLUMN phase TEXT NOT NULL DEFAULT 'POST_TP1'")
+
+            # Indexes for efficient retention pruning and dashboard queries
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_delib_timestamp ON agent_deliberations(timestamp)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_delib_cycle_id ON agent_deliberations(cycle_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_delib_order_id ON agent_deliberations(order_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_cycles_created_at ON simulation_cycles(created_at)")
 
             # Migration check: simulation_cycles columns
             sim_cols = [r["name"] for r in conn.execute("PRAGMA table_info(simulation_cycles)").fetchall()]
@@ -812,6 +822,327 @@ class AgentPipeline:
         When False, all L0-L4 buy, sell, and trading activities are halted.
         """
         return BridgeConfig.get_trading_enabled()
+
+    def get_allow_scale_in_status(self) -> bool:
+        """Reads allow_scale_in boolean from screener_config.sqlite."""
+        return BridgeConfig.get_allow_scale_in()
+
+    @staticmethod
+    def _is_tradable_position(pos: Dict[str, Any]) -> bool:
+        """Returns False if a broker position is flagged delisted or explicitly non-tradable."""
+        if not isinstance(pos, dict):
+            return False
+        if bool(pos.get("is_delisted")):
+            return False
+        if pos.get("is_tradable") is False:
+            return False
+        return True
+
+    def _collect_storage_stats(self) -> Dict[str, Any]:
+        """Collects agent_activity.sqlite (+ WAL/SHM) and backup file sizes under SHARED_DATA_DIR."""
+        shared_dir = BridgeConfig.SHARED_DATA_DIR
+        db_path = Path(self.db_path)
+
+        def _file_size(p: Path) -> int:
+            try:
+                return int(p.stat().st_size) if p.exists() and p.is_file() else 0
+            except OSError:
+                return 0
+
+        db_bytes = _file_size(db_path)
+        wal_bytes = _file_size(Path(f"{db_path}-wal"))
+        shm_bytes = _file_size(Path(f"{db_path}-shm"))
+
+        backup_files: List[Dict[str, Any]] = []
+        backup_total_bytes = 0
+        if shared_dir.exists():
+            try:
+                for entry in sorted(shared_dir.iterdir()):
+                    if not entry.is_file():
+                        continue
+                    name_lower = entry.name.lower()
+                    is_backup = (
+                        ".bak" in name_lower
+                        or ".backup" in name_lower
+                        or name_lower.endswith(".bak")
+                        or name_lower.endswith(".backup")
+                    )
+                    if not is_backup:
+                        continue
+                    st = entry.stat()
+                    size = int(st.st_size)
+                    backup_total_bytes += size
+                    backup_files.append({
+                        "name": entry.name,
+                        "size_bytes": size,
+                        "modified_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                    })
+            except OSError as e:
+                logger.warning("[Retention] Failed to scan backup files in %s: %s", shared_dir, e)
+
+        return {
+            "db_path": str(db_path),
+            "db_size_bytes": db_bytes,
+            "wal_size_bytes": wal_bytes,
+            "shm_size_bytes": shm_bytes,
+            "total_db_bytes": db_bytes + wal_bytes + shm_bytes,
+            "backup_count": len(backup_files),
+            "backup_total_bytes": backup_total_bytes,
+            "backup_files": backup_files,
+        }
+
+    def get_retention_status(self) -> Dict[str, Any]:
+        """Returns current retention policy, row counts, and DB/backup storage sizes."""
+        policy = BridgeConfig.get_retention_policy()
+        storage = self._collect_storage_stats()
+        counts = {
+            "deliberations_total": 0,
+            "deliberations_with_order": 0,
+            "cycles_total": 0,
+            "paper_orders_total": 0,
+            "watermarks_total": 0,
+        }
+        try:
+            with self._get_connection() as conn:
+                counts["deliberations_total"] = int(conn.execute("SELECT COUNT(*) FROM agent_deliberations").fetchone()[0])
+                counts["deliberations_with_order"] = int(
+                    conn.execute("SELECT COUNT(*) FROM agent_deliberations WHERE order_id IS NOT NULL AND TRIM(order_id) != ''").fetchone()[0]
+                )
+                counts["cycles_total"] = int(conn.execute("SELECT COUNT(*) FROM simulation_cycles").fetchone()[0])
+                counts["paper_orders_total"] = int(conn.execute("SELECT COUNT(*) FROM paper_orders").fetchone()[0])
+                counts["watermarks_total"] = int(conn.execute("SELECT COUNT(*) FROM exit_sentinel_watermarks").fetchone()[0])
+        except Exception as e:
+            logger.warning("[Retention] Failed to read row counts: %s", e)
+
+        return {
+            "policy": policy,
+            "storage": storage,
+            "counts": counts,
+        }
+
+    def _resolve_retention_params(self, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        policy = BridgeConfig.get_retention_policy()
+        if overrides:
+            if "deliberations_retention_days" in overrides and overrides["deliberations_retention_days"] is not None:
+                val = int(overrides["deliberations_retention_days"])
+                if val < 1 or val > 365:
+                    raise ValueError("deliberations_retention_days must be between 1 and 365")
+                policy["deliberations_retention_days"] = val
+            if "cycles_retention_days" in overrides and overrides["cycles_retention_days"] is not None:
+                val = int(overrides["cycles_retention_days"])
+                if val < 1 or val > 365:
+                    raise ValueError("cycles_retention_days must be between 1 and 365")
+                policy["cycles_retention_days"] = val
+            if "keep_order_linked_deliberations" in overrides and overrides["keep_order_linked_deliberations"] is not None:
+                policy["keep_order_linked_deliberations"] = bool(overrides["keep_order_linked_deliberations"])
+            if "prune_backup_files" in overrides and overrides["prune_backup_files"] is not None:
+                policy["prune_backup_files"] = bool(overrides["prune_backup_files"])
+        return policy
+
+    def _has_active_cycle(self) -> bool:
+        try:
+            with self._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM simulation_cycles WHERE status IN ('RUNNING', 'PENDING', 'IN_PROGRESS') LIMIT 1"
+                ).fetchone()
+                return row is not None
+        except Exception as e:
+            logger.warning("[Retention] Failed to check active cycle; fail-safe skipping VACUUM: %s", e)
+            return True
+
+    def preview_retention_cleanup(
+        self,
+        overrides: Optional[Dict[str, Any]] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Dry-run preview of rows and backup files eligible for retention cleanup."""
+        policy = self._resolve_retention_params(overrides)
+        now = now_utc or datetime.now(timezone.utc)
+        delib_cutoff = (now - timedelta(days=int(policy["deliberations_retention_days"]))).isoformat()
+        cycles_cutoff = (now - timedelta(days=int(policy["cycles_retention_days"]))).isoformat()
+        keep_orders = bool(policy["keep_order_linked_deliberations"])
+        prune_backups = bool(policy["prune_backup_files"])
+
+        with self._get_connection() as conn:
+            if keep_orders:
+                delib_count = int(conn.execute(
+                    """
+                    SELECT COUNT(*) FROM agent_deliberations
+                    WHERE timestamp < ? AND (order_id IS NULL OR TRIM(order_id) = '')
+                    """,
+                    (delib_cutoff,),
+                ).fetchone()[0])
+                preserved_orders = int(conn.execute(
+                    """
+                    SELECT COUNT(*) FROM agent_deliberations
+                    WHERE timestamp < ? AND (order_id IS NOT NULL AND TRIM(order_id) != '')
+                    """,
+                    (delib_cutoff,),
+                ).fetchone()[0])
+                cycle_count = int(conn.execute(
+                    """
+                    SELECT COUNT(*) FROM simulation_cycles c
+                    WHERE c.created_at < ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM agent_deliberations d
+                          WHERE d.cycle_id = c.cycle_id
+                            AND (d.timestamp >= ? OR (d.order_id IS NOT NULL AND TRIM(d.order_id) != ''))
+                      )
+                    """,
+                    (cycles_cutoff, delib_cutoff),
+                ).fetchone()[0])
+            else:
+                delib_count = int(conn.execute(
+                    "SELECT COUNT(*) FROM agent_deliberations WHERE timestamp < ?",
+                    (delib_cutoff,),
+                ).fetchone()[0])
+                preserved_orders = 0
+                cycle_count = int(conn.execute(
+                    """
+                    SELECT COUNT(*) FROM simulation_cycles c
+                    WHERE c.created_at < ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM agent_deliberations d
+                          WHERE d.cycle_id = c.cycle_id AND d.timestamp >= ?
+                      )
+                    """,
+                    (cycles_cutoff, delib_cutoff),
+                ).fetchone()[0])
+
+        eligible_backups: List[Dict[str, Any]] = []
+        backup_cutoff_ts = (now - timedelta(days=int(policy["cycles_retention_days"]))).timestamp()
+        storage = self._collect_storage_stats()
+        if prune_backups:
+            for bf in storage["backup_files"]:
+                bf_path = BridgeConfig.SHARED_DATA_DIR / bf["name"]
+                try:
+                    if bf_path.exists() and bf_path.stat().st_mtime < backup_cutoff_ts:
+                        eligible_backups.append(bf)
+                except OSError:
+                    continue
+
+        return {
+            "dry_run": True,
+            "policy": policy,
+            "cutoffs": {
+                "deliberations_before": delib_cutoff,
+                "cycles_before": cycles_cutoff,
+            },
+            "would_delete": {
+                "deliberations": delib_count,
+                "cycles": cycle_count,
+                "backup_files": len(eligible_backups),
+                "backup_bytes": sum(b["size_bytes"] for b in eligible_backups),
+                "backup_names": [b["name"] for b in eligible_backups],
+            },
+            "preserved_order_linked_deliberations": preserved_orders,
+            "storage": storage,
+        }
+
+    def run_retention_cleanup(
+        self,
+        overrides: Optional[Dict[str, Any]] = None,
+        run_vacuum: bool = True,
+        now_utc: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """
+        Executes retention cleanup safely:
+        1. Deletes expired agent_deliberations (preserving order_id rows if configured).
+        2. Deletes expired simulation_cycles with zero remaining deliberations.
+        3. Deletes expired backup files only when prune_backup_files is enabled.
+        4. Runs controlled VACUUM (autocommit, busy_timeout=5000) only when rows deleted and no active cycle.
+        """
+        policy = self._resolve_retention_params(overrides)
+        now = now_utc or datetime.now(timezone.utc)
+        delib_cutoff = (now - timedelta(days=int(policy["deliberations_retention_days"]))).isoformat()
+        cycles_cutoff = (now - timedelta(days=int(policy["cycles_retention_days"]))).isoformat()
+        keep_orders = bool(policy["keep_order_linked_deliberations"])
+        prune_backups = bool(policy["prune_backup_files"])
+        storage_before = self._collect_storage_stats()
+
+        deleted_delib = 0
+        deleted_cycles = 0
+        deleted_backups: List[str] = []
+        deleted_backup_bytes = 0
+
+        with self._get_connection() as conn:
+            if keep_orders:
+                cur = conn.execute(
+                    """
+                    DELETE FROM agent_deliberations
+                    WHERE timestamp < ? AND (order_id IS NULL OR TRIM(order_id) = '')
+                    """,
+                    (delib_cutoff,),
+                )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM agent_deliberations WHERE timestamp < ?",
+                    (delib_cutoff,),
+                )
+            deleted_delib = int(cur.rowcount or 0)
+
+            cur_cyc = conn.execute(
+                """
+                DELETE FROM simulation_cycles
+                WHERE created_at < ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM agent_deliberations d WHERE d.cycle_id = simulation_cycles.cycle_id
+                  )
+                """,
+                (cycles_cutoff,),
+            )
+            deleted_cycles = int(cur_cyc.rowcount or 0)
+            conn.commit()
+
+        if prune_backups:
+            backup_cutoff_ts = (now - timedelta(days=int(policy["cycles_retention_days"]))).timestamp()
+            for bf in storage_before["backup_files"]:
+                bf_path = BridgeConfig.SHARED_DATA_DIR / bf["name"]
+                try:
+                    if bf_path.exists() and bf_path.stat().st_mtime < backup_cutoff_ts:
+                        sz = int(bf_path.stat().st_size)
+                        bf_path.unlink()
+                        deleted_backups.append(bf["name"])
+                        deleted_backup_bytes += sz
+                except OSError as e:
+                    logger.warning("[Retention] Failed to delete backup %s: %s", bf_path, e)
+
+        vacuum_status = "skipped_disabled"
+        if run_vacuum:
+            if deleted_delib == 0 and deleted_cycles == 0:
+                vacuum_status = "skipped_no_deletions"
+            elif self._has_active_cycle():
+                vacuum_status = "skipped_active_cycle"
+            else:
+                v_conn = None
+                try:
+                    v_conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+                    v_conn.execute("PRAGMA busy_timeout = 5000")
+                    v_conn.execute("VACUUM")
+                    vacuum_status = "completed"
+                except sqlite3.OperationalError as e:
+                    logger.warning("[Retention] VACUUM skipped due to SQLite lock/error: %s", e)
+                    vacuum_status = "skipped_busy"
+                finally:
+                    if v_conn is not None:
+                        v_conn.close()
+
+        storage_after = self._collect_storage_stats()
+        return {
+            "dry_run": False,
+            "policy": policy,
+            "deleted": {
+                "deliberations": deleted_delib,
+                "cycles": deleted_cycles,
+                "backup_files": len(deleted_backups),
+                "backup_bytes": deleted_backup_bytes,
+                "backup_names": deleted_backups,
+            },
+            "vacuum_status": vacuum_status,
+            "storage_before": storage_before,
+            "storage_after": storage_after,
+            "reclaimed_db_bytes": max(0, storage_before["total_db_bytes"] - storage_after["total_db_bytes"]),
+        }
 
     # =========================================================================
     # L1: Tariq (Technical Analyst)
@@ -2754,6 +3085,12 @@ class AgentPipeline:
             client.connect()
         trade_date = now_ny.strftime("%Y-%m-%d")
         broker_equity = client.get_account_equity()
+        if broker_equity is not None and float(broker_equity) > 0:
+            try:
+                self.hard_rules_engine.ensure_daily_baseline(trade_date, float(broker_equity))
+                self.hard_rules_engine.update_current_equity(trade_date, float(broker_equity))
+            except Exception as bl_err:
+                logger.warning("[DailyBaseline] Failed to sync daily_baseline for %s: %s", trade_date, bl_err)
         baseline_equity = self.hard_rules_engine.get_verified_equity(trade_date, fallback=None)
         raw_equity = broker_equity or baseline_equity or 100000.0
 
@@ -2777,7 +3114,11 @@ class AgentPipeline:
 
         cycle_candidates: List[Dict[str, Any]] = []
         watchlist_candidates_count = 0
-        monitored_positions_count = len(held_positions_dict)
+        monitored_positions_count = sum(
+            1 for p in held_positions_dict.values() if self._is_tradable_position(p)
+        )
+        allow_scale_in_enabled = self.get_allow_scale_in_status()
+        min_rvol_threshold = BridgeConfig.get_min_rvol()
 
         if candidates is None:
             raw_watchlist = self.load_watchlist_candidates(max_candidates=None)
@@ -2796,6 +3137,29 @@ class AgentPipeline:
                     sym = str(cand.get("symbol", "")).strip()
                     if not sym:
                         continue
+                    # Enforce fail-closed rvol_15m >= min_rvol gate on DAY BUY entries.
+                    if mode == "DAY":
+                        raw_rvol = cand.get("rvol_15m")
+                        if raw_rvol is None:
+                            logger.warning(
+                                "[Dispatcher] Blocking DAY BUY candidate %s: rvol_15m missing (min_rvol=%.2f).",
+                                sym, min_rvol_threshold,
+                            )
+                            continue
+                        try:
+                            cand_rvol = float(raw_rvol)
+                        except (TypeError, ValueError):
+                            logger.warning(
+                                "[Dispatcher] Blocking DAY BUY candidate %s: invalid rvol_15m=%r (min_rvol=%.2f).",
+                                sym, raw_rvol, min_rvol_threshold,
+                            )
+                            continue
+                        if not math.isfinite(cand_rvol) or cand_rvol < min_rvol_threshold:
+                            logger.warning(
+                                "[Dispatcher] Blocking DAY BUY candidate %s: rvol_15m=%.2f < min_rvol=%.2f (or non-finite).",
+                                sym, cand_rvol, min_rvol_threshold,
+                            )
+                            continue
                     seen_symbols.add(sym)
                     cand_copy = dict(cand)
                     cand_copy["trading_mode"] = mode
@@ -2815,7 +3179,7 @@ class AgentPipeline:
                         cand_copy["nominal_price"] = b_nominal
                         if not cand_copy.get("price") or float(cand_copy.get("price") or 0.0) <= 0:
                             cand_copy["price"] = live_price
-                        cand_copy["allow_scale_in"] = True
+                        cand_copy["allow_scale_in"] = allow_scale_in_enabled
                     else:
                         cand_copy["is_held"] = False
                     cycle_candidates.append(cand_copy)
@@ -4053,16 +4417,29 @@ class AgentPipeline:
             logger.warning("[Reconciliation] Cancelled %d legacy phantom FILLED row(s).", cur.rowcount)
         return cur.rowcount or 0
 
-    def _update_chandelier_watermark(self, symbol: str, is_short: bool, current_price: float) -> Tuple[float, float]:
-        """Persists and returns (high_water_mark, low_water_mark) per symbol for Chandelier Trailing."""
+    def _update_chandelier_watermark(
+        self,
+        symbol: str,
+        is_short: bool,
+        current_price: float,
+        phase: str = "POST_TP1",
+    ) -> Tuple[float, float]:
+        """
+        Persists and returns (high_water_mark, low_water_mark) per symbol.
+        Resets watermark on transition from PRE_TP1 -> POST_TP1 so pre-TP1 spikes
+        cannot prematurely trigger the post-TP1 Chandelier trailing exit.
+        """
         side = "SHORT" if is_short else "LONG"
+        norm_phase = "POST_TP1" if str(phase).upper() == "POST_TP1" else "PRE_TP1"
         now_iso = datetime.now(timezone.utc).isoformat()
         with self._get_connection() as conn:
             row = conn.execute(
-                "SELECT position_side, high_water_mark, low_water_mark FROM exit_sentinel_watermarks WHERE symbol = ?",
+                "SELECT position_side, high_water_mark, low_water_mark, phase FROM exit_sentinel_watermarks WHERE symbol = ?",
                 (symbol,),
             ).fetchone()
-            if row and row["position_side"] == side:
+            same_side = bool(row and row["position_side"] == side)
+            prev_phase = str(row["phase"] or "POST_TP1").upper() if row else None
+            if same_side and prev_phase == norm_phase:
                 prev_hwm = float(row["high_water_mark"]) if row["high_water_mark"] is not None else current_price
                 prev_lwm = float(row["low_water_mark"]) if row["low_water_mark"] is not None else current_price
                 hwm = max(prev_hwm, current_price)
@@ -4072,15 +4449,16 @@ class AgentPipeline:
                 lwm = current_price
             conn.execute(
                 """
-                INSERT INTO exit_sentinel_watermarks (symbol, position_side, high_water_mark, low_water_mark, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO exit_sentinel_watermarks (symbol, position_side, high_water_mark, low_water_mark, phase, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(symbol) DO UPDATE SET
                     position_side = excluded.position_side,
                     high_water_mark = excluded.high_water_mark,
                     low_water_mark = excluded.low_water_mark,
+                    phase = excluded.phase,
                     updated_at = excluded.updated_at
                 """,
-                (symbol, side, hwm, lwm, now_iso),
+                (symbol, side, hwm, lwm, norm_phase, now_iso),
             )
             conn.commit()
         return hwm, lwm
@@ -4090,6 +4468,20 @@ class AgentPipeline:
         with self._get_connection() as conn:
             conn.execute("DELETE FROM exit_sentinel_watermarks WHERE symbol = ?", (symbol,))
             conn.commit()
+
+    def _prune_stale_watermarks(self, active_symbols: set) -> int:
+        """Deletes watermark rows for symbols no longer present in active broker positions."""
+        with self._get_connection() as conn:
+            if not active_symbols:
+                cur = conn.execute("DELETE FROM exit_sentinel_watermarks")
+            else:
+                placeholders = ",".join("?" for _ in active_symbols)
+                cur = conn.execute(
+                    f"DELETE FROM exit_sentinel_watermarks WHERE symbol NOT IN ({placeholders})",
+                    tuple(sorted(active_symbols)),
+                )
+            conn.commit()
+            return int(cur.rowcount or 0)
 
     DAY_EOD_CUTOFF = time(15, 50, 0)
     MARKET_CLOSE_TIME = time(16, 0, 0)
@@ -4232,12 +4624,14 @@ class AgentPipeline:
                         "cost_price": row["entry_price"]
                     })
 
+        active_open_symbols = set()
         for pos in positions:
             symbol = str(pos.get("code", "")).strip()
             qty = int(pos.get("qty", 0))
             current_price, cost_price, _ = _extract_position_prices(pos)
             if qty == 0 or not symbol:
                 continue
+            active_open_symbols.add(symbol)
 
             is_short = qty < 0
             abs_qty = abs(qty)
@@ -4351,9 +4745,13 @@ class AgentPipeline:
 
             tp1_hit = (tp1_row is not None)
 
+            if not tp1_hit and current_price and current_price > 0:
+                # Track PRE_TP1 watermark for observability without affecting POST_TP1 Chandelier stop
+                self._update_chandelier_watermark(symbol, is_short, current_price, phase="PRE_TP1")
+
             # 1. Chandelier Trailing Exit / Break-Even Defense (Post-TP1)
             if tp1_hit:
-                hwm, lwm = self._update_chandelier_watermark(symbol, is_short, current_price)
+                hwm, lwm = self._update_chandelier_watermark(symbol, is_short, current_price, phase="POST_TP1")
                 if is_short:
                     trailing_stop = min(cost_price, round(lwm + (2.0 * atr), 2))
                     trailing_triggered = current_price >= trailing_stop
@@ -4492,6 +4890,13 @@ class AgentPipeline:
                 )
                 self._clear_chandelier_watermark(symbol)
                 exits_executed.append(res)
+
+        try:
+            pruned_wm = self._prune_stale_watermarks(active_open_symbols)
+            if pruned_wm > 0:
+                logger.info("[L4 Exit Sentinel] Pruned %d stale watermark row(s).", pruned_wm)
+        except Exception as wm_err:
+            logger.warning("[L4 Exit Sentinel] Failed to prune stale watermarks: %s", wm_err)
 
         return exits_executed
 
@@ -4849,7 +5254,10 @@ class AgentPipeline:
         watchlist_count = len(raw_watchlist)
         client = self.moomoo_client or get_moomoo_client()
         active_positions = client.query_positions() if (hasattr(client, "is_connected") and client.is_connected()) else []
-        held_count = len([p for p in active_positions if int(p.get("qty", 0)) > 0])
+        held_count = len([
+            p for p in active_positions
+            if int(p.get("qty", 0)) > 0 and self._is_tradable_position(p)
+        ])
 
         with self._get_connection() as conn:
             cycles_cursor = conn.execute("""

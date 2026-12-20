@@ -21,6 +21,7 @@ import {
   Select,
   MenuItem,
   FormControl,
+  Tooltip,
 } from '@mui/material';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -173,6 +174,13 @@ export function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [togglingTrading, setTogglingTrading] = useState(false);
   const [togglingModeExit, setTogglingModeExit] = useState(false);
+  const [togglingScaleIn, setTogglingScaleIn] = useState(false);
+  const [retentionStatus, setRetentionStatus] = useState(null);
+  const [retentionLoading, setRetentionLoading] = useState(false);
+  const [retentionSaving, setRetentionSaving] = useState(false);
+  const [retentionRunning, setRetentionRunning] = useState(false);
+  const [retentionPreview, setRetentionPreview] = useState(null);
+  const [retentionResult, setRetentionResult] = useState(null);
   const [tradingEnabled, setTradingEnabled] = useState(true);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -619,6 +627,172 @@ export function SettingsPage({
       setErrorMsg('Network error while updating mode exit enforcement setting.');
     } finally {
       setTogglingModeExit(false);
+    }
+  };
+
+  const handleToggleAllowScaleIn = async (event) => {
+    const nextEnabled = Boolean(event?.target?.checked);
+    try {
+      setTogglingScaleIn(true);
+      setErrorMsg('');
+      setSuccessMsg('');
+      const res = await apiFetch('/api/screener/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allow_scale_in: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.config) {
+        setConfig(data.config);
+        setOriginalConfig(data.config);
+        setSuccessMsg(
+          nextEnabled
+            ? 'Scale-in enabled: pipeline may add to existing held positions.'
+            : 'Scale-in disabled: pipeline will not add to existing held positions.'
+        );
+        if (onRefresh) onRefresh();
+      } else {
+        setErrorMsg(data.error || 'Failed to update allow_scale_in setting.');
+      }
+    } catch (err) {
+      setErrorMsg('Network error while updating allow_scale_in setting.');
+    } finally {
+      setTogglingScaleIn(false);
+    }
+  };
+
+  const formatBytes = (bytes) => {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const idx = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+    return `${(n / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+  };
+
+  const fetchRetentionStatus = useCallback(async () => {
+    try {
+      setRetentionLoading(true);
+      const res = await apiFetch('/api/agents/retention/status');
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setRetentionStatus(data);
+      } else {
+        setErrorMsg(data.error || 'Failed to load data retention status.');
+      }
+    } catch (err) {
+      setErrorMsg(err?.message || 'Network error while loading data retention status.');
+    } finally {
+      setRetentionLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 3) {
+      fetchRetentionStatus();
+    }
+  }, [activeTab, fetchRetentionStatus]);
+
+  const handleSaveRetentionPolicy = async () => {
+    const delibDays = Number(config.deliberations_retention_days ?? 14);
+    const cyclesDays = Number(config.cycles_retention_days ?? 30);
+    if (!Number.isInteger(delibDays) || delibDays < 1 || delibDays > 365) {
+      setErrorMsg('Deliberations retention days must be an integer between 1 and 365.');
+      return;
+    }
+    if (!Number.isInteger(cyclesDays) || cyclesDays < 1 || cyclesDays > 365) {
+      setErrorMsg('Cycles retention days must be an integer between 1 and 365.');
+      return;
+    }
+    try {
+      setRetentionSaving(true);
+      setErrorMsg('');
+      setSuccessMsg('');
+      const res = await apiFetch('/api/screener/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          retention_enabled: Boolean(config.retention_enabled),
+          deliberations_retention_days: delibDays,
+          cycles_retention_days: cyclesDays,
+          keep_order_linked_deliberations: config.keep_order_linked_deliberations !== false,
+          prune_backup_files: Boolean(config.prune_backup_files),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      if (data.config) {
+        setConfig(data.config);
+        setOriginalConfig(data.config);
+      }
+      setSuccessMsg('Data retention policy saved.');
+      fetchRetentionStatus();
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setErrorMsg('Failed to save data retention policy: ' + err.message);
+    } finally {
+      setRetentionSaving(false);
+    }
+  };
+
+  const handlePreviewRetention = async () => {
+    try {
+      setRetentionRunning(true);
+      setErrorMsg('');
+      setRetentionResult(null);
+      const res = await apiFetch('/api/agents/retention/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deliberations_retention_days: Number(config.deliberations_retention_days ?? 14),
+          cycles_retention_days: Number(config.cycles_retention_days ?? 30),
+          keep_order_linked_deliberations: config.keep_order_linked_deliberations !== false,
+          prune_backup_files: Boolean(config.prune_backup_files),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setRetentionPreview(data);
+    } catch (err) {
+      setErrorMsg('Failed to preview retention cleanup: ' + err.message);
+    } finally {
+      setRetentionRunning(false);
+    }
+  };
+
+  const handleRunRetentionCleanup = async () => {
+    try {
+      setRetentionRunning(true);
+      setErrorMsg('');
+      setSuccessMsg('');
+      const res = await apiFetch('/api/agents/retention/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deliberations_retention_days: Number(config.deliberations_retention_days ?? 14),
+          cycles_retention_days: Number(config.cycles_retention_days ?? 30),
+          keep_order_linked_deliberations: config.keep_order_linked_deliberations !== false,
+          prune_backup_files: Boolean(config.prune_backup_files),
+          run_vacuum: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setRetentionResult(data);
+      setRetentionPreview(null);
+      setSuccessMsg(
+        `Cleanup finished: ${data?.deleted?.deliberations ?? 0} deliberations, ${data?.deleted?.cycles ?? 0} cycles, ${data?.deleted?.backup_files ?? 0} backups removed (VACUUM: ${data?.vacuum_status || 'n/a'}).`
+      );
+      fetchRetentionStatus();
+    } catch (err) {
+      setErrorMsg('Failed to run retention cleanup: ' + err.message);
+    } finally {
+      setRetentionRunning(false);
     }
   };
 
@@ -1155,6 +1329,239 @@ export function SettingsPage({
                 </CardContent>
               </Card>
             </Grid>
+
+            <Grid item xs={12}>
+              <Card id="card-data-retention-policy" sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
+                <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1, mb: 2 }}>
+                    <Box>
+                      <Typography variant="h6" sx={CARD_TITLE_SX}>
+                        Data Retention Policy
+                      </Typography>
+                      <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
+                        Manage growth of <code>agent_activity.sqlite</code> and old backups under <code>shared_data</code>. Scheduled cleanup runs off-hours only.
+                      </Typography>
+                    </Box>
+                    <Button
+                      id="btn-retention-refresh"
+                      variant="outlined"
+                      size="small"
+                      disabled={retentionLoading}
+                      onClick={fetchRetentionStatus}
+                      sx={ACTION_BUTTON_SX}
+                    >
+                      {retentionLoading ? 'Refreshing...' : 'Refresh Sizes'}
+                    </Button>
+                  </Box>
+
+                  <Grid container spacing={2} sx={{ mb: 2.5 }}>
+                    <Grid item xs={12} sm={4}>
+                      <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <Typography variant="caption" color="text.secondary">Activity DB Size (incl. WAL/SHM)</Typography>
+                          <Tooltip title="Combined disk size of agent_activity.sqlite plus its SQLite WAL (-wal) and shared-memory (-shm) files.">
+                            <InfoOutlinedIcon sx={{ fontSize: 14, color: 'text.secondary', cursor: 'help' }} />
+                          </Tooltip>
+                        </Box>
+                        <Typography id="retention-db-size" variant="subtitle1" sx={{ fontWeight: 700 }}>
+                          {retentionStatus ? formatBytes(retentionStatus.storage?.total_db_bytes) : '—'}
+                        </Typography>
+                      </Paper>
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <Typography variant="caption" color="text.secondary">Backup Files ({retentionStatus?.storage?.backup_count ?? 0})</Typography>
+                          <Tooltip title="Count and total size of .bak and .backup files stored in shared_data.">
+                            <InfoOutlinedIcon sx={{ fontSize: 14, color: 'text.secondary', cursor: 'help' }} />
+                          </Tooltip>
+                        </Box>
+                        <Typography id="retention-backup-size" variant="subtitle1" sx={{ fontWeight: 700 }}>
+                          {retentionStatus ? formatBytes(retentionStatus.storage?.backup_total_bytes) : '—'}
+                        </Typography>
+                      </Paper>
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <Typography variant="caption" color="text.secondary">Rows (Delib / Cycles / Orders)</Typography>
+                          <Tooltip title="Live row counts for agent_deliberations, simulation_cycles, and paper_orders. paper_orders are never deleted by retention cleanup.">
+                            <InfoOutlinedIcon sx={{ fontSize: 14, color: 'text.secondary', cursor: 'help' }} />
+                          </Tooltip>
+                        </Box>
+                        <Typography id="retention-row-counts" variant="subtitle1" sx={{ fontWeight: 700 }}>
+                          {retentionStatus
+                            ? `${retentionStatus.counts?.deliberations_total ?? 0} / ${retentionStatus.counts?.cycles_total ?? 0} / ${retentionStatus.counts?.paper_orders_total ?? 0}`
+                            : '—'}
+                        </Typography>
+                      </Paper>
+                    </Grid>
+                  </Grid>
+
+                  <Grid container spacing={2} sx={{ mb: 2 }}>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        id="input-deliberations-retention-days"
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Deliberations Retention (days)"
+                        helperText="Deletes agent_deliberations reasoning rows older than N days (1–365). Order-linked rows stay protected when enabled below."
+                        inputProps={{ min: 1, max: 365 }}
+                        value={config.deliberations_retention_days ?? 14}
+                        onChange={(e) => setConfig((prev) => ({ ...prev, deliberations_retention_days: e.target.value }))}
+                      />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        id="input-cycles-retention-days"
+                        fullWidth
+                        size="small"
+                        type="number"
+                        label="Cycles & Backups Retention (days)"
+                        helperText="Deletes simulation_cycles with no remaining deliberations, and expired .bak/.backup files (if pruning is enabled), older than N days (1–365)."
+                        inputProps={{ min: 1, max: 365 }}
+                        value={config.cycles_retention_days ?? 30}
+                        onChange={(e) => setConfig((prev) => ({ ...prev, cycles_retention_days: e.target.value }))}
+                      />
+                    </Grid>
+                  </Grid>
+
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 2 }}>
+                    <Box>
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            id="switch-retention-enabled"
+                            checked={Boolean(config.retention_enabled)}
+                            onChange={(e) => setConfig((prev) => ({ ...prev, retention_enabled: e.target.checked }))}
+                            color="primary"
+                          />
+                        }
+                        label={
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <Typography variant="body2">Enable scheduled off-hours cleanup</Typography>
+                            <Tooltip title="When ON, Bridge runs retention cleanup automatically once per UTC day outside US regular market hours (09:30–16:00 NY).">
+                              <InfoOutlinedIcon sx={{ fontSize: 15, color: 'text.secondary', cursor: 'help' }} />
+                            </Tooltip>
+                          </Box>
+                        }
+                      />
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                        Runs automatically once daily outside US market hours (09:30–16:00 NY). When OFF, cleanup runs manually only.
+                      </Typography>
+                    </Box>
+                    <Box>
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            id="switch-keep-order-linked"
+                            checked={config.keep_order_linked_deliberations !== false}
+                            onChange={(e) => setConfig((prev) => ({ ...prev, keep_order_linked_deliberations: e.target.checked }))}
+                            color="primary"
+                          />
+                        }
+                        label={
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <Typography variant="body2">Always preserve deliberations linked to orders (order_id)</Typography>
+                            <Tooltip title="Recommended ON. Protects any deliberation row that resulted in an order (non-empty order_id) so trade audit trails remain intact.">
+                              <InfoOutlinedIcon sx={{ fontSize: 15, color: 'text.secondary', cursor: 'help' }} />
+                            </Tooltip>
+                          </Box>
+                        }
+                      />
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                        Keeps reasoning logs attached to executed orders even after the retention window expires.
+                      </Typography>
+                    </Box>
+                    <Box>
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            id="switch-prune-backup-files"
+                            checked={Boolean(config.prune_backup_files)}
+                            onChange={(e) => setConfig((prev) => ({ ...prev, prune_backup_files: e.target.checked }))}
+                            color="warning"
+                          />
+                        }
+                        label={
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <Typography variant="body2">Prune expired backup files (.bak / .backup)</Typography>
+                            <Tooltip title="Default OFF for safety. When ON, permanently deletes .bak and .backup files in shared_data older than Cycles & Backups Retention (days).">
+                              <InfoOutlinedIcon sx={{ fontSize: 15, color: 'text.secondary', cursor: 'help' }} />
+                            </Tooltip>
+                          </Box>
+                        }
+                      />
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                        Permanently removes old <code>.bak</code> / <code>.backup</code> files in <code>shared_data</code> past the Cycles &amp; Backups retention age.
+                      </Typography>
+                    </Box>
+                  </Box>
+
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, alignItems: 'center' }}>
+                    <Tooltip title="Save the retention days and toggle settings to screener_config.sqlite for future scheduled runs.">
+                      <span>
+                        <Button
+                          id="btn-save-retention-policy"
+                          variant="contained"
+                          disabled={retentionSaving || retentionRunning}
+                          onClick={handleSaveRetentionPolicy}
+                          sx={{ ...ACTION_BUTTON_SX, fontWeight: 700 }}
+                        >
+                          {retentionSaving ? 'Saving...' : 'Save Policy'}
+                        </Button>
+                      </span>
+                    </Tooltip>
+                    <Tooltip title="Dry-run only: shows what would be deleted and preserved without modifying data.">
+                      <span>
+                        <Button
+                          id="btn-preview-retention"
+                          variant="outlined"
+                          disabled={retentionRunning}
+                          onClick={handlePreviewRetention}
+                          sx={ACTION_BUTTON_SX}
+                        >
+                          Preview
+                        </Button>
+                      </span>
+                    </Tooltip>
+                    <Tooltip title="Deletes expired rows immediately and runs a guarded SQLite VACUUM if rows were deleted and no cycle is active.">
+                      <span>
+                        <Button
+                          id="btn-run-retention-now"
+                          variant="contained"
+                          color="warning"
+                          disabled={retentionRunning}
+                          onClick={handleRunRetentionCleanup}
+                          sx={{ ...ACTION_BUTTON_SX, fontWeight: 700 }}
+                        >
+                          {retentionRunning ? 'Running...' : 'Run Cleanup Now'}
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  </Box>
+
+                  {retentionPreview && (
+                    <Alert id="alert-retention-preview" severity="info" sx={{ mt: 2 }}>
+                      Dry-run preview: would delete <strong>{retentionPreview.would_delete?.deliberations ?? 0}</strong> deliberations,{' '}
+                      <strong>{retentionPreview.would_delete?.cycles ?? 0}</strong> cycles, and{' '}
+                      <strong>{retentionPreview.would_delete?.backup_files ?? 0}</strong> backup files ({formatBytes(retentionPreview.would_delete?.backup_bytes)}).
+                      Preserving <strong>{retentionPreview.preserved_order_linked_deliberations ?? 0}</strong> order-linked deliberations.
+                    </Alert>
+                  )}
+
+                  {retentionResult && (
+                    <Alert id="alert-retention-result" severity="success" sx={{ mt: 2 }}>
+                      Cleanup complete: deleted <strong>{retentionResult.deleted?.deliberations ?? 0}</strong> deliberations,{' '}
+                      <strong>{retentionResult.deleted?.cycles ?? 0}</strong> cycles, and{' '}
+                      <strong>{retentionResult.deleted?.backup_files ?? 0}</strong> backups.
+                      VACUUM: <strong>{retentionResult.vacuum_status}</strong> | Reclaimed DB: <strong>{formatBytes(retentionResult.reclaimed_db_bytes)}</strong>.
+                    </Alert>
+                  )}
+                </CardContent>
+              </Card>
+            </Grid>
           </Grid>
         </Box>
       )}
@@ -1329,8 +1736,30 @@ export function SettingsPage({
                         />
                         <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block', pl: 6.5 }}>
                           {config.mode_exit_enforcement_enabled
-                            ? 'Enabled: DAY enforces 15:45 NY EOD close & 1.5x R:R; SWING permits overnight hold, >2.5x ATR surge exit & 3.0x R:R.'
-                            : 'Disabled: Exit Sentinel uses legacy mode-agnostic exit behavior (1.5x R:R fallback, no 15:45 NY time-exit).'}
+                            ? 'Enabled: DAY enforces 15:50 NY EOD close & 2.0x R:R; SWING permits overnight hold, >2.5x ATR surge exit & 3.0x R:R.'
+                            : 'Disabled: Exit Sentinel uses legacy mode-agnostic exit behavior (2.0x R:R fallback, no 15:50 NY time-exit).'}
+                        </Typography>
+                        <FormControlLabel
+                          sx={{ mt: 1 }}
+                          control={
+                            <Switch
+                              id="switch-allow-scale-in"
+                              checked={config.allow_scale_in !== false}
+                              onChange={handleToggleAllowScaleIn}
+                              disabled={togglingScaleIn || saving}
+                              color="primary"
+                            />
+                          }
+                          label={
+                            <Typography variant="body2" sx={SUBHEADER_SX}>
+                              Allow Scale-In on Held Positions
+                            </Typography>
+                          }
+                        />
+                        <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                          {config.allow_scale_in !== false
+                            ? 'Enabled: Pipeline may add shares to an existing held position when a fresh BUY signal arrives.'
+                            : 'Disabled: Pipeline blocks scale-in BUY signals for already held symbols.'}
                         </Typography>
                       </Box>
                       <Button

@@ -202,7 +202,7 @@ def _build_danial_hard_rules_guide() -> Dict[str, Any]:
         "rules": [
             "1_single_trade_risk_le_2pct_equity",
             "2_max_position_size_le_20pct_equity",
-            "3_max_concurrent_positions_le_5",
+            "3_max_concurrent_positions_le_5_tradable_only",
             "4_min_share_price_ge_5_usd",
             "5_min_adv20_ge_1m_shares",
             "6_pdt_day_trades_lt_4_if_equity_lt_25k",
@@ -296,7 +296,32 @@ def get_agent_cycle_context(
 
         if role in {"haziq", "danial"}:
             bundle["deliberations"] = pipeline.get_deliberations(cycle_id=cycle_id, limit=100)
-            bundle["positions"] = get_positions(caller=caller)
+            positions_resp = get_positions(caller=caller)
+            bundle["positions"] = positions_resp
+            raw_pos_list = []
+            if isinstance(positions_resp, dict):
+                raw_pos_list = positions_resp.get("positions") or positions_resp.get("data") or []
+            elif isinstance(positions_resp, list):
+                raw_pos_list = positions_resp
+            excluded_non_tradable = []
+            tradable_count = 0
+            for pos in raw_pos_list:
+                if not isinstance(pos, dict):
+                    continue
+                try:
+                    if float(pos.get("qty", 0) or 0) == 0:
+                        continue
+                except (TypeError, ValueError):
+                    logger.warning("Skipping position with non-numeric qty in cycle-context: %r", pos.get("qty"))
+                    continue
+                if pipeline._is_tradable_position(pos):
+                    tradable_count += 1
+                else:
+                    sym = str(pos.get("code") or pos.get("symbol") or "").strip()
+                    if sym:
+                        excluded_non_tradable.append(sym)
+            bundle["tradable_positions_count"] = tradable_count
+            bundle["excluded_non_tradable_symbols"] = excluded_non_tradable
             bundle["accounts"] = get_accounts_list(caller=caller)
 
         if role == "danial":
@@ -568,6 +593,78 @@ def set_pause_buying(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update pause buying status: {str(e)}"
+        )
+
+
+class RetentionCleanupRequest(BaseModel):
+    deliberations_retention_days: Optional[int] = Field(default=None, ge=1, le=365)
+    cycles_retention_days: Optional[int] = Field(default=None, ge=1, le=365)
+    keep_order_linked_deliberations: Optional[bool] = None
+    prune_backup_files: Optional[bool] = None
+    run_vacuum: bool = True
+
+
+@router.get("/retention/status")
+def get_retention_status(caller: str = Depends(authenticate_request)):
+    """Returns current data retention policy, row counts, and DB/backup storage sizes."""
+    try:
+        pipeline = get_agent_pipeline()
+        return pipeline.get_retention_status()
+    except Exception as e:
+        logger.error("Error reading retention status: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to read retention status: {str(e)}",
+        )
+
+
+@router.post("/retention/preview")
+def preview_retention_cleanup(
+    payload: Optional[RetentionCleanupRequest] = None,
+    caller: str = Depends(authenticate_request),
+):
+    """Dry-run preview of rows and backup files eligible for retention cleanup."""
+    try:
+        pipeline = get_agent_pipeline()
+        overrides = payload.model_dump(exclude_none=True, exclude={"run_vacuum"}) if payload else None
+        return pipeline.preview_retention_cleanup(overrides=overrides)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        logger.error("Error previewing retention cleanup: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to preview retention cleanup: {str(e)}",
+        )
+
+
+@router.post("/retention/run")
+def run_retention_cleanup(
+    payload: Optional[RetentionCleanupRequest] = None,
+    caller: str = Depends(authenticate_request),
+):
+    """Executes data retention cleanup and controlled VACUUM."""
+    try:
+        pipeline = get_agent_pipeline()
+        overrides = payload.model_dump(exclude_none=True, exclude={"run_vacuum"}) if payload else None
+        run_vacuum = payload.run_vacuum if payload is not None else True
+        result = pipeline.run_retention_cleanup(overrides=overrides, run_vacuum=run_vacuum)
+        logger.info(
+            "[Retention] Manual cleanup by %s: deleted deliberations=%d cycles=%d backups=%d vacuum=%s",
+            caller,
+            result["deleted"]["deliberations"],
+            result["deleted"]["cycles"],
+            result["deleted"]["backup_files"],
+            result["vacuum_status"],
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        logger.error("Error executing retention cleanup: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to run retention cleanup: {str(e)}",
         )
 
 
