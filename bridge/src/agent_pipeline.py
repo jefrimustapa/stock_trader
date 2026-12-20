@@ -28,6 +28,12 @@ from zoneinfo import ZoneInfo
 
 from .config import BridgeConfig
 from .fee_model import MoomooFeeModel
+from .retrospective import (
+    build_session_retrospective,
+    compute_entry_slippage,
+    compute_order_estimated_fee,
+    validate_trade_date,
+)
 from .hard_rules import (
     HardRulesEngine,
     OrderRequest,
@@ -487,6 +493,10 @@ class AgentPipeline:
                     dealt_qty INTEGER DEFAULT 0,
                     dealt_avg_price REAL DEFAULT 0.0,
                     acc_id TEXT,
+                    estimated_fee REAL,
+                    actual_fee REAL,
+                    max_buying_power_snapshot REAL,
+                    entry_slippage REAL,
                     created_at TEXT NOT NULL
                 )
             """)
@@ -506,6 +516,31 @@ class AgentPipeline:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN dealt_avg_price REAL DEFAULT 0.0")
             if "acc_id" not in paper_cols:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN acc_id TEXT")
+            if "estimated_fee" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN estimated_fee REAL")
+            if "actual_fee" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN actual_fee REAL")
+            if "max_buying_power_snapshot" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN max_buying_power_snapshot REAL")
+            if "entry_slippage" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN entry_slippage REAL")
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS session_retrospectives (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    trade_date TEXT UNIQUE NOT NULL,
+                    max_buying_power REAL NOT NULL DEFAULT 0.0,
+                    orders_count INTEGER NOT NULL DEFAULT 0,
+                    gross_pnl REAL NOT NULL DEFAULT 0.0,
+                    est_fees REAL NOT NULL DEFAULT 0.0,
+                    net_pnl REAL NOT NULL DEFAULT 0.0,
+                    fee_drag_pct REAL NOT NULL DEFAULT 0.0,
+                    summary_json TEXT NOT NULL,
+                    summary_md TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_retro_trade_date ON session_retrospectives(trade_date)")
 
             # Cleanup synthetic POSITION_RECONCILED rows (HOM-648)
             conn.execute("""
@@ -3622,19 +3657,29 @@ class AgentPipeline:
         )
         self.hard_rules_engine.register_order_processed(order_req_obj, market_price=market_price)
 
+        buy_side = order_req_data.get("order_side", "BUY")
+        est_fee = compute_order_estimated_fee(
+            order_req_data["entry_price"],
+            order_req_data["quantity"],
+            side=buy_side,
+        )
+        max_bp_snapshot = self.get_max_buying_power_limit()
+
         with self._get_connection() as conn:
             conn.execute("""
                 INSERT INTO paper_orders (
                     client_order_id, order_id, cycle_id, symbol, order_side,
                     quantity, entry_price, market_price, stop_loss_price, take_profit_price,
-                    status, opend_status, message, time_in_force, trading_mode, source, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, opend_status, message, time_in_force, trading_mode, source,
+                    estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 client_order_id,
                 order_id,
                 cycle_id,
                 symbol,
-                order_req_data.get("order_side", "BUY"),
+                buy_side,
                 order_req_data["quantity"],
                 order_req_data["entry_price"],
                 market_price,
@@ -3646,6 +3691,10 @@ class AgentPipeline:
                 order_req_data.get("time_in_force", "DAY"),
                 mode,
                 "AGENT_PIPELINE",
+                est_fee,
+                None,
+                max_bp_snapshot,
+                None,
                 now_utc.isoformat(),
             ))
             conn.commit()
@@ -4347,13 +4396,17 @@ class AgentPipeline:
 
         # Persist exit order in paper_orders
         action_verb = "Bought to cover" if is_short else "Sold"
+        exit_est_fee = compute_order_estimated_fee(current_price, exit_qty, side=exit_side)
+        exit_bp_snapshot = self.get_max_buying_power_limit()
         with self._get_connection() as conn:
             conn.execute("""
                 INSERT INTO paper_orders (
                     client_order_id, order_id, cycle_id, symbol, order_side,
                     quantity, entry_price, market_price, stop_loss_price, take_profit_price,
-                    status, opend_status, message, time_in_force, trading_mode, source, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, opend_status, message, time_in_force, trading_mode, source,
+                    estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 client_order_id,
                 order_id,
@@ -4371,6 +4424,10 @@ class AgentPipeline:
                 "DAY",
                 mode,
                 reason,
+                exit_est_fee,
+                None,
+                exit_bp_snapshot,
+                None,
                 now_utc.isoformat()
             ))
             conn.commit()
@@ -5014,14 +5071,32 @@ class AgentPipeline:
                     b_acc_id = str(b_ord.get("acc_id") or "").strip() or None
 
                     existing = conn.execute(
-                        "SELECT id, status, dealt_qty, dealt_avg_price, entry_price, acc_id, created_at FROM paper_orders WHERE order_id = ?",
+                        """SELECT id, status, dealt_qty, dealt_avg_price, entry_price, market_price,
+                                  order_side, quantity, acc_id, created_at,
+                                  estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage
+                           FROM paper_orders WHERE order_id = ?""",
                         (b_id,)
                     ).fetchone()
+
+                    raw_actual_fee = b_ord.get("actual_fee")
+                    if raw_actual_fee is None:
+                        raw_actual_fee = b_ord.get("fee")
+                    b_actual_fee: Optional[float] = None
+                    if raw_actual_fee is not None and str(raw_actual_fee).strip() != "":
+                        try:
+                            parsed_fee = float(raw_actual_fee)
+                            if math.isfinite(parsed_fee) and parsed_fee >= 0.0:
+                                b_actual_fee = round(parsed_fee, 4)
+                            else:
+                                logger.warning("Ignoring non-finite/negative broker fee for order %s: %r", b_id, raw_actual_fee)
+                        except (ValueError, TypeError):
+                            logger.warning("Ignoring unparseable broker fee for order %s: %r", b_id, raw_actual_fee)
 
                     if existing:
                         prev_dealt_qty = int(existing["dealt_qty"] or 0)
                         prev_dealt_avg = float(existing["dealt_avg_price"] or 0.0)
                         prev_entry = float(existing["entry_price"] or 0.0)
+                        prev_mkt = existing["market_price"]
                         prev_created_at = str(existing["created_at"] or "").strip()
                         norm_created_at = (
                             self._normalize_opend_timestamp(b_ord.get("create_time") or prev_created_at)
@@ -5034,6 +5109,17 @@ class AgentPipeline:
                             else prev_entry
                         )
                         new_acc_id = b_acc_id or existing["acc_id"]
+                        new_slippage = compute_entry_slippage(b_dealt_avg_price, prev_mkt)
+                        if new_slippage is None:
+                            new_slippage = existing["entry_slippage"]
+                        new_est_fee = compute_order_estimated_fee(
+                            b_dealt_avg_price if b_dealt_avg_price > 0.0 else new_entry,
+                            b_dealt_qty if b_dealt_qty > 0 else int(existing["quantity"] or 0),
+                            side=str(existing["order_side"] or b_ord.get("trd_side") or "BUY"),
+                        )
+                        if new_est_fee is None:
+                            new_est_fee = existing["estimated_fee"]
+                        new_actual_fee = b_actual_fee if b_actual_fee is not None else existing["actual_fee"]
                         needs_update = (
                             existing["status"] != mapped_status
                             or prev_dealt_qty != b_dealt_qty
@@ -5041,13 +5127,23 @@ class AgentPipeline:
                             or abs(prev_entry - new_entry) > 1e-6
                             or (new_acc_id != existing["acc_id"])
                             or (norm_created_at != prev_created_at)
+                            or (new_slippage != existing["entry_slippage"])
+                            or (new_est_fee != existing["estimated_fee"])
+                            or (new_actual_fee != existing["actual_fee"])
                         )
                         if needs_update:
                             conn.execute(
                                 """UPDATE paper_orders
-                                   SET status = ?, dealt_qty = ?, dealt_avg_price = ?, entry_price = ?, acc_id = ?, created_at = ?, opend_status = 'CONNECTED'
+                                   SET status = ?, dealt_qty = ?, dealt_avg_price = ?, entry_price = ?,
+                                       acc_id = ?, created_at = ?, opend_status = 'CONNECTED',
+                                       estimated_fee = ?, actual_fee = ?, entry_slippage = ?
                                    WHERE id = ?""",
-                                (mapped_status, b_dealt_qty, b_dealt_avg_price, new_entry, new_acc_id, norm_created_at, existing["id"])
+                                (
+                                    mapped_status, b_dealt_qty, b_dealt_avg_price, new_entry,
+                                    new_acc_id, norm_created_at,
+                                    new_est_fee, new_actual_fee, new_slippage,
+                                    existing["id"],
+                                )
                             )
                             updated_count += 1
                     else:
@@ -5076,6 +5172,13 @@ class AgentPipeline:
                             b_price,
                         )
                         b_time = self._normalize_opend_timestamp(b_ord.get("create_time"))
+                        b_est_fee = compute_order_estimated_fee(
+                            b_dealt_avg_price if b_dealt_avg_price > 0 else b_entry_price,
+                            b_dealt_qty if b_dealt_qty > 0 else b_qty,
+                            side=b_side,
+                        )
+                        b_slippage = compute_entry_slippage(b_dealt_avg_price, b_market_price)
+                        b_bp_snapshot = self.get_max_buying_power_limit()
                         
                         # Anti-Stop-Hunt: Use 1.5x ATR buffer instead of fixed 5% fallback
                         ref_price = b_entry_price if b_entry_price > 0 else b_price
@@ -5086,8 +5189,10 @@ class AgentPipeline:
                                 client_order_id, order_id, cycle_id, symbol, order_side,
                                 quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                                 status, opend_status, message, time_in_force, trading_mode, source,
-                                dealt_qty, dealt_avg_price, acc_id, created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                dealt_qty, dealt_avg_price, acc_id,
+                                estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
+                                created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             f"BROKER-{b_id}",
                             b_id,
@@ -5108,6 +5213,10 @@ class AgentPipeline:
                             b_dealt_qty,
                             b_dealt_avg_price,
                             b_acc_id,
+                            b_est_fee,
+                            b_actual_fee,
+                            b_bp_snapshot,
+                            b_slippage,
                             b_time
                         ))
                         imported_count += 1
@@ -6347,6 +6456,141 @@ class AgentPipeline:
                 "status": "CANCELLED",
                 "message": f"Order {order_id} ({row['symbol']}) successfully cancelled."
             }
+
+    def generate_session_retrospective(
+        self,
+        trade_date: Optional[str] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Generates and upserts a post-session retrospective into session_retrospectives."""
+        ts_utc = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        target_date = (
+            validate_trade_date(trade_date)
+            if trade_date is not None
+            else ts_utc.astimezone(NY_TZ).date().isoformat()
+        )
+        with self._get_connection() as conn:
+            orders = [dict(r) for r in conn.execute("SELECT * FROM paper_orders ORDER BY created_at ASC").fetchall()]
+            cycles = [dict(r) for r in conn.execute("SELECT * FROM simulation_cycles ORDER BY created_at ASC").fetchall()]
+            _, closed_trades = self._match_trades_and_enrich_orders(conn)
+
+            default_bp = self.get_max_buying_power_limit()
+            record = build_session_retrospective(
+                trade_date=target_date,
+                orders=orders,
+                closed_trades=closed_trades,
+                cycles=cycles,
+                default_max_buying_power=default_bp,
+                now_utc=ts_utc,
+            )
+
+            conn.execute("""
+                INSERT INTO session_retrospectives (
+                    trade_date, max_buying_power, orders_count,
+                    gross_pnl, est_fees, net_pnl, fee_drag_pct,
+                    summary_json, summary_md, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date) DO UPDATE SET
+                    max_buying_power = excluded.max_buying_power,
+                    orders_count = excluded.orders_count,
+                    gross_pnl = excluded.gross_pnl,
+                    est_fees = excluded.est_fees,
+                    net_pnl = excluded.net_pnl,
+                    fee_drag_pct = excluded.fee_drag_pct,
+                    summary_json = excluded.summary_json,
+                    summary_md = excluded.summary_md,
+                    created_at = excluded.created_at
+            """, (
+                record["trade_date"],
+                record["max_buying_power"],
+                record["orders_count"],
+                record["gross_pnl"],
+                record["est_fees"],
+                record["net_pnl"],
+                record["fee_drag_pct"],
+                record["summary_json"],
+                record["summary_md"],
+                record["created_at"],
+            ))
+            conn.commit()
+        return record
+
+    def list_session_retrospectives(self, limit: int = 30) -> List[Dict[str, Any]]:
+        """Lists stored session retrospectives newest first with lightweight summary metrics."""
+        safe_limit = max(1, min(365, int(limit)))
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """SELECT trade_date, max_buying_power, orders_count,
+                          gross_pnl, est_fees, net_pnl, fee_drag_pct,
+                          summary_json, created_at
+                   FROM session_retrospectives
+                   ORDER BY trade_date DESC
+                   LIMIT ?""",
+                (safe_limit,),
+            ).fetchall()
+
+        results: List[Dict[str, Any]] = []
+        for r in rows:
+            anomalies_count = 0
+            closed_trades_count = 0
+            cycles_failed = 0
+            total_cost_basis = 0.0
+            try:
+                parsed = json.loads(r["summary_json"] or "{}")
+                anomalies_count = int(parsed.get("anomalies_count", len(parsed.get("anomalies") or [])))
+                closed_trades_count = int(parsed.get("closed_trades_count", 0))
+                cycles_failed = int(parsed.get("cycles_dispatch_failed", 0))
+                total_cost_basis = float(parsed.get("total_cost_basis", 0.0))
+            except Exception as exc:
+                logger.warning("Failed parsing retrospective summary_json for %s: %s", r["trade_date"], exc)
+
+            results.append({
+                "trade_date": r["trade_date"],
+                "max_buying_power": float(r["max_buying_power"]),
+                "orders_count": int(r["orders_count"]),
+                "gross_pnl": float(r["gross_pnl"]),
+                "est_fees": float(r["est_fees"]),
+                "net_pnl": float(r["net_pnl"]),
+                "fee_drag_pct": float(r["fee_drag_pct"]),
+                "total_cost_basis": round(total_cost_basis, 2),
+                "closed_trades_count": closed_trades_count,
+                "cycles_dispatch_failed": cycles_failed,
+                "anomalies_count": anomalies_count,
+                "created_at": r["created_at"],
+            })
+        return results
+
+    def get_session_retrospective(self, trade_date: str) -> Optional[Dict[str, Any]]:
+        """Fetches a full retrospective record including parsed summary_json and summary_md."""
+        clean_date = validate_trade_date(trade_date)
+        with self._get_connection() as conn:
+            row = conn.execute(
+                """SELECT trade_date, max_buying_power, orders_count,
+                          gross_pnl, est_fees, net_pnl, fee_drag_pct,
+                          summary_json, summary_md, created_at
+                   FROM session_retrospectives
+                   WHERE trade_date = ?""",
+                (clean_date,),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            summary = json.loads(row["summary_json"] or "{}")
+        except Exception as exc:
+            logger.warning("Failed parsing retrospective summary_json for %s: %s", clean_date, exc)
+            summary = {}
+        return {
+            "trade_date": row["trade_date"],
+            "max_buying_power": float(row["max_buying_power"]),
+            "orders_count": int(row["orders_count"]),
+            "gross_pnl": float(row["gross_pnl"]),
+            "est_fees": float(row["est_fees"]),
+            "net_pnl": float(row["net_pnl"]),
+            "fee_drag_pct": float(row["fee_drag_pct"]),
+            "summary": summary,
+            "summary_md": row["summary_md"],
+            "created_at": row["created_at"],
+        }
 
     def close(self) -> None:
         """Closes any underlying OpenD context cleanly."""

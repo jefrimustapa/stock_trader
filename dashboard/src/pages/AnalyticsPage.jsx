@@ -448,9 +448,12 @@ export function AnalyticsPage() {
               >
                 {formatUsd(kpis.netRealizedPnl, true)}
               </Typography>
-              <Typography variant="caption" color="text.secondary">
+              <Typography variant="caption" color="text.secondary" display="block">
                 {kpis.netRealizedPnlPct >= 0 ? '+' : ''}
-                {kpis.netRealizedPnlPct.toFixed(2)}% return
+                {kpis.netRealizedPnlPct.toFixed(2)}% net return
+              </Typography>
+              <Typography variant="caption" color="text.secondary" data-testid="kpi-gross-realized" display="block">
+                Gross: {formatUsd(kpis.grossRealizedPnl, true)}
               </Typography>
             </CardContent>
           </Card>
@@ -543,8 +546,16 @@ export function AnalyticsPage() {
               <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5 }}>
                 {kpis.totalTrades} trades
               </Typography>
-              <Typography variant="caption" color="text.secondary">
+              <Typography variant="caption" color="text.secondary" display="block">
                 Total fees: {formatUsd(kpis.totalFees)}
+              </Typography>
+              <Typography
+                variant="caption"
+                data-testid="kpi-fee-drag-pct"
+                display="block"
+                sx={{ color: kpis.feeDragPct > 2 ? sneatTokens.error.main : 'text.secondary', fontWeight: 600 }}
+              >
+                Fee Drag: {kpis.feeDragPct.toFixed(2)}%
               </Typography>
             </CardContent>
           </Card>

@@ -1615,6 +1615,60 @@ app.post('/api/agents/retention/run', authenticateDashboard, async (req, res) =>
     }
 });
 
+app.get('/api/agents/retrospectives', authenticateDashboard, async (req, res) => {
+    try {
+        if (!BRIDGE_SERVICE_TOKEN) {
+            return res.status(500).json({ error: 'Bridge service token is not configured' });
+        }
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const limit = req.query.limit || 30;
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/agents/retrospectives`, {
+            params: { limit },
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        const statusCode = err?.response?.status || 502;
+        return res.status(statusCode).json({ error: err?.response?.data?.detail || err.message || 'Failed to fetch retrospectives' });
+    }
+});
+
+app.post('/api/agents/retrospectives/generate', authenticateDashboard, async (req, res) => {
+    try {
+        if (!BRIDGE_SERVICE_TOKEN) {
+            return res.status(500).json({ error: 'Bridge service token is not configured' });
+        }
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const bridgeRes = await axios.post(`${targetUrl}/api/v1/agents/retrospectives/generate`, req.body || {}, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 30000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        const statusCode = err?.response?.status || 502;
+        return res.status(statusCode).json({ error: err?.response?.data?.detail || err.message || 'Failed to generate retrospective' });
+    }
+});
+
+app.get('/api/agents/retrospectives/:trade_date', authenticateDashboard, async (req, res) => {
+    try {
+        if (!BRIDGE_SERVICE_TOKEN) {
+            return res.status(500).json({ error: 'Bridge service token is not configured' });
+        }
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const tradeDate = encodeURIComponent(String(req.params.trade_date || ''));
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/agents/retrospectives/${tradeDate}`, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        const statusCode = err?.response?.status || 502;
+        return res.status(statusCode).json({ error: err?.response?.data?.detail || err.message || 'Failed to fetch retrospective detail' });
+    }
+});
+
 app.get('/api/agents/activity', authenticateDashboard, async (req, res) => {
     try {
         if (!BRIDGE_SERVICE_TOKEN) {

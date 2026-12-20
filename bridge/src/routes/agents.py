@@ -668,3 +668,84 @@ def run_retention_cleanup(
         )
 
 
+class RetrospectiveGenerateRequest(BaseModel):
+    trade_date: Optional[str] = Field(
+        default=None,
+        description="Optional US/Eastern trade date (YYYY-MM-DD). Defaults to today in America/New_York."
+    )
+
+
+@router.get("/retrospectives")
+def list_retrospectives(
+    limit: int = Query(30, ge=1, le=365, description="Maximum number of sessions to return"),
+    caller: str = Depends(authenticate_request),
+):
+    """Lists stored post-session retrospectives newest first."""
+    try:
+        pipeline = get_agent_pipeline()
+        items = pipeline.list_session_retrospectives(limit=limit)
+        return {"retrospectives": items, "total": len(items)}
+    except Exception as e:
+        logger.error("Error listing retrospectives: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to list retrospectives: {str(e)}",
+        )
+
+
+@router.post("/retrospectives/generate")
+def generate_retrospective(
+    payload: Optional[RetrospectiveGenerateRequest] = None,
+    caller: str = Depends(authenticate_request),
+):
+    """Generates and stores a session retrospective on demand for a given NY trade date."""
+    try:
+        pipeline = get_agent_pipeline()
+        trade_date = payload.trade_date if payload else None
+        record = pipeline.generate_session_retrospective(trade_date=trade_date)
+        logger.info(
+            "[Retrospective] Generated %s by %s: orders=%d net=$%.2f fee_drag=%.2f%%",
+            record["trade_date"],
+            caller,
+            record["orders_count"],
+            record["net_pnl"],
+            record["fee_drag_pct"],
+        )
+        return record
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        logger.error("Error generating retrospective: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate retrospective: {str(e)}",
+        )
+
+
+@router.get("/retrospectives/{trade_date}")
+def get_retrospective_detail(
+    trade_date: str,
+    caller: str = Depends(authenticate_request),
+):
+    """Returns full retrospective detail (summary, per-ticker, orders, anomalies, markdown) for trade_date."""
+    try:
+        pipeline = get_agent_pipeline()
+        record = pipeline.get_session_retrospective(trade_date)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No retrospective found for trade_date '{trade_date}'.",
+            )
+        return record
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Error fetching retrospective %s: %s", trade_date, e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch retrospective: {str(e)}",
+        )
+
+
