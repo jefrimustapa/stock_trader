@@ -170,6 +170,95 @@ class BridgeConfig:
         return os.getenv("MODE_EXIT_ENFORCEMENT_ENABLED", "false").lower() in ("true", "1", "yes")
 
     @classmethod
+    def get_allow_scale_in(cls) -> bool:
+        """
+        Dynamically reads allow_scale_in boolean from screener_config.sqlite.
+        Defaults to True (preserving legacy behavior) if column or DB is missing.
+        """
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                try:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT allow_scale_in FROM screener_config WHERE id = 1")
+                    row = cursor.fetchone()
+                    if row and "allow_scale_in" in row.keys() and row["allow_scale_in"] is not None:
+                        return int(row["allow_scale_in"]) != 0
+                finally:
+                    conn.close()
+            except Exception as e:
+                logging.getLogger(__name__).warning("Failed to read allow_scale_in from screener_config.sqlite: %s", e)
+        return os.getenv("ALLOW_SCALE_IN", "true").lower() in ("true", "1", "yes")
+
+    @classmethod
+    def get_min_rvol(cls) -> float:
+        """
+        Dynamically reads min_rvol from screener_config.sqlite.
+        Defaults to 0.5 if column or DB is missing.
+        """
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                try:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT min_rvol FROM screener_config WHERE id = 1")
+                    row = cursor.fetchone()
+                    if row and "min_rvol" in row.keys() and row["min_rvol"] is not None:
+                        return max(0.0, float(row["min_rvol"]))
+                finally:
+                    conn.close()
+            except Exception as e:
+                logging.getLogger(__name__).warning("Failed to read min_rvol from screener_config.sqlite: %s", e)
+        return float(os.getenv("MIN_RVOL", "0.5"))
+
+    @classmethod
+    def get_retention_policy(cls) -> dict:
+        """
+        Dynamically reads data retention policy settings from screener_config.sqlite.
+        Safe defaults keep auto-retention and backup pruning disabled until enabled by operator.
+        """
+        policy = {
+            "retention_enabled": False,
+            "deliberations_retention_days": 14,
+            "cycles_retention_days": 30,
+            "keep_order_linked_deliberations": True,
+            "prune_backup_files": False,
+        }
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                try:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT * FROM screener_config WHERE id = 1")
+                    row = cursor.fetchone()
+                    if row:
+                        keys = row.keys()
+                        if "retention_enabled" in keys and row["retention_enabled"] is not None:
+                            policy["retention_enabled"] = int(row["retention_enabled"]) != 0
+                        if "deliberations_retention_days" in keys and row["deliberations_retention_days"] is not None:
+                            policy["deliberations_retention_days"] = max(1, min(365, int(row["deliberations_retention_days"])))
+                        if "cycles_retention_days" in keys and row["cycles_retention_days"] is not None:
+                            policy["cycles_retention_days"] = max(1, min(365, int(row["cycles_retention_days"])))
+                        if "keep_order_linked_deliberations" in keys and row["keep_order_linked_deliberations"] is not None:
+                            policy["keep_order_linked_deliberations"] = int(row["keep_order_linked_deliberations"]) != 0
+                        if "prune_backup_files" in keys and row["prune_backup_files"] is not None:
+                            policy["prune_backup_files"] = int(row["prune_backup_files"]) != 0
+                finally:
+                    conn.close()
+            except Exception as e:
+                logging.getLogger(__name__).warning("Failed to read retention policy from screener_config.sqlite: %s", e)
+        return policy
+
+    @classmethod
     def get_exit_sentinel_include_broker_import(cls) -> bool:
         """
         Whether L4 Exit Sentinel should manage BROKER_IMPORT manual orders.

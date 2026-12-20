@@ -1495,7 +1495,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                       </Typography>
                     </Box>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>TP1 Target (1:1.5 R:R)</Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>TP1 Target (1:2.0 DAY / 1:3.0 SWING)</Typography>
                       <Typography variant="body2" sx={{ fontWeight: 700, wordBreak: 'break-word', color: 'success.main' }}>
                         ${selectedDelib.haziq?.take_profit_price?.toFixed(2)}
                       </Typography>

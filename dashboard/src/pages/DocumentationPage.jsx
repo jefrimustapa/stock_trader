@@ -139,7 +139,7 @@ export const DOC_TOPICS = [
               color: 'primary',
               label: 'Haziq (Strategy & Sizing)',
               detail: 'Blends S_total, sizes shares, includes Moomoo fees & Break-Even buffer',
-              more: 'S_total = (0.65 × 82.0) + (0.35 × 74.0) = 79.2. Sizes 10 shares @ $100.00, SL = $97.00 (1.5 × ATR), TP1 = $104.50 (1:1.5 R:R), and computes round-trip fees.',
+              more: 'S_total = (0.65 × 82.0) + (0.35 × 74.0) = 79.2. Sizes 10 shares @ $100.00, SL = $97.00 (1.5 × ATR), TP1 = $106.00 (1:2.0 R:R), and computes round-trip fees.',
               targetTopic: 'fee-model',
               targetLabel: 'Open Fee Model',
             },
@@ -166,7 +166,7 @@ export const DOC_TOPICS = [
               color: 'secondary',
               label: 'Exit Sentinel',
               detail: 'Watches TP1, Break-Even, Chandelier Trailing, Stop Loss & early risk exits',
-              more: 'Every 60s checks live price against SL ($97.00) and TP1 ($104.50). Hits TP1 → sells 5 shares, moves SL to Break-Even, trails last 5 shares with 2.0 × ATR.',
+              more: 'Every 60s checks live price against SL ($97.00) and TP1 ($106.00). Hits TP1 → sells 5 shares, moves SL to Break-Even, trails last 5 shares with 2.0 × ATR.',
               targetTopic: 'exit-sell-types',
               targetLabel: 'Open TP1 & Exit Guide',
             },
@@ -323,7 +323,7 @@ export const DOC_TOPICS = [
           {
             label: 'Mode-Aware Risk & Reward Sizing',
             detail:
-              'DAY mode targets 1.5% equity risk and min 1:1.5–1:2 reward-to-risk. SWING mode lowers risk to 1.0% (for overnight gap protection) and targets min 1:3 reward-to-risk. Default Stop Loss is 1.5 × ATR.',
+              'DAY mode targets 1.5% equity risk and min 1:2.0 reward-to-risk. SWING mode lowers risk to 1.0% (for overnight gap protection) and targets min 1:3.0 reward-to-risk. Default Stop Loss is 1.5 × ATR.',
           },
           {
             label: 'Fee-Adjusted Break-Even Buffer',
@@ -603,7 +603,7 @@ export const DOC_TOPICS = [
       {
         heading: '1. What Is TP1? (And What Happens Next)',
         description:
-          'TP1 (Take Profit 1) is the first price target where the system locks in profit. By default it uses the order take_profit_price, or calculates cost_price + (R:R × risk distance) for LONG trades (R:R = 1.5× in DAY mode, 3.0× in SWING mode).',
+          'TP1 (Take Profit 1) is the first price target where the system locks in profit. By default it uses the order take_profit_price, or calculates cost_price + (R:R × risk distance) for LONG trades (R:R = 2.0× in DAY mode, 3.0× in SWING mode).',
         flowchart: {
           title: 'TP1 Decision Flowchart (Click any node or test a scenario below)',
           interactiveTp1: true,
@@ -613,7 +613,7 @@ export const DOC_TOPICS = [
               color: 'info',
               label: 'Position Open & Watched by Exit Sentinel',
               detail: 'Checked every pipeline cycle (default 60s) using live market price vs. SL & TP1',
-              more: 'Sample LONG entry: 10 shares at $100.00, Stop Loss $97.00 (1.5 × ATR), TP1 $104.50 (1:1.5 DAY R:R), ATR $1.50.',
+              more: 'Sample LONG entry: 10 shares at $100.00, Stop Loss $97.00 (1.5 × ATR), TP1 $106.00 (1:2.0 DAY R:R), ATR $1.50.',
               targetTopic: 'modes-schedules-states',
               targetLabel: 'Open Schedules & States',
             },
@@ -634,7 +634,7 @@ export const DOC_TOPICS = [
               color: 'success',
               label: 'Mode A vs. Mode B (Fee Check)',
               detail: '• Mode A (2+ shares & fees <= 30%): Sell 50% (EXIT_SENTINEL_TP1) → raise SL to fee-aware Break-Even → turn on Chandelier Trailing (2.0 × ATR) → sell rest on pullback.\n• Mode B (1 share or fees > 30%): Sell 100% at TP1 (EXIT_SENTINEL_FULL_TARGET).\n• Net P&L Guard: If gross_pnl <= roundtrip_fee, skip exit.',
-              more: 'With 10 shares @ $100.00 hitting $104.50, gross profit on 5 shares is $22.50 while fees are ~$2.30 (~10%, well under the 30% cap). Mode A sells 5 shares and protects the last 5 with Break-Even + Chandelier Trailing.',
+              more: 'With 10 shares @ $100.00 hitting $106.00, gross profit on 5 shares is $30.00 while fees are ~$2.30 (~8%, well under the 30% cap). Mode A sells 5 shares and protects the last 5 with Break-Even + Chandelier Trailing.',
               targetTopic: 'portfolio-pnl-cost-basis',
               targetLabel: 'Open Portfolio P&L',
             },
@@ -692,9 +692,9 @@ export const DOC_TOPICS = [
         },
         bullets: [
           {
-            label: 'Simple Example (LONG — 10 shares at $100.00, SL $97.00, TP1 $104.50)',
+            label: 'Simple Example (LONG — 10 shares at $100.00, SL $97.00, TP1 $106.00)',
             detail:
-              'If price hits $104.50, Mode A sells 5 shares to lock in profit and moves Stop Loss on the other 5 shares up to fee-aware Break-Even (~$100.40+). If price climbs to $110.00 (ATR = $1.50), the Chandelier Trailing floor rises to $107.00 and sells the last 5 shares if price dips back there. If price never hits $104.50 and drops to $97.00, Stop Loss sells all 10 shares to cap your loss.',
+              'If price hits $106.00, Mode A sells 5 shares to lock in profit and moves Stop Loss on the other 5 shares up to fee-aware Break-Even (~$100.40+). If price climbs to $110.00 (ATR = $1.50), the Chandelier Trailing floor rises to $107.00 and sells the last 5 shares if price dips back there. If price never hits $106.00 and drops to $97.00, Stop Loss sells all 10 shares to cap your loss.',
           },
           {
             label: 'SHORT Positions Work in Reverse',
@@ -814,7 +814,7 @@ export const DOC_TOPICS = [
             ['Holding Style', 'Same-day trades; no planned overnight hold.', 'Multi-day holds (holding_days >= 1).'],
             ['Risk per Trade (Rule 1)', 'Up to 2.0% hard cap (Haziq sizes at 1.5%).', 'Up to 1.0% cap to protect against overnight gaps.'],
             ['Buy Window (Rule 6, NY)', '09:45:00 – 15:44:59 ET.', '09:30:00 – 15:59:59 ET.'],
-            ['Profit Target (TP1 R:R)', 'Min 1:1.5 – 1:2 reward-to-risk.', 'Min 1:3 reward-to-risk.'],
+            ['Profit Target (TP1 R:R)', 'Min 1:2.0 reward-to-risk.', 'Min 1:3.0 reward-to-risk.'],
             ['PDT Count (< $25k)', 'Counts toward 3 day trades / 5 business days.', 'Overnight holds (holding_days >= 1) are exempt.'],
             ['Optional Time/Vol Exit', '15:45 NY force-exit (when mode flag enabled).', '> 2.5 × ATR surge alert (when mode flag enabled).'],
             ['L0 52W High Floor', '-65% (-0.65) from 52-week high.', '-25% (-0.25) from 52-week high.'],
@@ -1609,7 +1609,7 @@ export function DocumentationPage() {
 function evaluateTp1Scenario({ price, qty, postTp1, dayEodExit }) {
   const entry = 100.0;
   const sl = 97.0;
-  const tp1 = 104.5;
+  const tp1 = 106.0;
   const atr = 1.5;
   const peak = Math.max(tp1, price + (postTp1 ? 3.0 : 0));
   const trailingFloor = Math.max(entry, Number((peak - 2.0 * atr).toFixed(2)));
@@ -1689,15 +1689,15 @@ function evaluateTp1Scenario({ price, qty, postTp1, dayEodExit }) {
 }
 
 function Tp1Simulator({ onBranchChange }) {
-  const [price, setPrice] = useState(104.5);
+  const [price, setPrice] = useState(106.0);
   const [qty, setQty] = useState(10);
   const [postTp1, setPostTp1] = useState(false);
   const [dayEodExit, setDayEodExit] = useState(false);
 
   const presets = [
     { id: 'hold', label: 'Between SL & TP1', price: 101.8, qty: 10, postTp1: false, dayEodExit: false },
-    { id: 'mode-a', label: 'Hits TP1 (10 sh)', price: 104.5, qty: 10, postTp1: false, dayEodExit: false },
-    { id: 'mode-b', label: 'Hits TP1 (1 sh)', price: 104.5, qty: 1, postTp1: false, dayEodExit: false },
+    { id: 'mode-a', label: 'Hits TP1 (10 sh)', price: 106.0, qty: 10, postTp1: false, dayEodExit: false },
+    { id: 'mode-b', label: 'Hits TP1 (1 sh)', price: 106.0, qty: 1, postTp1: false, dayEodExit: false },
     { id: 'trail', label: 'Post-TP1 Pullback', price: 106.5, qty: 10, postTp1: true, dayEodExit: false },
     { id: 'sl', label: 'Drops to SL', price: 97.0, qty: 10, postTp1: false, dayEodExit: false },
     { id: 'eod', label: '15:45 NY Exit', price: 100.8, qty: 10, postTp1: false, dayEodExit: true },
@@ -1726,7 +1726,7 @@ function Tp1Simulator({ onBranchChange }) {
     >
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.25 }}>
         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-          Interactive TP1 Scenario Simulator (Entry $100.00 • SL $97.00 • TP1 $104.50)
+          Interactive TP1 Scenario Simulator (Entry $100.00 • SL $97.00 • TP1 $106.00)
         </Typography>
         <ButtonGroup size="small" aria-label="Position share size">
           <Button
@@ -1779,7 +1779,7 @@ function Tp1Simulator({ onBranchChange }) {
           marks={[
             { value: 97, label: 'SL $97' },
             { value: 100, label: 'Entry $100' },
-            { value: 104.5, label: 'TP1 $104.5' },
+            { value: 106.0, label: 'TP1 $106.0' },
           ]}
         />
       </Box>
