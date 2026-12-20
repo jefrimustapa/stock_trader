@@ -21,6 +21,7 @@ import {
   Select,
   MenuItem,
   FormControl,
+  Tooltip,
 } from '@mui/material';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import SettingsIcon from '@mui/icons-material/Settings';
@@ -1356,7 +1357,12 @@ export function SettingsPage({
                   <Grid container spacing={2} sx={{ mb: 2.5 }}>
                     <Grid item xs={12} sm={4}>
                       <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
-                        <Typography variant="caption" color="text.secondary">Activity DB Size (incl. WAL/SHM)</Typography>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <Typography variant="caption" color="text.secondary">Activity DB Size (incl. WAL/SHM)</Typography>
+                          <Tooltip title="Combined disk size of agent_activity.sqlite plus its SQLite WAL (-wal) and shared-memory (-shm) files.">
+                            <InfoOutlinedIcon sx={{ fontSize: 14, color: 'text.secondary', cursor: 'help' }} />
+                          </Tooltip>
+                        </Box>
                         <Typography id="retention-db-size" variant="subtitle1" sx={{ fontWeight: 700 }}>
                           {retentionStatus ? formatBytes(retentionStatus.storage?.total_db_bytes) : '—'}
                         </Typography>
@@ -1364,7 +1370,12 @@ export function SettingsPage({
                     </Grid>
                     <Grid item xs={12} sm={4}>
                       <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
-                        <Typography variant="caption" color="text.secondary">Backup Files ({retentionStatus?.storage?.backup_count ?? 0})</Typography>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <Typography variant="caption" color="text.secondary">Backup Files ({retentionStatus?.storage?.backup_count ?? 0})</Typography>
+                          <Tooltip title="Count and total size of .bak and .backup files stored in shared_data.">
+                            <InfoOutlinedIcon sx={{ fontSize: 14, color: 'text.secondary', cursor: 'help' }} />
+                          </Tooltip>
+                        </Box>
                         <Typography id="retention-backup-size" variant="subtitle1" sx={{ fontWeight: 700 }}>
                           {retentionStatus ? formatBytes(retentionStatus.storage?.backup_total_bytes) : '—'}
                         </Typography>
@@ -1372,7 +1383,12 @@ export function SettingsPage({
                     </Grid>
                     <Grid item xs={12} sm={4}>
                       <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
-                        <Typography variant="caption" color="text.secondary">Rows (Delib / Cycles / Orders)</Typography>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <Typography variant="caption" color="text.secondary">Rows (Delib / Cycles / Orders)</Typography>
+                          <Tooltip title="Live row counts for agent_deliberations, simulation_cycles, and paper_orders. paper_orders are never deleted by retention cleanup.">
+                            <InfoOutlinedIcon sx={{ fontSize: 14, color: 'text.secondary', cursor: 'help' }} />
+                          </Tooltip>
+                        </Box>
                         <Typography id="retention-row-counts" variant="subtitle1" sx={{ fontWeight: 700 }}>
                           {retentionStatus
                             ? `${retentionStatus.counts?.deliberations_total ?? 0} / ${retentionStatus.counts?.cycles_total ?? 0} / ${retentionStatus.counts?.paper_orders_total ?? 0}`
@@ -1390,6 +1406,7 @@ export function SettingsPage({
                         size="small"
                         type="number"
                         label="Deliberations Retention (days)"
+                        helperText="Deletes agent_deliberations reasoning rows older than N days (1–365). Order-linked rows stay protected when enabled below."
                         inputProps={{ min: 1, max: 365 }}
                         value={config.deliberations_retention_days ?? 14}
                         onChange={(e) => setConfig((prev) => ({ ...prev, deliberations_retention_days: e.target.value }))}
@@ -1402,6 +1419,7 @@ export function SettingsPage({
                         size="small"
                         type="number"
                         label="Cycles & Backups Retention (days)"
+                        helperText="Deletes simulation_cycles with no remaining deliberations, and expired .bak/.backup files (if pruning is enabled), older than N days (1–365)."
                         inputProps={{ min: 1, max: 365 }}
                         value={config.cycles_retention_days ?? 30}
                         onChange={(e) => setConfig((prev) => ({ ...prev, cycles_retention_days: e.target.value }))}
@@ -1409,71 +1427,119 @@ export function SettingsPage({
                     </Grid>
                   </Grid>
 
-                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mb: 2 }}>
-                    <FormControlLabel
-                      control={
-                        <Switch
-                          id="switch-retention-enabled"
-                          checked={Boolean(config.retention_enabled)}
-                          onChange={(e) => setConfig((prev) => ({ ...prev, retention_enabled: e.target.checked }))}
-                          color="primary"
-                        />
-                      }
-                      label={<Typography variant="body2">Enable scheduled off-hours cleanup</Typography>}
-                    />
-                    <FormControlLabel
-                      control={
-                        <Switch
-                          id="switch-keep-order-linked"
-                          checked={config.keep_order_linked_deliberations !== false}
-                          onChange={(e) => setConfig((prev) => ({ ...prev, keep_order_linked_deliberations: e.target.checked }))}
-                          color="primary"
-                        />
-                      }
-                      label={<Typography variant="body2">Always preserve deliberations linked to orders (order_id)</Typography>}
-                    />
-                    <FormControlLabel
-                      control={
-                        <Switch
-                          id="switch-prune-backup-files"
-                          checked={Boolean(config.prune_backup_files)}
-                          onChange={(e) => setConfig((prev) => ({ ...prev, prune_backup_files: e.target.checked }))}
-                          color="warning"
-                        />
-                      }
-                      label={<Typography variant="body2">Prune expired backup files (.bak / .backup)</Typography>}
-                    />
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 2 }}>
+                    <Box>
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            id="switch-retention-enabled"
+                            checked={Boolean(config.retention_enabled)}
+                            onChange={(e) => setConfig((prev) => ({ ...prev, retention_enabled: e.target.checked }))}
+                            color="primary"
+                          />
+                        }
+                        label={
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <Typography variant="body2">Enable scheduled off-hours cleanup</Typography>
+                            <Tooltip title="When ON, Bridge runs retention cleanup automatically once per UTC day outside US regular market hours (09:30–16:00 NY).">
+                              <InfoOutlinedIcon sx={{ fontSize: 15, color: 'text.secondary', cursor: 'help' }} />
+                            </Tooltip>
+                          </Box>
+                        }
+                      />
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                        Runs automatically once daily outside US market hours (09:30–16:00 NY). When OFF, cleanup runs manually only.
+                      </Typography>
+                    </Box>
+                    <Box>
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            id="switch-keep-order-linked"
+                            checked={config.keep_order_linked_deliberations !== false}
+                            onChange={(e) => setConfig((prev) => ({ ...prev, keep_order_linked_deliberations: e.target.checked }))}
+                            color="primary"
+                          />
+                        }
+                        label={
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <Typography variant="body2">Always preserve deliberations linked to orders (order_id)</Typography>
+                            <Tooltip title="Recommended ON. Protects any deliberation row that resulted in an order (non-empty order_id) so trade audit trails remain intact.">
+                              <InfoOutlinedIcon sx={{ fontSize: 15, color: 'text.secondary', cursor: 'help' }} />
+                            </Tooltip>
+                          </Box>
+                        }
+                      />
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                        Keeps reasoning logs attached to executed orders even after the retention window expires.
+                      </Typography>
+                    </Box>
+                    <Box>
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            id="switch-prune-backup-files"
+                            checked={Boolean(config.prune_backup_files)}
+                            onChange={(e) => setConfig((prev) => ({ ...prev, prune_backup_files: e.target.checked }))}
+                            color="warning"
+                          />
+                        }
+                        label={
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <Typography variant="body2">Prune expired backup files (.bak / .backup)</Typography>
+                            <Tooltip title="Default OFF for safety. When ON, permanently deletes .bak and .backup files in shared_data older than Cycles & Backups Retention (days).">
+                              <InfoOutlinedIcon sx={{ fontSize: 15, color: 'text.secondary', cursor: 'help' }} />
+                            </Tooltip>
+                          </Box>
+                        }
+                      />
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', pl: 6.5 }}>
+                        Permanently removes old <code>.bak</code> / <code>.backup</code> files in <code>shared_data</code> past the Cycles &amp; Backups retention age.
+                      </Typography>
+                    </Box>
                   </Box>
 
                   <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, alignItems: 'center' }}>
-                    <Button
-                      id="btn-save-retention-policy"
-                      variant="contained"
-                      disabled={retentionSaving || retentionRunning}
-                      onClick={handleSaveRetentionPolicy}
-                      sx={{ ...ACTION_BUTTON_SX, fontWeight: 700 }}
-                    >
-                      {retentionSaving ? 'Saving...' : 'Save Policy'}
-                    </Button>
-                    <Button
-                      id="btn-preview-retention"
-                      variant="outlined"
-                      disabled={retentionRunning}
-                      onClick={handlePreviewRetention}
-                      sx={ACTION_BUTTON_SX}
-                    >
-                      Preview
-                    </Button>
-                    <Button
-                      id="btn-run-retention-now"
-                      variant="contained"
-                      color="warning"
-                      disabled={retentionRunning}
-                      onClick={handleRunRetentionCleanup}
-                      sx={{ ...ACTION_BUTTON_SX, fontWeight: 700 }}
-                    >
-                      {retentionRunning ? 'Running...' : 'Run Cleanup Now'}
-                    </Button>
+                    <Tooltip title="Save the retention days and toggle settings to screener_config.sqlite for future scheduled runs.">
+                      <span>
+                        <Button
+                          id="btn-save-retention-policy"
+                          variant="contained"
+                          disabled={retentionSaving || retentionRunning}
+                          onClick={handleSaveRetentionPolicy}
+                          sx={{ ...ACTION_BUTTON_SX, fontWeight: 700 }}
+                        >
+                          {retentionSaving ? 'Saving...' : 'Save Policy'}
+                        </Button>
+                      </span>
+                    </Tooltip>
+                    <Tooltip title="Dry-run only: shows what would be deleted and preserved without modifying data.">
+                      <span>
+                        <Button
+                          id="btn-preview-retention"
+                          variant="outlined"
+                          disabled={retentionRunning}
+                          onClick={handlePreviewRetention}
+                          sx={ACTION_BUTTON_SX}
+                        >
+                          Preview
+                        </Button>
+                      </span>
+                    </Tooltip>
+                    <Tooltip title="Deletes expired rows immediately and runs a guarded SQLite VACUUM if rows were deleted and no cycle is active.">
+                      <span>
+                        <Button
+                          id="btn-run-retention-now"
+                          variant="contained"
+                          color="warning"
+                          disabled={retentionRunning}
+                          onClick={handleRunRetentionCleanup}
+                          sx={{ ...ACTION_BUTTON_SX, fontWeight: 700 }}
+                        >
+                          {retentionRunning ? 'Running...' : 'Run Cleanup Now'}
+                        </Button>
+                      </span>
+                    </Tooltip>
                   </Box>
 
                   {retentionPreview && (

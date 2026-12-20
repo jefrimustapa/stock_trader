@@ -958,6 +958,25 @@ export const DOC_TOPICS = [
           },
         ],
       },
+      {
+        heading: '4. Data Retention Policy & Storage Cleanup',
+        description:
+          'Configure automated or manual cleanup under Settings & Gateway → Agent Activity Display → Data Retention Policy. Trade records in paper_orders are never deleted.',
+        table: {
+          headers: ['Setting / Button', 'Default', 'What It Does'],
+          rows: [
+            ['Activity DB Size (incl. WAL/SHM)', 'Live', 'Total disk usage of agent_activity.sqlite plus its -wal and -shm files.'],
+            ['Backup Files', 'Live', 'Count and total size of .bak and .backup files under shared_data.'],
+            ['Rows (Delib / Cycles / Orders)', 'Live', 'Current row counts for agent_deliberations, simulation_cycles, and paper_orders.'],
+            ['Deliberations Retention (days)', '14 days (1–365)', 'Deletes agent_deliberations rows older than N days unless protected by order_id preservation.'],
+            ['Cycles & Backups Retention (days)', '30 days (1–365)', 'Deletes simulation_cycles with no remaining deliberations, and expired .bak/.backup files (when enabled), older than N days.'],
+            ['Enable scheduled off-hours cleanup', 'OFF', 'Runs cleanup automatically once per UTC day outside US regular market hours (09:30–16:00 NY).'],
+            ['Always preserve deliberations linked to orders (order_id)', 'ON', 'Keeps any deliberation with a non-empty order_id regardless of age to preserve trade audit trails.'],
+            ['Prune expired backup files (.bak / .backup)', 'OFF', 'Permanently removes .bak / .backup files in shared_data older than the Cycles & Backups retention window.'],
+            ['Save Policy / Preview / Run Cleanup Now', 'Actions', 'Save persists to screener_config.sqlite. Preview is a read-only dry-run. Run Cleanup Now deletes eligible rows and runs a guarded VACUUM (skipped if 0 deletions, active cycle, or busy DB).'],
+          ],
+        },
+      },
     ],
   },
   {
