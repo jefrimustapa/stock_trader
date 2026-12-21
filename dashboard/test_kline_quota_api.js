@@ -372,6 +372,43 @@ async function runTests() {
     check('HOM-246 BVA [Many]: US.MSFT in_watchlist is true', enrichedMany[1].in_watchlist === true);
     check('HOM-246 BVA [Many]: MY.5183 in_watchlist is false (not in watchlist)', enrichedMany[2].in_watchlist === false);
 
+    // -------------------------------------------------------------
+    // 11. Dynamic K-Line Quota Regression & BVA Tests (fix/dynamic-kline-quota)
+    // -------------------------------------------------------------
+    console.log('\n--- 11. Dynamic K-Line Quota Regression & BVA Tests ---');
+    const { getKlineQuotaData } = require('./server.js');
+    const dynDbPath = path.join(TEST_SHARED_DATA_DIR, 'quota_dynamic_test.sqlite');
+    initQuotaDb(dynDbPath, [
+      { symbol: 'AAPL', first_requested_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86400000).toISOString(), request_count: 1 },
+      { symbol: 'MSFT', first_requested_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86400000).toISOString(), request_count: 1 },
+    ]);
+    const dynDb = new DatabaseSync(dynDbPath);
+    dynDb.exec(`
+      CREATE TABLE IF NOT EXISTS opend_quota_sync (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        used_quota INTEGER NOT NULL,
+        remain_quota INTEGER NOT NULL,
+        total_quota INTEGER NOT NULL,
+        synced_at TEXT NOT NULL
+      );
+      INSERT INTO opend_quota_sync (id, used_quota, remain_quota, total_quota, synced_at)
+      VALUES (1, 2, 298, 300, '${new Date().toISOString()}');
+    `);
+    dynDb.close();
+
+    const dynRes300 = getKlineQuotaData(dynDbPath, null);
+    check('Regression [300 tier]: total_quota reads 300 from opend_quota_sync', dynRes300.total_quota === 300);
+    check('Regression [300 tier]: remaining_quota is 298', dynRes300.remaining_quota === 298);
+    check('Regression [300 tier]: percent_used is 0.7', dynRes300.percent_used === 0.7);
+
+    const dynRes1000 = getKlineQuotaData(dynDbPath, null, 1000);
+    check('BVA [1000 override]: total_quota uses live override 1000', dynRes1000.total_quota === 1000);
+    check('BVA [1000 override]: remaining_quota is 998', dynRes1000.remaining_quota === 998);
+
+    const dynResZeroGuard = getKlineQuotaData(dynDbPath, null, 0);
+    check('BVA [0 override]: ignores non-positive override and falls back safely', dynResZeroGuard.total_quota === 300);
+    check('BVA [0 override]: percent_used is finite number', Number.isFinite(dynResZeroGuard.percent_used));
+
   } finally {
     if (serverProcess) {
       serverProcess.kill('SIGTERM');

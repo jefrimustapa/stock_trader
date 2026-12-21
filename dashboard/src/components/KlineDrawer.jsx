@@ -1017,7 +1017,7 @@ export function KlineDrawer({ open, onClose, stock }) {
                       OpenD Subscription Quota Full
                     </Typography>
                     <Typography variant="body2" sx={{ color: 'text.secondary', mb: 2, maxWidth: 420, mx: 'auto' }}>
-                      Maximum 100 concurrent Moomoo subscription slots reached. Unused slots release automatically after the 60-second hold period expires.
+                      Maximum concurrent Moomoo subscription slots reached. Unused slots release automatically after the 60-second hold period expires.
                     </Typography>
                     <Box sx={{ display: 'flex', justifyContent: 'center', gap: 1.5 }}>
                       <Button

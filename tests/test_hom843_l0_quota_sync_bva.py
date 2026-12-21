@@ -326,6 +326,16 @@ class TestHom843L0QuotaSyncBVA(unittest.TestCase):
         self.assertEqual(res.source, "REAL")
         self.assertIsNone(res.kline_quota)
 
+    def test_dynamic_realtime_remaining_uses_synced_total_quota(self):
+        tracker = QuotaTracker(self.db_path, max_30d_symbols=100)
+        tracker.sync_from_opend(used_quota=10, remain_quota=290, detail_list=[])
+        summary = tracker.get_quota_summary(self.base_time)
+        self.assertEqual(summary["realtime_remaining"], 300)
+
+        tracker.sync_from_opend(used_quota=50, remain_quota=950, detail_list=[])
+        summary_1000 = tracker.get_quota_summary(self.base_time)
+        self.assertEqual(summary_1000["realtime_remaining"], 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

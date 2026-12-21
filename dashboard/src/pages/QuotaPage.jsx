@@ -74,7 +74,10 @@ export function QuotaPage({ initialQuotaData = null }) {
   );
   const realRemain = isMoomooConnected ? moomooQuota.remain_quota : null;
   const realUsed = isMoomooConnected ? moomooQuota.used_quota : null;
-  const realTotal = isMoomooConnected ? (moomooQuota.total_quota ?? 100) : 100;
+  const computedRealTotal = isMoomooConnected
+    ? (moomooQuota.total_quota ?? ((typeof moomooQuota.used_quota === 'number' && typeof moomooQuota.remain_quota === 'number') ? (moomooQuota.used_quota + moomooQuota.remain_quota) : null))
+    : (quotaData?.total_quota ?? null);
+  const realTotal = (typeof computedRealTotal === 'number' && computedRealTotal > 0) ? computedRealTotal : null;
   const realPercent = isMoomooConnected && realTotal > 0 ? Number(((realUsed / realTotal) * 100).toFixed(1)) : null;
 
   // Real Moomoo OpenAPI counter list (fail-closed: empty when OpenD unavailable)
@@ -607,7 +610,7 @@ export function QuotaPage({ initialQuotaData = null }) {
                 No Symbols Retrieved (0 Symbols)
               </Typography>
               <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5, maxWidth: 500, mx: 'auto' }}>
-                No historical K-lines retrieved from Moomoo OpenAPI within this 30-day window (0 / {realTotal} quota used).
+                No historical K-lines retrieved from Moomoo OpenAPI within this 30-day window (0 / {realTotal ?? '-'} quota used).
               </Typography>
             </Box>
           ) : (
