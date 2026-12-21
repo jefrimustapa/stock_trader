@@ -68,7 +68,10 @@ export function KpiCards({ statusData, dataPayload, portfolioData }) {
   );
   const klineRemaining = isMoomooConnected ? moomooQuota.remain_quota : '-';
   const klineUsed = isMoomooConnected ? moomooQuota.used_quota : null;
-  const klineTotal = isMoomooConnected ? (moomooQuota.total_quota ?? 100) : 100;
+  const computedTotal = isMoomooConnected
+    ? (moomooQuota.total_quota ?? ((typeof moomooQuota.used_quota === 'number' && typeof moomooQuota.remain_quota === 'number') ? (moomooQuota.used_quota + moomooQuota.remain_quota) : null))
+    : (dataPayload?.total_quota ?? watchlistData?.total_quota ?? null);
+  const klineTotal = (typeof computedTotal === 'number' && computedTotal > 0) ? computedTotal : null;
   const klinePercent = isMoomooConnected && klineTotal > 0 ? Math.min(100, Math.max(0, ((klineUsed || 0) / klineTotal) * 100)) : 0;
 
   const cardActionSx = {

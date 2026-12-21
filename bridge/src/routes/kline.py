@@ -61,7 +61,7 @@ def get_active_subscriptions(caller: str = Depends(authenticate_request)):
     subs = client.subscription_manager.get_subscriptions()
     return {
         "count": len(subs),
-        "limit": 100,
+        "limit": client.subscription_manager.max_slots,
         "subscriptions": subs,
         "caller": caller,
         "timestamp": datetime.now(timezone.utc).isoformat()

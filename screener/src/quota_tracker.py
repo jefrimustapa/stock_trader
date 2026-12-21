@@ -269,7 +269,12 @@ class QuotaTracker:
             rem_kline = max(0, self.max_30d_symbols - used_kline)
         used_rt_symbols = self.get_realtime_subscribed_count()
         used_rt_slots = used_rt_symbols * 2  # Quote + 15M bar = 2 slots
-        rem_rt_slots = max(0, 100 - used_rt_slots)
+        total_rt_slots = (
+            int(synced["total_quota"])
+            if synced is not None and int(synced.get("total_quota", 0)) > 0
+            else self.max_30d_symbols
+        )
+        rem_rt_slots = max(0, total_rt_slots - used_rt_slots)
 
         return {
             "kline_30d_used": used_kline,

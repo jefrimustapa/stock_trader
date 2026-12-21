@@ -1225,18 +1225,23 @@ function enrichMoomooDetailList(detailList, activeWatchlistSymbols, referenceTim
     });
 }
 
-function getKlineQuotaData(customDbPath = null, customWatchlistPath = null) {
+function getKlineQuotaData(customDbPath = null, customWatchlistPath = null, totalQuotaOverride = null) {
     const quotaDbPath = customDbPath || path.join(SHARED_DATA_DIR, 'quota_tracker.sqlite');
-    const TOTAL_QUOTA = 100;
+    const envFallback = Number(process.env.MAX_KLINE_30D_SYMBOLS);
+    const fallbackTotal = (Number.isFinite(envFallback) && envFallback > 0) ? Math.floor(envFallback) : 100;
+    const overrideTotal = (typeof totalQuotaOverride === 'number' && Number.isFinite(totalQuotaOverride) && totalQuotaOverride > 0)
+        ? Math.floor(totalQuotaOverride)
+        : null;
+    const initialTotal = overrideTotal ?? fallbackTotal;
     const now = new Date();
     const nowMs = now.getTime();
     const activeWatchlistSymbols = getActiveWatchlistSymbols(customWatchlistPath);
 
     if (!fs.existsSync(quotaDbPath)) {
         return {
-            total_quota: TOTAL_QUOTA,
+            total_quota: initialTotal,
             used_quota: 0,
-            remaining_quota: TOTAL_QUOTA,
+            remaining_quota: initialTotal,
             percent_used: 0.0,
             status: 'HEALTHY',
             as_of: now.toISOString(),
@@ -1252,9 +1257,9 @@ function getKlineQuotaData(customDbPath = null, customWatchlistPath = null) {
         if (!tableCheck) {
             db.close();
             return {
-                total_quota: TOTAL_QUOTA,
+                total_quota: initialTotal,
                 used_quota: 0,
-                remaining_quota: TOTAL_QUOTA,
+                remaining_quota: initialTotal,
                 percent_used: 0.0,
                 status: 'HEALTHY',
                 as_of: now.toISOString(),
@@ -1262,6 +1267,21 @@ function getKlineQuotaData(customDbPath = null, customWatchlistPath = null) {
                 db_exists: false
             };
         }
+
+        let syncedTotal = null;
+        try {
+            const syncTableCheck = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='opend_quota_sync'").get();
+            if (syncTableCheck) {
+                const syncRow = db.prepare("SELECT total_quota FROM opend_quota_sync WHERE id = 1").get();
+                if (syncRow && Number.isFinite(Number(syncRow.total_quota)) && Number(syncRow.total_quota) > 0) {
+                    syncedTotal = Math.floor(Number(syncRow.total_quota));
+                }
+            }
+        } catch (syncErr) {
+            console.warn('[Dashboard] Could not read opend_quota_sync:', syncErr.message);
+        }
+
+        const totalQuota = overrideTotal ?? syncedTotal ?? fallbackTotal;
 
         const rows = db.prepare(`
             SELECT symbol, first_requested_at, expires_at, request_count
@@ -1299,8 +1319,8 @@ function getKlineQuotaData(customDbPath = null, customWatchlistPath = null) {
 
         const activeSymbols = symbols.filter(s => s.status === 'ACTIVE');
         const usedQuota = activeSymbols.length;
-        const remainingQuota = Math.max(0, TOTAL_QUOTA - usedQuota);
-        const percentUsed = Number(((usedQuota / TOTAL_QUOTA) * 100).toFixed(1));
+        const remainingQuota = Math.max(0, totalQuota - usedQuota);
+        const percentUsed = totalQuota > 0 ? Number(((usedQuota / totalQuota) * 100).toFixed(1)) : 0.0;
 
         let status = 'HEALTHY';
         if (percentUsed >= 90) {
@@ -1310,7 +1330,7 @@ function getKlineQuotaData(customDbPath = null, customWatchlistPath = null) {
         }
 
         return {
-            total_quota: TOTAL_QUOTA,
+            total_quota: totalQuota,
             used_quota: usedQuota,
             remaining_quota: remainingQuota,
             percent_used: percentUsed,
@@ -1382,8 +1402,11 @@ async function getMoomooOpenApiQuota(customBridgeUrl = null) {
 
 app.get('/api/screener/kline-quota', authenticateDashboard, async (req, res) => {
     try {
-        const quotaData = getKlineQuotaData();
         const moomooQuota = await getMoomooOpenApiQuota();
+        const liveTotalQuota = (moomooQuota && moomooQuota.connected && typeof moomooQuota.total_quota === 'number' && moomooQuota.total_quota > 0)
+            ? moomooQuota.total_quota
+            : null;
+        const quotaData = getKlineQuotaData(null, null, liveTotalQuota);
         const activeWatchlistSymbols = getActiveWatchlistSymbols();
 
         let enrichedMoomooQuota = { ...moomooQuota };

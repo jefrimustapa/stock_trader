@@ -1,6 +1,7 @@
 import concurrent.futures
 import logging
 import math
+import os
 import random
 import socket
 import threading
@@ -77,6 +78,30 @@ class SubscriptionManager:
         self.client = client
         self.subscriptions: Dict[str, Dict[str, Any]] = {}
         self.lock = threading.RLock()
+        try:
+            env_slots = int(os.getenv("MAX_SUBSCRIPTION_SLOTS", os.getenv("MAX_KLINE_30D_SYMBOLS", "100")))
+        except (ValueError, TypeError):
+            env_slots = 100
+        self.max_slots = max(1, env_slots)
+        self._slots_synced = False
+
+    def _refresh_max_slots(self, ctx: Any) -> None:
+        """Query OpenD for actual subscription quota when connected."""
+        if self._slots_synced or ctx is None:
+            return
+        try:
+            query_fn = getattr(ctx, "query_subscription", None)
+            if callable(query_fn):
+                ret, data = query_fn(is_all_conn=True)
+                if ret == RET_OK and isinstance(data, dict):
+                    used = int(data.get("total_used", 0) or 0)
+                    remain = int(data.get("remain", 0) or 0)
+                    total = used + remain
+                    if total > 0:
+                        self.max_slots = total
+                        self._slots_synced = True
+        except Exception as e:
+            logger.warning("Failed to query OpenD subscription limit, using %d: %s", self.max_slots, e)
 
     @staticmethod
     def normalize_symbol(symbol: Optional[str]) -> str:
@@ -253,19 +278,6 @@ class SubscriptionManager:
                 sub["pending_unsub"] = False
                 sub["ref_count"] = max(1, sub["ref_count"] + 1)
             else:
-                if len(self.subscriptions) >= 80:
-                    self._evict_expired_unsub()
-
-                if len(self.subscriptions) >= 100:
-                    return {
-                        "status": "ERROR",
-                        "connected": True,
-                        "symbol": norm_sym,
-                        "interval": norm_int,
-                        "candles": [],
-                        "error": "Had kuota langganan OpenD penuh (100 slot serentak)"
-                    }
-
                 ctx = self.client.get_quote_context()
                 if ctx is None:
                     return {
@@ -276,6 +288,21 @@ class SubscriptionManager:
                         "interval": norm_int,
                         "candles": [],
                         "error": "OpenQuoteContext tidak dapat diinisialisasi"
+                    }
+
+                self._refresh_max_slots(ctx)
+                evict_threshold = max(1, int(self.max_slots * 0.8))
+                if len(self.subscriptions) >= evict_threshold:
+                    self._evict_expired_unsub()
+
+                if len(self.subscriptions) >= self.max_slots:
+                    return {
+                        "status": "ERROR",
+                        "connected": True,
+                        "symbol": norm_sym,
+                        "interval": norm_int,
+                        "candles": [],
+                        "error": f"Had kuota langganan OpenD penuh ({self.max_slots} slot serentak)"
                     }
 
                 ret, sub_data = ctx.subscribe([norm_sym], [subtype])
