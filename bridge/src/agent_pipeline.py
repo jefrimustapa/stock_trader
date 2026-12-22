@@ -160,12 +160,18 @@ def _classify_haziq_rejection_reason(
 
     if not is_held or allow_scale_in:
         raw_shares = analysis.get("allocated_shares")
-        if raw_shares is not None and not isinstance(raw_shares, bool):
-            try:
-                if int(raw_shares) <= 0:
-                    return "REJECTED_HAZIQ_ZERO_SHARES"
-            except (TypeError, ValueError):
-                pass
+        if raw_shares is not None:
+            if isinstance(raw_shares, bool):
+                logger.warning("Ignoring boolean allocated_shares in Haziq rejection classifier: %r", raw_shares)
+            else:
+                try:
+                    shares_num = float(raw_shares)
+                    if not math.isfinite(shares_num) or not shares_num.is_integer():
+                        logger.warning("Ignoring non-integer allocated_shares in Haziq rejection classifier: %r", raw_shares)
+                    elif int(shares_num) <= 0:
+                        return "REJECTED_HAZIQ_ZERO_SHARES"
+                except (TypeError, ValueError):
+                    logger.warning("Ignoring invalid allocated_shares in Haziq rejection classifier: %r", raw_shares)
         fee_drag_gate = analysis.get("fee_drag_gate")
         if isinstance(fee_drag_gate, dict) and fee_drag_gate.get("passed") is False:
             return "REJECTED_HAZIQ_FEE_DRAG"
@@ -2221,7 +2227,7 @@ class AgentPipeline:
         s_sent_norm = float(nawwar_res.get("s_sent_norm", 0.0))
 
         s_total = calculate_composite_score(s_tech, s_sent_norm, trading_mode=mode)
-        sent_gate = 80.0 if mode == "SWING" else 50.0
+        sent_gate = 50.0 if mode == "DAY" else 80.0
         passed_entry_gate = (s_total >= 65.0) and (s_tech >= 60.0) and (s_sent_norm >= sent_gate)
 
         # Risk parameters: <= 1.0% equity for both DAY and SWING
@@ -3912,12 +3918,32 @@ class AgentPipeline:
                 nawwar_data = dict(analysis) if isinstance(analysis, dict) else analysis
                 if isinstance(nawwar_data, dict):
                     raw_sent_norm = nawwar_data.get("s_sent_norm")
-                    if raw_sent_norm is not None and not isinstance(raw_sent_norm, bool):
-                        try:
-                            sent_norm_val = float(raw_sent_norm)
-                        except (TypeError, ValueError):
-                            sent_norm_val = None
-                        if sent_norm_val is not None and math.isfinite(sent_norm_val):
+                    if raw_sent_norm is not None:
+                        sent_norm_val = None
+                        if isinstance(raw_sent_norm, bool):
+                            logger.warning(
+                                "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                raw_sent_norm,
+                            )
+                        else:
+                            try:
+                                parsed_val = float(raw_sent_norm)
+                                if math.isfinite(parsed_val):
+                                    sent_norm_val = parsed_val
+                                else:
+                                    logger.warning(
+                                        "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                        format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                        raw_sent_norm,
+                                    )
+                            except (TypeError, ValueError):
+                                logger.warning(
+                                    "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                    format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                    raw_sent_norm,
+                                )
+                        if sent_norm_val is not None:
                             nawwar_mode = str(nawwar_data.get("trading_mode") or mode or "SWING").upper()
                             sent_gate = 50.0 if nawwar_mode == "DAY" else 80.0
                             if nawwar_data.get("passed") and sent_norm_val < sent_gate:

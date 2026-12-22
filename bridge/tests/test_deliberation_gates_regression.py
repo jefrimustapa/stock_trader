@@ -67,6 +67,12 @@ class TestHaziqRejectionClassifier(unittest.TestCase):
             ),
             "REJECTED_HAZIQ_SENTIMENT_THRESHOLD",
         )
+        self.assertEqual(
+            _classify_haziq_rejection_reason(
+                {"s_total": 65.0}, {"s_tech": 60.0}, {"s_sent_norm": 80.0}, "UNKNOWN"
+            ),
+            "REJECTED_HAZIQ_COMPOSITE_THRESHOLD",
+        )
 
     def test_zero_shares_and_fee_drag_gates(self):
         self.assertEqual(
@@ -166,6 +172,7 @@ class TestRecordAgentDeliberationRegression(unittest.TestCase):
             ("US.DY1", "DAY", 49.9, True, False),
             ("US.DY2", "DAY", 50.0, True, True),
             ("US.UNK", "UNKNOWN", 79.9, True, False),
+            ("US.UNKP", "UNKNOWN", 80.0, True, True),
         ]
         for sym, mode, score, submitted_passed, expected_passed in cases:
             with self.subTest(sym=sym, mode=mode, score=score):

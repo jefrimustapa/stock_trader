@@ -52,6 +52,7 @@ const {
   formatScoreOutOf100,
   formatOptionalCurrency,
   formatPositiveEquity,
+  clampProgressScore,
   computeRiskRewardRatio,
   formatPositionSize,
 } = mod;
@@ -116,9 +117,19 @@ assert.equal(formatPositionSize({ allocated_shares: undefined, position_value: u
 assert.equal(formatPositionSize({ allocated_shares: 0, position_value: 0 }), '0 shares ($0.00)');
 assert.equal(formatPositionSize({ allocated_shares: 10, position_value: 51.4 }), '10 shares ($51.40)');
 assert.equal(formatPositionSize({ allocated_shares: 10 }), '10 shares');
+assert.equal(formatPositionSize({ position_value: 51.4 }), 'Value: $51.40');
+
+// --- clampProgressScore BVA ---
+assert.equal(clampProgressScore(-10), 0);
+assert.equal(clampProgressScore(0), 0);
+assert.equal(clampProgressScore(76.7), 76.7);
+assert.equal(clampProgressScore(120), 100);
+assert.equal(clampProgressScore(null), 0);
+assert.equal(clampProgressScore(true), 0);
 
 // --- Dynamic R:R ratio BVA ---
 assert.equal(computeRiskRewardRatio(5.14, 4.67, 5.84), '1:1.49');
+assert.equal(computeRiskRewardRatio(true, false, 2), '-');
 assert.equal(computeRiskRewardRatio(10, 10, 12), '-');
 assert.equal(computeRiskRewardRatio(10, 11, 12), '-');
 assert.equal(computeRiskRewardRatio(10, 9, 9), '-');

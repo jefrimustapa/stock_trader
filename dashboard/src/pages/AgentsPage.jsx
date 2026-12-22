@@ -189,9 +189,17 @@ export const formatPositiveEquity = (value, formatter) => {
   return formatter(num);
 };
 
+export const clampProgressScore = (score) => {
+  if (score === null || score === undefined || score === '' || typeof score === 'boolean') return 0;
+  const num = Number(score);
+  if (!Number.isFinite(num)) return 0;
+  return Math.min(100, Math.max(0, num));
+};
+
 export const computeRiskRewardRatio = (entry, stopLoss, takeProfit) => {
   if (entry == null || stopLoss == null || takeProfit == null) return '-';
   if (entry === '' || stopLoss === '' || takeProfit === '') return '-';
+  if (typeof entry === 'boolean' || typeof stopLoss === 'boolean' || typeof takeProfit === 'boolean') return '-';
   const e = Number(entry);
   const sl = Number(stopLoss);
   const tp = Number(takeProfit);
@@ -209,7 +217,7 @@ export const formatPositionSize = (haziq) => {
   const sharesNum = hasShares ? Number(sharesRaw) : NaN;
   const valueStr = formatOptionalCurrency(haziq?.position_value, 2);
   if (!Number.isFinite(sharesNum)) {
-    return valueStr === '-' ? '-' : `(${valueStr})`;
+    return valueStr === '-' ? '-' : `Value: ${valueStr}`;
   }
   return valueStr === '-' ? `${sharesNum} shares` : `${sharesNum} shares (${valueStr})`;
 };
@@ -1419,7 +1427,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
                     <LinearProgress
                       variant="determinate"
-                      value={selectedDelib.tariq?.s_tech || 0}
+                      value={clampProgressScore(selectedDelib.tariq?.s_tech)}
                       sx={{ flexGrow: 1, height: 8, borderRadius: 4 }}
                       color={selectedDelib.tariq?.passed ? 'info' : 'error'}
                     />
@@ -1491,7 +1499,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
                     <LinearProgress
                       variant="determinate"
-                      value={selectedDelib.nawwar?.s_sent_norm || 0}
+                      value={clampProgressScore(selectedDelib.nawwar?.s_sent_norm)}
                       sx={{ flexGrow: 1, height: 8, borderRadius: 4 }}
                       color={nawwarState.passed ? 'primary' : 'error'}
                     />
@@ -1592,7 +1600,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
                     <LinearProgress
                       variant="determinate"
-                      value={selectedDelib.haziq?.s_total || 0}
+                      value={clampProgressScore(selectedDelib.haziq?.s_total)}
                       sx={{ flexGrow: 1, height: 8, borderRadius: 4 }}
                       color={selectedDelib.haziq?.passed ? 'success' : 'error'}
                     />
