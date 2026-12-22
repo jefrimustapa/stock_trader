@@ -497,6 +497,7 @@ class AgentPipeline:
                     actual_fee REAL,
                     max_buying_power_snapshot REAL,
                     entry_slippage REAL,
+                    borrowed_amount REAL,
                     created_at TEXT NOT NULL
                 )
             """)
@@ -524,6 +525,8 @@ class AgentPipeline:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN max_buying_power_snapshot REAL")
             if "entry_slippage" not in paper_cols:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN entry_slippage REAL")
+            if "borrowed_amount" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN borrowed_amount REAL")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS session_retrospectives (
@@ -5530,7 +5533,7 @@ class AgentPipeline:
             SELECT id, client_order_id, order_id, cycle_id, symbol, order_side,
                    quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                    status, opend_status, message, time_in_force, trading_mode, source,
-                   dealt_qty, dealt_avg_price, acc_id, created_at
+                   dealt_qty, dealt_avg_price, acc_id, borrowed_amount, created_at
             FROM paper_orders
             ORDER BY created_at ASC, id ASC
         """)
@@ -5801,12 +5804,13 @@ class AgentPipeline:
 
         def consume_fifo_queue(
             queue: List[Dict[str, Any]], needed_qty: int, mutate: bool
-        ) -> Tuple[float, int, List[str], Optional[str], int, Optional[float]]:
-            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining, avg_market_price)."""
+        ) -> Tuple[float, int, List[str], Optional[str], int, Optional[float], float]:
+            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining, avg_market_price, borrowed_sum)."""
             matched_cost_sum = 0.0
             matched_qty_sum = 0
             matched_mkt_sum = 0.0
             matched_mkt_qty = 0
+            matched_borrowed_sum = 0.0
             matched_refs: List[str] = []
             first_entry_time = None
             remaining = needed_qty
@@ -5825,6 +5829,7 @@ class AgentPipeline:
                         continue
                     matched_cost_sum += take_qty * head["price"]
                     matched_qty_sum += take_qty
+                    matched_borrowed_sum += take_qty * float(head.get("borrowed_per_share") or 0.0)
                     lot_mkt = _resolve_market_price(head.get("market_price"))
                     if lot_mkt is not None:
                         matched_mkt_sum += take_qty * lot_mkt
@@ -5848,6 +5853,7 @@ class AgentPipeline:
                     take_qty = min(remaining, rem)
                     matched_cost_sum += take_qty * lot["price"]
                     matched_qty_sum += take_qty
+                    matched_borrowed_sum += take_qty * float(lot.get("borrowed_per_share") or 0.0)
                     lot_mkt = _resolve_market_price(lot.get("market_price"))
                     if lot_mkt is not None:
                         matched_mkt_sum += take_qty * lot_mkt
@@ -5858,7 +5864,7 @@ class AgentPipeline:
                     remaining -= take_qty
 
             avg_mkt_price = round(matched_mkt_sum / matched_mkt_qty, 2) if matched_mkt_qty > 0 else None
-            return matched_cost_sum, matched_qty_sum, matched_refs, first_entry_time, remaining, avg_mkt_price
+            return matched_cost_sum, matched_qty_sum, matched_refs, first_entry_time, remaining, avg_mkt_price, round(matched_borrowed_sum, 2)
 
         def format_hold_duration(start_ts: Any, end_ts: Any) -> str:
             if not start_ts or not end_ts:
@@ -5879,6 +5885,15 @@ class AgentPipeline:
                 return "< 1h"
 
         def make_lot(ord_id_val: int, ord_data: Dict[str, Any], lot_qty: int, lot_price: float, sym_val: str, summ: str, det: Dict[str, Any]) -> Dict[str, Any]:
+            raw_borrowed = ord_data.get("borrowed_amount")
+            try:
+                borrowed_val = float(raw_borrowed) if raw_borrowed is not None and not isinstance(raw_borrowed, bool) else 0.0
+            except (TypeError, ValueError):
+                borrowed_val = 0.0
+            if not math.isfinite(borrowed_val) or borrowed_val <= 0.0 or lot_qty <= 0:
+                borrowed_per_share = 0.0
+            else:
+                borrowed_per_share = borrowed_val / lot_qty
             return {
                 "id": ord_id_val,
                 "order_id": ord_data.get("order_id"),
@@ -5887,6 +5902,7 @@ class AgentPipeline:
                 "price": lot_price,
                 "market_price": _resolve_market_price(ord_data.get("market_price")),
                 "qty_remaining": lot_qty,
+                "borrowed_per_share": borrowed_per_share,
                 "thesis": summ,
                 "thesis_detail": det,
                 "symbol": sym_val,
@@ -5954,7 +5970,7 @@ class AgentPipeline:
 
             if side == "BUY":
                 sell_queue = sell_queues.get(clean_sym, [])
-                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty, sell_market_price = (
+                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty, sell_market_price, _ = (
                     consume_fifo_queue(sell_queue, qty, is_filled)
                 )
 
@@ -6062,7 +6078,7 @@ class AgentPipeline:
 
             elif side == "SELL":
                 queue = buy_queues.get(clean_sym, [])
-                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty, buy_market_price = (
+                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty, buy_market_price, matched_borrowed_sum = (
                     consume_fifo_queue(queue, qty, is_filled)
                 )
 
@@ -6162,6 +6178,7 @@ class AgentPipeline:
                         "sell_price": price,
                         "sell_market_price": sell_market_price,
                         "total_cost": total_cost_val,
+                        "borrowed_amount": round(matched_borrowed_sum, 2) if matched_borrowed_sum > 0 else 0.0,
                         "total_revenue": round(price * matched_qty_sum, 2),
                         "realized_pnl_usd": pnl_usd,
                         "realized_pnl_pct": pnl_pct,

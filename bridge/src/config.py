@@ -1,8 +1,37 @@
 import logging
+import math
 import os
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_positive_env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = float(raw)
+        if math.isfinite(val) and val > 0.0:
+            return val
+    except (TypeError, ValueError):
+        pass
+    logger.warning("Invalid %s=%r; falling back to default %s", name, raw, default)
+    return default
+
+
+def _parse_positive_env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = int(str(raw).strip())
+        if val > 0:
+            return val
+    except (TypeError, ValueError):
+        pass
+    logger.warning("Invalid %s=%r; falling back to default %s", name, raw, default)
+    return default
 
 
 class BridgeConfig:
@@ -74,6 +103,11 @@ class BridgeConfig:
     MOOMOO_FINRA_TAF_MAX: float = float(os.getenv("MOOMOO_FINRA_TAF_MAX", "8.30"))
     MOOMOO_INCLUDE_STAMP_DUTY: bool = os.getenv("MOOMOO_INCLUDE_STAMP_DUTY", "false").lower() in ("true", "1", "yes")
     MOOMOO_USD_MYR_RATE: float = float(os.getenv("MOOMOO_USD_MYR_RATE", "4.45"))
+
+    # Moomoo Paper Trading Rule #16 Margin & Short Selling Interest Rates (topic9_200)
+    MOOMOO_MARGIN_INTEREST_RATE: float = _parse_positive_env_float("MOOMOO_MARGIN_INTEREST_RATE", 0.048)  # 4.8% annualized
+    MOOMOO_SHORT_INTEREST_RATE: float = _parse_positive_env_float("MOOMOO_SHORT_INTEREST_RATE", 0.06)  # 6.0% annualized
+    MOOMOO_INTEREST_DAY_COUNT: int = _parse_positive_env_int("MOOMOO_INTEREST_DAY_COUNT", 360)
 
     # External News & Corporate Buyout Screening (Issue #41 / HOM-428 / HOM-429)
     FINNHUB_API_KEY: str = os.getenv("FINNHUB_API_KEY", "")
