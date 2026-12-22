@@ -168,12 +168,13 @@ def _normalize_deliberation_aliases(
                 data["thesis"] = data["rationale"]
             elif not _is_blank_text(data.get("reason")):
                 data["thesis"] = data["reason"]
-        if flow != "SELL":
-            if data.get("allocated_shares") is None:
+        held_action = str(data.get("held_action") or "").upper()
+        if flow != "SELL" and held_action not in ("HOLD", "EXIT_REQUEST"):
+            if data.get("allocated_shares") in (None, ""):
                 qty_val = _parse_nonneg_int(data.get("quantity"))
                 if qty_val is not None:
                     data["allocated_shares"] = qty_val
-            if data.get("position_value") is None:
+            if data.get("position_value") in (None, ""):
                 shares_val = _parse_nonneg_int(data.get("allocated_shares"))
                 entry_val = _parse_pos_float(data.get("entry_price"))
                 if shares_val is not None and entry_val is not None:

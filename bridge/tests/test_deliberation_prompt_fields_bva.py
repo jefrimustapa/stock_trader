@@ -36,6 +36,7 @@ class TestDispatcherPromptFields(unittest.TestCase):
             "smc_fvg_confluence",
             "support_level",
             "resistance_level",
+            "structural_breakdown",
             "notes",
         }
         self.assertTrue(required.issubset(ex.keys()), f"Missing: {required - set(ex.keys())}")
@@ -80,7 +81,7 @@ class TestDispatcherPromptFields(unittest.TestCase):
 
         _, sell_desc = self.dispatcher._build_l2_task_spec("CYC-1", "SELL", ["US.NVDA"], [])
         sell_ex = _extract_analysis_example(sell_desc)
-        self.assertTrue({"trading_mode", "held_action", "thesis", "reason"}.issubset(sell_ex.keys()))
+        self.assertTrue({"trading_mode", "held_action", "quantity", "thesis", "reason"}.issubset(sell_ex.keys()))
         self.assertIn("quantity", sell_desc)
 
     def test_danial_prompt_contains_notes_and_1_0_risk_example(self):
@@ -121,6 +122,20 @@ class TestNormalizeDeliberationAliasesBVA(unittest.TestCase):
         self.assertEqual(res["thesis"], "Stop hit")
         self.assertNotIn("allocated_shares", res)
         self.assertNotIn("position_value", res)
+
+        # Even if flow_type is MIXED/BUY, held_action HOLD/EXIT_REQUEST must not map exit quantity
+        mixed_res = _normalize_deliberation_aliases("haziq", orig, flow_type="MIXED")
+        self.assertNotIn("allocated_shares", mixed_res)
+        self.assertNotIn("position_value", mixed_res)
+
+    def test_haziq_empty_string_backfills_shares_and_value(self):
+        res = _normalize_deliberation_aliases(
+            "haziq",
+            {"allocated_shares": "", "position_value": "", "quantity": 4, "entry_price": 12.5},
+            flow_type="BUY",
+        )
+        self.assertEqual(res["allocated_shares"], 4)
+        self.assertEqual(res["position_value"], 50.0)
 
     def test_haziq_invalid_types_and_zero_boundary(self):
         # Zero shares is valid for rejected BUY candidates

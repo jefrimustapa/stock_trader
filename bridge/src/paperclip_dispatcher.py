@@ -726,13 +726,13 @@ class PaperclipDispatcher:
             analysis_example = (
                 '{"agent": "Tariq", "trading_mode": "SWING", "passed": true, "s_tech": 85.0, '
                 '"wyckoff_phase": "ACCUMULATION_PHASE_C", "smc_fvg_confluence": "Bullish FVG", '
-                '"support_level": 135.0, "resistance_level": 165.0, '
+                '"support_level": 135.0, "resistance_level": 165.0, "structural_breakdown": false, '
                 '"indicators": {"rsi": 54.0}, "notes": "Technical summary"}'
             )
             role_instr = (
                 "Perform L1 Technical Analysis (S_tech 0-100). "
                 "Include all fields: trading_mode, s_tech, passed, wyckoff_phase, smc_fvg_confluence, "
-                "support_level, resistance_level, notes."
+                "support_level, resistance_level, structural_breakdown, notes."
             )
         else:
             title = f"[Trade L1 Sentiment] {flow_type} ({cycle_id}): {symbols_str}"
@@ -796,7 +796,7 @@ class PaperclipDispatcher:
         if flow_type == "SELL":
             analysis_example = (
                 '{"agent": "Haziq", "trading_mode": "SWING", "held_action": "HOLD", '
-                '"thesis": "Maintain position", "reason": "Maintain position"}'
+                '"quantity": 0, "thesis": "Maintain position", "reason": "Maintain position"}'
             )
             decision_note = (
                 'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` '
@@ -813,7 +813,7 @@ class PaperclipDispatcher:
                 'This batch is `MIXED`. For `BUY` candidates, set `"passed": true/false` with `trading_mode`, '
                 '`s_total`, `entry_price`, `stop_loss_price`, `take_profit_price`, `allocated_shares`, '
                 '`position_value`, `account_equity_used`, `quantity`, and `thesis`. '
-                'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`), `thesis`, and `reason`.'
+                'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`), `trading_mode`, `thesis`, and `reason`.'
             )
         else:
             analysis_example = (
@@ -884,7 +884,7 @@ class PaperclipDispatcher:
             f"     \"analysis\": {{\n"
             f"       \"agent\": \"Danial\",\n"
             f"       \"passed\": true,\n"
-            f"       \"rule_checks\": [{{\"rule\": \"1_single_trade_risk_le_2pct_equity\", \"passed\": true, \"detail\": \"Risk 1.0% <= 1.0%\"}}],\n"
+            f"       \"rule_checks\": [{{\"rule\": \"1_single_trade_risk_le_2pct_equity\", \"passed\": true, \"detail\": \"Risk 1.0% <= 1.0% (enforced hard cap)\"}}],\n"
             f"       \"notes\": \"Compliance audit summary\",\n"
             f"       \"rejection_reason\": null,\n"
             f"       \"order_request\": {{\"client_order_id\": \"ORD-{cycle_id}-{symbol}\", \"symbol\": \"{symbol}\", \"order_side\": \"BUY\", \"quantity\": 1, \"entry_price\": 100.0, \"stop_loss_price\": 95.0}}\n"
