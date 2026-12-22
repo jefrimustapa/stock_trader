@@ -22,6 +22,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set
 
+from .config import BridgeConfig
+
 logger = logging.getLogger(__name__)
 
 # Registered Paperclip agent IDs (HOM-317)
@@ -727,25 +729,25 @@ class PaperclipDispatcher:
                 '{"agent": "Tariq", "trading_mode": "SWING", "passed": true, "s_tech": 85.0, '
                 '"wyckoff_phase": "ACCUMULATION_PHASE_C", "smc_fvg_confluence": "Bullish FVG", '
                 '"support_level": 135.0, "resistance_level": 165.0, "structural_breakdown": false, '
-                '"indicators": {"rsi": 54.0}, "notes": "Technical summary"}'
+                '"indicators": {"rsi": 54.0, "volume_ratio_20": 1.25}, "notes": "Technical summary"}'
             )
             role_instr = (
                 "Perform L1 Technical Analysis (S_tech 0-100). "
                 "Include all fields: trading_mode, s_tech, passed, wyckoff_phase, smc_fvg_confluence, "
-                "support_level, resistance_level, structural_breakdown, notes."
+                "support_level, resistance_level, structural_breakdown, indicators (with volume_ratio_20), notes."
             )
         else:
             title = f"[Trade L1 Sentiment] {flow_type} ({cycle_id}): {symbols_str}"
             analysis_example = (
                 '{"agent": "Nawwar", "trading_mode": "SWING", "passed": true, '
                 '"s_sent_norm": 82.0, "s_sent_raw": 64.0, "sentiment_label": "BULLISH", '
-                '"earnings_within_5d": false, "fomc_macro_risk": false, "buyout_hard_block": false, '
+                '"earnings_within_5d": false, "earnings_today": false, "fomc_macro_risk": false, "buyout_hard_block": false, '
                 '"news_source": "finnhub", "news_headline": "Headline summary", "notes": "Sentiment summary"}'
             )
             role_instr = (
                 "Perform L1 Sentiment & Corporate Buyout Screening (S_sent_norm 0-100, buyout_hard_block). "
                 "Include all fields: trading_mode, s_sent_norm, s_sent_raw, sentiment_label, passed, "
-                "earnings_within_5d, fomc_macro_risk, buyout_hard_block, news_source, news_headline, notes."
+                "earnings_within_5d, earnings_today, fomc_macro_risk, buyout_hard_block, news_source, news_headline, notes."
             )
 
         sample_symbol = symbols[0] if symbols else "US.NVDA"
@@ -793,6 +795,7 @@ class PaperclipDispatcher:
         symbols_str = ", ".join(symbols) if symbols else "L1-passed candidates"
         base = self.bridge_base_url
         title = f"[Trade L2 Synthesis] {flow_type} ({cycle_id}): {symbols_str}"
+        rule1_pct_label = f"{BridgeConfig.get_max_single_trade_risk_pct() * 100.0:.2f}".rstrip("0").rstrip(".")
         if flow_type == "SELL":
             analysis_example = (
                 '{"agent": "Haziq", "trading_mode": "SWING", "held_action": "HOLD", '
@@ -812,7 +815,7 @@ class PaperclipDispatcher:
             decision_note = (
                 'This batch is `MIXED`. For `BUY` candidates, set `"passed": true/false` with `trading_mode`, '
                 '`s_total`, `entry_price`, `stop_loss_price`, `take_profit_price`, `allocated_shares`, '
-                '`position_value`, `account_equity_used`, `quantity`, and `thesis`. '
+                f'`position_value`, `account_equity_used`, `quantity`, and `thesis` (Rule 1 risk cap <= {rule1_pct_label}% equity). '
                 'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`), `trading_mode`, `thesis`, and `reason`.'
             )
         else:
@@ -825,7 +828,7 @@ class PaperclipDispatcher:
             decision_note = (
                 'For `BUY` candidates, set `"passed": true/false` with `trading_mode`, `s_total`, '
                 '`entry_price`, `stop_loss_price`, `take_profit_price`, `allocated_shares`, '
-                '`position_value`, `account_equity_used`, `quantity`, and `thesis`.'
+                f'`position_value`, `account_equity_used`, `quantity`, and `thesis` (Rule 1 risk cap <= {rule1_pct_label}% equity).'
             )
 
         compact_evals = []
@@ -876,6 +879,8 @@ class PaperclipDispatcher:
         base = self.bridge_base_url
         title = f"[Trade L3 Risk Audit] {symbol} ({cycle_id})"
         proposal_summary = json.dumps(order_proposal, default=str)[:1500]
+        rule1_name = BridgeConfig.format_rule1_name()
+        rule1_pct_label = f"{BridgeConfig.get_max_single_trade_risk_pct() * 100.0:.2f}".rstrip("0").rstrip(".")
         payload_example = (
             f"   {{\n"
             f"     \"cycle_id\": \"{cycle_id}\",\n"
@@ -884,7 +889,7 @@ class PaperclipDispatcher:
             f"     \"analysis\": {{\n"
             f"       \"agent\": \"Danial\",\n"
             f"       \"passed\": true,\n"
-            f"       \"rule_checks\": [{{\"rule\": \"1_single_trade_risk_le_2pct_equity\", \"passed\": true, \"detail\": \"Risk 1.0% <= 1.0% (enforced hard cap)\"}}],\n"
+            f"       \"rule_checks\": [{{\"rule\": \"{rule1_name}\", \"passed\": true, \"detail\": \"Risk <= {rule1_pct_label}% (enforced hard cap)\"}}],\n"
             f"       \"notes\": \"Compliance audit summary\",\n"
             f"       \"rejection_reason\": null,\n"
             f"       \"order_request\": {{\"client_order_id\": \"ORD-{cycle_id}-{symbol}\", \"symbol\": \"{symbol}\", \"order_side\": \"BUY\", \"quantity\": 1, \"entry_price\": 100.0, \"stop_loss_price\": 95.0}}\n"

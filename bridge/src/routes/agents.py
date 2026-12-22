@@ -196,11 +196,14 @@ def _compact_sentiment_entry(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _build_danial_hard_rules_guide() -> Dict[str, Any]:
-    """Return concise 10 Hard Rules reference and rule_checks schema for L3 Danial."""
+    """Return concise Hard Rules reference and rule_checks schema for L3 Danial."""
+    from ..config import BridgeConfig
+
     return {
         "rule_checks_item_schema": {"rule": "string", "passed": "boolean", "detail": "string"},
+        "max_single_trade_risk_pct": round(BridgeConfig.get_max_single_trade_risk_pct() * 100.0, 2),
         "rules": [
-            "1_single_trade_risk_le_2pct_equity",
+            BridgeConfig.format_rule1_name(),
             "2_max_position_size_le_20pct_equity",
             "3_max_concurrent_positions_le_5_tradable_only",
             "4_min_share_price_ge_5_usd",

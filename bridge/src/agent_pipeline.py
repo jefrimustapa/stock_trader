@@ -2294,8 +2294,8 @@ class AgentPipeline:
         sent_gate = 50.0 if mode == "DAY" else 80.0
         passed_entry_gate = (s_total >= 65.0) and (s_tech >= 60.0) and (s_sent_norm >= sent_gate)
 
-        # Risk parameters: <= 1.0% equity for both DAY and SWING
-        risk_per_trade_pct = 0.01
+        # Risk parameters: single source of truth from BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT
+        risk_per_trade_pct = BridgeConfig.get_max_single_trade_risk_pct()
         max_position_equity_pct = 0.20  # Max 20% position cap
         total_risk_capital = account_equity * risk_per_trade_pct
         max_position_value = account_equity * max_position_equity_pct
@@ -2483,7 +2483,7 @@ class AgentPipeline:
     ) -> Dict[str, Any]:
         """
         Danial audits the candidate order strictly against the 8 Hard Rules:
-        1. Risk <= 2.0% equity (DAY) or <= 1.0% equity (SWING)
+        1. Risk <= BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT (single source of truth)
         2. Daily drawdown <= 5.0% circuit breaker
         3. PDT guard (< $25k, max 3 day trades; SWING multi-day overnight holding exempt)
         4. Penny stock filter (Price >= $5.00)
@@ -2525,9 +2525,9 @@ class AgentPipeline:
         all_passed = True
         rejection_reason = None
 
-        # Rule 1: Max Risk <= 1.0% (SWING) or <= 2.0% (DAY)
-        risk_pct = haziq_res.get("risk_per_trade_pct", 1.0)
-        max_allowed_risk_pct = 1.0 if mode == "SWING" else 2.0
+        # Rule 1: Max Risk <= BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT
+        risk_pct = haziq_res.get("risk_per_trade_pct", BridgeConfig.get_max_single_trade_risk_pct() * 100.0)
+        max_allowed_risk_pct = BridgeConfig.get_max_single_trade_risk_pct() * 100.0
         r1_pass = risk_pct <= max_allowed_risk_pct
         rule_checks.append({
             "rule": f"Rule 1: Risk per Trade <= {max_allowed_risk_pct:.1f}%",
@@ -3594,6 +3594,9 @@ class AgentPipeline:
         take_profit_price: float,
         candidate: Dict[str, Any],
         mode: str,
+        tariq_analysis: Optional[Dict[str, Any]] = None,
+        nawwar_analysis: Optional[Dict[str, Any]] = None,
+        candidate_created_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Executes an approved L4 BUY order to OpenD (SIMULATE or REAL) and persists to paper_orders."""
         start_ns = time_mod.monotonic_ns()
@@ -3698,7 +3701,62 @@ class AgentPipeline:
         except Exception as exc:
             return _reject_guardrail(f"HARD_RULE_ERROR: {exc}")
 
-        # 2) Combined scale-in exposure & risk check against effective equity (20% cap / 2.0% risk)
+        # 0) Retrospective 2026-12-22 entry guards (signal age, low-volume breakout, same-day earnings)
+        max_signal_age = getattr(BridgeConfig, "MAX_SIGNAL_AGE_SECONDS", 180)
+        if candidate_created_at:
+            try:
+                sig_dt = datetime.fromisoformat(str(candidate_created_at).replace("Z", "+00:00"))
+                if sig_dt.tzinfo is None:
+                    sig_dt = sig_dt.replace(tzinfo=timezone.utc)
+                sig_age = (now_utc - sig_dt).total_seconds()
+                if sig_age > max_signal_age:
+                    return _reject_guardrail(
+                        f"STALE_SIGNAL: Signal age {sig_age:.0f}s exceeds max allowed {max_signal_age}s."
+                    )
+            except (ValueError, TypeError) as exc:
+                logger.warning("Invalid candidate_created_at=%r for %s: %s", candidate_created_at, symbol, exc)
+        else:
+            logger.warning("Missing candidate_created_at for %s; skipping STALE_SIGNAL age check.", symbol)
+
+        if str(mode).upper() == "DAY":
+            min_vr20 = getattr(BridgeConfig, "MIN_VOLUME_RATIO_20", 0.5)
+            raw_vr20 = None
+            if isinstance(tariq_analysis, dict) and isinstance(tariq_analysis.get("indicators"), dict):
+                raw_vr20 = tariq_analysis["indicators"].get("volume_ratio_20")
+            if raw_vr20 is None:
+                raw_vr20 = candidate.get("volume_ratio_20")
+            if raw_vr20 is None:
+                logger.warning("Missing volume_ratio_20 for DAY BUY %s; skipping LOW_VOLUME_BREAKOUT check.", symbol)
+            elif isinstance(raw_vr20, bool):
+                logger.warning("Invalid bool volume_ratio_20=%r for %s; skipping LOW_VOLUME_BREAKOUT check.", raw_vr20, symbol)
+            else:
+                try:
+                    vr20_val = float(raw_vr20)
+                    if not math.isfinite(vr20_val):
+                        return _reject_guardrail(
+                            f"LOW_VOLUME_BREAKOUT: volume_ratio_20={vr20_val!r} is non-finite."
+                        )
+                    if vr20_val < min_vr20:
+                        return _reject_guardrail(
+                            f"LOW_VOLUME_BREAKOUT: volume_ratio_20={vr20_val:.2f} below min {min_vr20:.2f}."
+                        )
+                except (ValueError, TypeError) as exc:
+                    logger.warning("Invalid volume_ratio_20=%r for %s: %s", raw_vr20, symbol, exc)
+
+        if getattr(BridgeConfig, "SAME_DAY_EARNINGS_COOLDOWN_ENABLED", True):
+            raw_nawwar_et = nawwar_analysis.get("earnings_today") if isinstance(nawwar_analysis, dict) else None
+            raw_cand_et = candidate.get("earnings_today")
+            for src_name, raw_et in (("nawwar_analysis", raw_nawwar_et), ("candidate", raw_cand_et)):
+                if raw_et is not None and not isinstance(raw_et, bool):
+                    logger.warning("Non-bool earnings_today=%r in %s for %s; ignoring.", raw_et, src_name, symbol)
+            earnings_today = (raw_nawwar_et is True) or (raw_cand_et is True)
+            if earnings_today:
+                return _reject_guardrail(
+                    "SAME_DAY_EARNINGS_COOLDOWN: Earnings released today; blocking BUY sell-the-news entry."
+                )
+
+        # 2) Combined scale-in exposure & risk check against effective equity (20% cap / Rule 1 risk cap)
+        max_rule1_pct = BridgeConfig.get_max_single_trade_risk_pct()
         exposure = self._get_existing_symbol_exposure(symbol, candidate, order_req_obj.entry_price)
         existing_val = float(exposure.get("existing_symbol_value", 0.0))
         existing_risk = float(exposure.get("existing_symbol_risk", 0.0))
@@ -3733,14 +3791,14 @@ class AgentPipeline:
         combined_notional = round(existing_val + new_notional, 2)
         combined_risk = round(existing_risk + new_risk, 2)
         max_notional_cap = round(effective_equity * 0.20, 2)
-        max_risk_cap = round(effective_equity * 0.02, 2)
+        max_risk_cap = round(effective_equity * max_rule1_pct, 2)
         if combined_notional > max_notional_cap:
             return _reject_guardrail(
                 f"COMBINED_POSITION_CAP: Combined notional ${combined_notional:.2f} exceeds 20% cap (${max_notional_cap:.2f})."
             )
         if combined_risk > max_risk_cap:
             return _reject_guardrail(
-                f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds 2.0% cap (${max_risk_cap:.2f})."
+                f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds {max_rule1_pct * 100.0:.1f}% cap (${max_risk_cap:.2f})."
             )
 
         # 3) Moomoo fee-drag & minimum notional gate
@@ -3938,7 +3996,7 @@ class AgentPipeline:
         pending_wakes = []
         with self._get_connection() as conn:
             cand_row = conn.execute(
-                "SELECT flow_type, candidate_json, status FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
+                "SELECT flow_type, candidate_json, status, created_at FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
                 (cycle_id, sym),
             ).fetchone()
             prior_cand_status = str(cand_row["status"]).upper() if cand_row else None
@@ -4177,6 +4235,9 @@ class AgentPipeline:
                             take_profit_price=float(tp_raw),
                             candidate=candidate,
                             mode=mode,
+                            tariq_analysis=tariq_data,
+                            nawwar_analysis=nawwar_data,
+                            candidate_created_at=cand_row["created_at"] if cand_row else None,
                         )
                         order_id = order_result.get("order_id")
                         client_order_id = order_result.get("client_order_id")
@@ -4256,6 +4317,68 @@ class AgentPipeline:
                         "UPDATE simulation_cycles SET status = 'COMPLETED' WHERE cycle_id = ? AND status = 'DISPATCHED_TO_PAPERCLIP'",
                         (cycle_id,),
                     )
+
+                if (
+                    agent_key == "danial"
+                    and wake_next
+                    and getattr(self, "dispatcher", None)
+                    and hasattr(self.dispatcher, "haziq_wake_danial")
+                ):
+                    next_l3_row = conn.execute(
+                        """
+                        SELECT pc.symbol, pc.candidate_json, ad.haziq_synthesis
+                        FROM pipeline_candidates pc
+                        LEFT JOIN agent_deliberations ad
+                          ON ad.cycle_id = pc.cycle_id AND ad.symbol = pc.symbol
+                        WHERE pc.cycle_id = ? AND pc.status = 'L2_PASSED'
+                        ORDER BY pc.id ASC LIMIT 1
+                        """,
+                        (cycle_id,),
+                    ).fetchone()
+                    if next_l3_row:
+                        try:
+                            next_cand = json.loads(next_l3_row["candidate_json"]) if next_l3_row["candidate_json"] else {"symbol": next_l3_row["symbol"]}
+                        except (ValueError, TypeError):
+                            next_cand = {"symbol": next_l3_row["symbol"]}
+                        try:
+                            next_haziq = json.loads(next_l3_row["haziq_synthesis"]) if next_l3_row["haziq_synthesis"] else {}
+                        except (ValueError, TypeError):
+                            next_haziq = {}
+                        if not next_haziq:
+                            logger.warning(
+                                "[Danial] [L3] Skipping auto-chain for %s (cycle=%s): empty haziq_synthesis.",
+                                next_l3_row["symbol"],
+                                cycle_id,
+                            )
+                        else:
+                            next_payload = {"symbol": next_l3_row["symbol"], "candidate": next_cand, "haziq": next_haziq}
+
+                            def _chain_next_l3(payload=next_payload, cid=cycle_id) -> Dict[str, Any]:
+                                max_attempts = 6
+                                retry_sleep_s = 5.0
+                                last_res: Dict[str, Any] = {}
+                                for attempt in range(1, max_attempts + 1):
+                                    last_res = self.dispatcher.haziq_wake_danial(payload, cycle_id=cid)
+                                    l3_info = last_res.get("l3_danial") if isinstance(last_res, dict) else None
+                                    l3_status = str(l3_info.get("status") or "").upper() if isinstance(l3_info, dict) else ""
+                                    if l3_status not in ("SKIPPED_RUNNING", "IN_PROGRESS_SKIPPED"):
+                                        return last_res
+                                    if attempt < max_attempts:
+                                        time_mod.sleep(retry_sleep_s)
+                                logger.warning(
+                                    "[Danial] [L3] Auto-chain for %s (cycle=%s) remained busy after %d attempts; leaving for reconciler.",
+                                    payload.get("symbol"),
+                                    cid,
+                                    max_attempts,
+                                )
+                                return last_res
+
+                            conn.commit()
+                            if async_wake:
+                                pending_wakes.append(("[Danial] [L3-CHAIN]", _chain_next_l3))
+                                wake_result = {"status": "QUEUED_ASYNC_L3_CHAIN", "next_symbol": next_l3_row["symbol"]}
+                            else:
+                                wake_result = _chain_next_l3()
 
                 if l1_just_completed and wake_next and getattr(self, "dispatcher", None):
                     with self._l2_wake_lock:

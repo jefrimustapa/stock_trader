@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from .config import BridgeConfig
+
 logger = logging.getLogger(__name__)
 
 NY_TZ = ZoneInfo("America/New_York")
@@ -212,8 +214,7 @@ class HardRulesEngine:
     def validate_rule1_max_risk(self, order: OrderRequest, account_equity: float) -> None:
         """
         Rule 1: Risk Amount = Qty * (EntryPrice - StopLossPrice) <= Allowed Risk % Equity.
-        DAY: <= 1.0% Equity.
-        SWING: <= 1.0% Equity (mitigates overnight gap risk).
+        DAY & SWING: <= BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT (default 1.0% equity).
         Evaluates risk for long buy orders.
         """
         if order.order_side == "BUY":
@@ -221,7 +222,7 @@ class HardRulesEngine:
                 raise HardRuleViolation("RULE_1", "Stop loss price must be below entry price for long buy orders.")
 
             risk_amount = order.quantity * (order.entry_price - order.stop_loss_price)
-            max_risk_pct = 0.01
+            max_risk_pct = BridgeConfig.get_max_single_trade_risk_pct()
             max_allowed_risk = account_equity * max_risk_pct
 
             # Round to 4 decimal places to prevent floating point imprecision at exact boundary

@@ -108,7 +108,8 @@ class TestCycleContextCompactBVA(unittest.TestCase):
         )
         self.assertIn("hard_rules_guide", desc)
         self.assertIn("do NOT search or read repository source files", desc)
-        self.assertIn("1_single_trade_risk_le_2pct_equity", desc)
+        from bridge.src.config import BridgeConfig
+        self.assertIn(BridgeConfig.format_rule1_name(), desc)
 
         guide = _build_danial_hard_rules_guide()
         self.assertEqual(len(guide["rules"]), 10)
