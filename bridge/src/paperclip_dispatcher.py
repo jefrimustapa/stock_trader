@@ -724,17 +724,29 @@ class PaperclipDispatcher:
         if agent_key == "tariq":
             title = f"[Trade L1 Technical] {flow_type} ({cycle_id}): {symbols_str}"
             analysis_example = (
-                '{"agent": "Tariq", "passed": true, "s_tech": 85.0, '
-                '"indicators": {"rsi": 54.0}, "rationale": "Technical summary"}'
+                '{"agent": "Tariq", "trading_mode": "SWING", "passed": true, "s_tech": 85.0, '
+                '"wyckoff_phase": "ACCUMULATION_PHASE_C", "smc_fvg_confluence": "Bullish FVG", '
+                '"support_level": 135.0, "resistance_level": 165.0, "structural_breakdown": false, '
+                '"indicators": {"rsi": 54.0}, "notes": "Technical summary"}'
             )
-            role_instr = "Perform L1 Technical Analysis (trend, momentum, support/resistance, S_tech 0-100)."
+            role_instr = (
+                "Perform L1 Technical Analysis (S_tech 0-100). "
+                "Include all fields: trading_mode, s_tech, passed, wyckoff_phase, smc_fvg_confluence, "
+                "support_level, resistance_level, structural_breakdown, notes."
+            )
         else:
             title = f"[Trade L1 Sentiment] {flow_type} ({cycle_id}): {symbols_str}"
             analysis_example = (
-                '{"agent": "Nawwar", "passed": true, "s_sent_norm": 82.0, '
-                '"buyout_hard_block": false, "news_source": "finnhub", "rationale": "Sentiment summary"}'
+                '{"agent": "Nawwar", "trading_mode": "SWING", "passed": true, '
+                '"s_sent_norm": 82.0, "s_sent_raw": 64.0, "sentiment_label": "BULLISH", '
+                '"earnings_within_5d": false, "fomc_macro_risk": false, "buyout_hard_block": false, '
+                '"news_source": "finnhub", "news_headline": "Headline summary", "notes": "Sentiment summary"}'
             )
-            role_instr = "Perform L1 Sentiment & Corporate Buyout Screening (S_sent_norm 0-100, buyout_hard_block)."
+            role_instr = (
+                "Perform L1 Sentiment & Corporate Buyout Screening (S_sent_norm 0-100, buyout_hard_block). "
+                "Include all fields: trading_mode, s_sent_norm, s_sent_raw, sentiment_label, passed, "
+                "earnings_within_5d, fomc_macro_risk, buyout_hard_block, news_source, news_headline, notes."
+            )
 
         sample_symbol = symbols[0] if symbols else "US.NVDA"
         if flow_type == "SELL":
@@ -782,25 +794,39 @@ class PaperclipDispatcher:
         base = self.bridge_base_url
         title = f"[Trade L2 Synthesis] {flow_type} ({cycle_id}): {symbols_str}"
         if flow_type == "SELL":
-            analysis_example = '{"agent": "Haziq", "held_action": "HOLD", "reason": "Maintain position"}'
-            decision_note = 'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`).'
-        elif flow_type == "MIXED":
             analysis_example = (
-                '{"agent": "Haziq", "passed": true, "s_total": 86.0, '
-                '"entry_price": 145.0, "stop_loss_price": 135.0, "take_profit_price": 165.0, '
-                '"quantity": 10, "rationale": "BUY synthesis summary"}'
+                '{"agent": "Haziq", "trading_mode": "SWING", "held_action": "HOLD", '
+                '"quantity": 0, "thesis": "Maintain position", "reason": "Maintain position"}'
             )
             decision_note = (
-                'This batch is `MIXED`. For `BUY` candidates, set `"passed": true/false` with `s_total`, sizing, SL, and TP. '
-                'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`).'
+                'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` '
+                '(with `"quantity"` for exits), `"trading_mode"`, `"thesis"`, and `"reason"`.'
+            )
+        elif flow_type == "MIXED":
+            analysis_example = (
+                '{"agent": "Haziq", "trading_mode": "SWING", "passed": true, "s_total": 86.0, '
+                '"entry_price": 145.0, "stop_loss_price": 135.0, "take_profit_price": 165.0, '
+                '"allocated_shares": 10, "position_value": 1450.0, "account_equity_used": 25000.0, '
+                '"quantity": 10, "thesis": "BUY synthesis summary"}'
+            )
+            decision_note = (
+                'This batch is `MIXED`. For `BUY` candidates, set `"passed": true/false` with `trading_mode`, '
+                '`s_total`, `entry_price`, `stop_loss_price`, `take_profit_price`, `allocated_shares`, '
+                '`position_value`, `account_equity_used`, `quantity`, and `thesis`. '
+                'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`), `trading_mode`, `thesis`, and `reason`.'
             )
         else:
             analysis_example = (
-                '{"agent": "Haziq", "passed": true, "s_total": 86.0, '
+                '{"agent": "Haziq", "trading_mode": "SWING", "passed": true, "s_total": 86.0, '
                 '"entry_price": 145.0, "stop_loss_price": 135.0, "take_profit_price": 165.0, '
-                '"quantity": 10, "rationale": "Synthesis summary"}'
+                '"allocated_shares": 10, "position_value": 1450.0, "account_equity_used": 25000.0, '
+                '"quantity": 10, "thesis": "Synthesis summary"}'
             )
-            decision_note = 'For `BUY` candidates, set `"passed": true/false` with `s_total`, sizing, SL, and TP.'
+            decision_note = (
+                'For `BUY` candidates, set `"passed": true/false` with `trading_mode`, `s_total`, '
+                '`entry_price`, `stop_loss_price`, `take_profit_price`, `allocated_shares`, '
+                '`position_value`, `account_equity_used`, `quantity`, and `thesis`.'
+            )
 
         compact_evals = []
         for ev in l1_evaluations:
@@ -858,7 +884,9 @@ class PaperclipDispatcher:
             f"     \"analysis\": {{\n"
             f"       \"agent\": \"Danial\",\n"
             f"       \"passed\": true,\n"
-            f"       \"rule_checks\": [{{\"rule\": \"1_single_trade_risk_le_2pct_equity\", \"passed\": true, \"detail\": \"Risk 1.5% <= 2.0%\"}}],\n"
+            f"       \"rule_checks\": [{{\"rule\": \"1_single_trade_risk_le_2pct_equity\", \"passed\": true, \"detail\": \"Risk 1.0% <= 1.0% (enforced hard cap)\"}}],\n"
+            f"       \"notes\": \"Compliance audit summary\",\n"
+            f"       \"rejection_reason\": null,\n"
             f"       \"order_request\": {{\"client_order_id\": \"ORD-{cycle_id}-{symbol}\", \"symbol\": \"{symbol}\", \"order_side\": \"BUY\", \"quantity\": 1, \"entry_price\": 100.0, \"stop_loss_price\": 95.0}}\n"
             f"     }},\n"
             f"     \"wake_next\": true\n"
@@ -868,7 +896,7 @@ class PaperclipDispatcher:
             get_url=f"{base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent=danial",
             get_desc="Review deliberations, positions, accounts, and `hard_rules_guide` in **one** call",
             post_url=f"{base}/api/v1/agents/deliberations",
-            post_desc="Audit against the 10 Hard Rules and submit",
+            post_desc="Audit against the 10 Hard Rules and submit (include all rule_checks, notes, and rejection_reason if passed=false)",
             payload_example=payload_example,
         )
         description = (
