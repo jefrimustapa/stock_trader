@@ -320,14 +320,8 @@ class MoomooFeeModel:
             rate_f = 0.0 if isinstance(raw_rate, bool) else float(raw_rate)
         except (TypeError, ValueError):
             rate_f = 0.0
-        try:
-            days_i = 0 if isinstance(days, bool) or not isinstance(days, int) else int(days)
-        except (TypeError, ValueError):
-            days_i = 0
-        try:
-            dc_i = 0 if isinstance(raw_day_count, bool) or not isinstance(raw_day_count, int) else int(raw_day_count)
-        except (TypeError, ValueError):
-            dc_i = 0
+        days_i = 0 if isinstance(days, bool) or not isinstance(days, int) else days
+        dc_i = 0 if isinstance(raw_day_count, bool) or not isinstance(raw_day_count, int) else raw_day_count
 
         if (
             not math.isfinite(principal_f)

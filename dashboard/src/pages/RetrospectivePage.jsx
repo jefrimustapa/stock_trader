@@ -181,6 +181,10 @@ export function RetrospectivePage() {
   const feeDragPct = Number(activeRecord?.fee_drag_pct ?? 0);
   const ordersCount = Number(activeRecord?.orders_count ?? 0);
   const maxBp = Number(activeRecord?.max_buying_power ?? 0);
+  const marginInterest = Number(activeSummary.margin_interest ?? 0);
+  const shortInterest = Number(activeSummary.short_interest ?? 0);
+  const totalInterestFees = Number(activeSummary.total_interest_fees ?? (marginInterest + shortInterest));
+  const netPnlAfterInterest = Number(activeSummary.net_pnl_after_interest ?? (netPnl - totalInterestFees));
 
   return (
     <Box sx={{ pb: 6 }} data-testid="retrospective-page">
@@ -414,6 +418,80 @@ export function RetrospectivePage() {
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
                     Failed cycles: {activeSummary.cycles_dispatch_failed ?? 0}
+                  </Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+          </Grid>
+
+          {/* Moomoo Rule #16 Margin & Short Selling Interest KPIs */}
+          <Grid container spacing={2} sx={{ mb: 3 }} data-testid="retro-interest-section">
+            <Grid item xs={12} sm={6} md={3}>
+              <Card data-testid="retro-kpi-margin-interest" sx={{ height: '100%' }}>
+                <CardContent>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }} noWrap display="block">
+                    MARGIN FINANCING INTEREST
+                  </Typography>
+                  <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, color: marginInterest > 0 ? sneatTokens.warning.main : 'text.primary' }}>
+                    {formatFeeUsd(marginInterest)}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    Overnight LONG borrowed (4.8%/yr default)
+                  </Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+
+            <Grid item xs={12} sm={6} md={3}>
+              <Card data-testid="retro-kpi-short-interest" sx={{ height: '100%' }}>
+                <CardContent>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }} noWrap display="block">
+                    SHORT SELLING INTEREST
+                  </Typography>
+                  <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, color: shortInterest > 0 ? sneatTokens.warning.main : 'text.primary' }}>
+                    {formatFeeUsd(shortInterest)}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    Overnight SHORT notional (6.0%/yr default)
+                  </Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+
+            <Grid item xs={12} sm={6} md={3}>
+              <Card data-testid="retro-kpi-total-interest" sx={{ height: '100%' }}>
+                <CardContent>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }} noWrap display="block">
+                    TOTAL INTEREST FEES
+                  </Typography>
+                  <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, color: totalInterestFees > 0 ? sneatTokens.warning.main : 'text.primary' }}>
+                    {formatFeeUsd(totalInterestFees)}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    Rule #16 daily post-close accrual
+                  </Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+
+            <Grid item xs={12} sm={6} md={3}>
+              <Card data-testid="retro-kpi-net-after-interest" sx={{ height: '100%' }}>
+                <CardContent>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }} noWrap display="block">
+                    NET P&amp;L (AFTER INTEREST)
+                  </Typography>
+                  <Typography
+                    variant="h6"
+                    sx={{
+                      fontWeight: 700,
+                      mt: 0.5,
+                      color: netPnlAfterInterest >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                    }}
+                  >
+                    {formatUsd(netPnlAfterInterest, true)}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    Net P&amp;L minus interest fees
                   </Typography>
                 </CardContent>
               </Card>

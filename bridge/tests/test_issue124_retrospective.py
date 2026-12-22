@@ -505,3 +505,79 @@ class TestRetrospectiveInterestRule16BVA:
         assert "Short Selling Interest (6.0%/yr) | $10.00" in md
         assert "Total Interest Fees | $14.00" in md
         assert "Net P&L After Interest | $+326.00" in md
+
+    def test_dynamic_rate_labels_and_config_parsers(self):
+        from bridge.src.config import _parse_positive_env_float, _parse_positive_env_int
+        with patch.dict("os.environ", {"TEST_RATE": "bad", "TEST_DC": "-5"}, clear=False):
+            assert _parse_positive_env_float("TEST_RATE", 0.048) == 0.048
+            assert _parse_positive_env_int("TEST_DC", 360) == 360
+        with patch.dict("os.environ", {"TEST_RATE": "0.055", "TEST_DC": "365"}, clear=False):
+            assert _parse_positive_env_float("TEST_RATE", 0.048) == 0.055
+            assert _parse_positive_env_int("TEST_DC", 360) == 365
+
+        with patch.object(BridgeConfig, "MOOMOO_MARGIN_INTEREST_RATE", 0.055), \
+             patch.object(BridgeConfig, "MOOMOO_SHORT_INTEREST_RATE", 0.072):
+            record = build_session_retrospective(
+                trade_date="2026-12-18",
+                orders=[],
+                closed_trades=[
+                    {
+                        "symbol": "US.DYN",
+                        "side": "LONG",
+                        "entry_date": "2026-12-17T19:00:00+00:00",
+                        "exit_date": "2026-12-18T19:00:00+00:00",
+                        "total_cost": 10000.0,
+                        "borrowed_amount": 5000.0,
+                        "sell_price": 100.0,
+                        "quantity": 100,
+                        "realized_pnl_usd": 10.0,
+                        "fees_usd": 1.0,
+                    }
+                ],
+                cycles=[],
+            )
+            assert "Margin Financing Interest (5.5%/yr)" in record["summary_md"]
+            assert "Short Selling Interest (7.2%/yr)" in record["summary_md"]
+
+    def test_pipeline_borrowed_amount_fifo_propagation(self, tmp_path: Path = None):
+        td_ctx = tempfile.TemporaryDirectory() if tmp_path is None else None
+        work_dir = Path(td_ctx.name) if td_ctx is not None else tmp_path
+        try:
+            pipeline = _make_pipeline(work_dir)
+            with pipeline._get_connection() as conn:
+                # BUY 10 shares with $6,000 borrowed ($600/share) on Dec 12
+                conn.execute("""
+                    INSERT INTO paper_orders (
+                        client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                        dealt_qty, entry_price, dealt_avg_price, stop_loss_price,
+                        take_profit_price, status, opend_status, source,
+                        borrowed_amount, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    "c-buy-1", "ORD-B1", "CYC-1", "US.MRG", "BUY", 10,
+                    10, 1000.0, 1000.0, 950.0,
+                    1100.0, "FILLED", "CONNECTED", "AGENT_PIPELINE",
+                    6000.0, "2026-12-12T16:00:00+00:00",
+                ))
+                # SELL 5 shares (half lot -> $3,000 borrowed) on Dec 18 (6 nights -> 3000 * 0.048/360 * 6 = $2.40)
+                conn.execute("""
+                    INSERT INTO paper_orders (
+                        client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                        dealt_qty, entry_price, dealt_avg_price, stop_loss_price,
+                        take_profit_price, status, opend_status, source,
+                        borrowed_amount, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    "c-sell-1", "ORD-S1", "CYC-2", "US.MRG", "SELL", 5,
+                    5, 1020.0, 1020.0, 950.0,
+                    1100.0, "FILLED", "CONNECTED", "AGENT_PIPELINE",
+                    None, "2026-12-18T16:00:00+00:00",
+                ))
+                conn.commit()
+            rec = pipeline.generate_session_retrospective(trade_date="2026-12-18")
+            assert rec["summary"]["margin_interest"] == 2.4
+            assert rec["summary"]["total_interest_fees"] == 2.4
+            assert "Margin Financing Interest (4.8%/yr) | $2.40" in rec["summary_md"]
+        finally:
+            if td_ctx is not None:
+                td_ctx.cleanup()
