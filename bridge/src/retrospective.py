@@ -90,11 +90,67 @@ def compute_order_estimated_fee(
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool):
+        return default
     try:
         num = float(val)
         return num if math.isfinite(num) else default
     except (ValueError, TypeError):
         return default
+
+
+def compute_trade_holding_nights(entry_date: Any, exit_date: Any) -> int:
+    """
+    Counts overnight holding nights between entry_date and exit_date in America/New_York
+    calendar dates. Intraday, missing, malformed, or inverted dates return 0.
+    """
+    entry_ny = to_ny_date_str(entry_date)
+    exit_ny = to_ny_date_str(exit_date)
+    if not entry_ny or not exit_ny:
+        return 0
+    return max(0, (date.fromisoformat(exit_ny) - date.fromisoformat(entry_ny)).days)
+
+
+def compute_trade_interest_fee(trade: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Computes Moomoo Paper Trading Rule #16 overnight interest fees for a single closed trade.
+    - SHORT: 6.0%/yr on short notional (`total_cost` when positive, else `sell_price * quantity`).
+    - LONG: 4.8%/yr only when explicit `borrowed_amount > 0` is present.
+    """
+    if not isinstance(trade, dict):
+        return {"margin_interest": 0.0, "short_interest": 0.0, "holding_nights": 0}
+
+    holding_nights = compute_trade_holding_nights(trade.get("entry_date"), trade.get("exit_date"))
+    if holding_nights <= 0:
+        return {"margin_interest": 0.0, "short_interest": 0.0, "holding_nights": 0}
+
+    side = str(trade.get("side") or "").strip().upper()
+    margin_interest = 0.0
+    short_interest = 0.0
+
+    if side == "SHORT":
+        total_cost = _safe_float(trade.get("total_cost"), 0.0)
+        if total_cost > 0.0:
+            short_notional = total_cost
+        else:
+            sell_p = _safe_float(trade.get("sell_price"), 0.0)
+            qty_t = _safe_float(trade.get("quantity"), 0.0)
+            short_notional = (sell_p * qty_t) if (sell_p > 0.0 and qty_t > 0.0) else 0.0
+        short_interest = float(
+            MoomooFeeModel.calculate_short_interest(short_notional, days=holding_nights)["interest_usd"]
+        )
+    elif side == "LONG":
+        borrowed_amount = _safe_float(trade.get("borrowed_amount"), 0.0)
+        if borrowed_amount > 0.0:
+            margin_interest = float(
+                MoomooFeeModel.calculate_margin_interest(borrowed_amount, days=holding_nights)["interest_usd"]
+            )
+
+    return {
+        "margin_interest": round(margin_interest, 2),
+        "short_interest": round(short_interest, 2),
+        "holding_nights": holding_nights,
+    }
 
 
 def _build_anomalies(
@@ -204,6 +260,10 @@ def render_retrospective_markdown(record: Dict[str, Any], summary: Dict[str, Any
         f"| Gross Realized P&L | ${record['gross_pnl']:+.2f} |",
         f"| Estimated Moomoo Fees | ${record['est_fees']:.2f} |",
         f"| Net Realized P&L | ${record['net_pnl']:+.2f} |",
+        f"| Margin Financing Interest (4.8%/yr) | ${summary.get('margin_interest', 0.0):.2f} |",
+        f"| Short Selling Interest (6.0%/yr) | ${summary.get('short_interest', 0.0):.2f} |",
+        f"| Total Interest Fees | ${summary.get('total_interest_fees', 0.0):.2f} |",
+        f"| Net P&L After Interest | ${summary.get('net_pnl_after_interest', record['net_pnl']):+.2f} |",
         f"| Total Cost Basis | ${summary.get('total_cost_basis', 0.0):.2f} |",
         f"| Fee Drag % (Fees / Cost Basis) | {record['fee_drag_pct']:.2f}% |",
         "",
@@ -297,6 +357,10 @@ def build_session_retrospective(
                 "gross_pnl": 0.0,
                 "est_fees": 0.0,
                 "net_pnl": 0.0,
+                "margin_interest": 0.0,
+                "short_interest": 0.0,
+                "total_interest_fees": 0.0,
+                "net_pnl_after_interest": 0.0,
                 "fee_drag_pct": 0.0,
                 "orders_count": 0,
                 "trades_count": 0,
@@ -375,6 +439,8 @@ def build_session_retrospective(
     total_proceeds = 0.0
     gross_pnl = 0.0
     est_fees = 0.0
+    total_margin_interest = 0.0
+    total_short_interest = 0.0
 
     for t in session_trades:
         cost = _safe_float(t.get("total_cost"), 0.0)
@@ -383,11 +449,16 @@ def build_session_retrospective(
         proceeds = _safe_float(t.get("total_proceeds"), sell_p * qty_t)
         g_pnl = _safe_float(t.get("realized_pnl_usd"), 0.0)
         fee = _safe_float(t.get("fees_usd"), 0.0)
+        interest_info = compute_trade_interest_fee(t)
+        t_margin_int = interest_info["margin_interest"]
+        t_short_int = interest_info["short_interest"]
 
         total_cost_basis += cost
         total_proceeds += proceeds
         gross_pnl += g_pnl
         est_fees += fee
+        total_margin_interest += t_margin_int
+        total_short_interest += t_short_int
 
         t_bucket = _ensure_ticker(t.get("symbol"))
         t_bucket["cost_basis"] += cost
@@ -395,6 +466,8 @@ def build_session_retrospective(
         t_bucket["gross_pnl"] += g_pnl
         t_bucket["est_fees"] += fee
         t_bucket["net_pnl"] += (g_pnl - fee)
+        t_bucket["margin_interest"] += t_margin_int
+        t_bucket["short_interest"] += t_short_int
         t_bucket["trades_count"] += 1
 
     # If no round-trips closed today but orders filled today, still report filled order fees
@@ -406,6 +479,10 @@ def build_session_retrospective(
     gross_pnl = round(gross_pnl, 2)
     est_fees = round(est_fees, 2)
     net_pnl = round(gross_pnl - est_fees, 2)
+    total_margin_interest = round(total_margin_interest, 2)
+    total_short_interest = round(total_short_interest, 2)
+    total_interest_fees = round(total_margin_interest + total_short_interest, 2)
+    net_pnl_after_interest = round(net_pnl - total_interest_fees, 2)
     fee_drag_pct = round((est_fees / total_cost_basis) * 100.0, 2) if total_cost_basis > 0.0 else 0.0
 
     per_ticker: List[Dict[str, Any]] = []
@@ -415,6 +492,10 @@ def build_session_retrospective(
         gp = round(bucket["gross_pnl"], 2)
         ef = round(bucket["est_fees"], 2)
         np_val = round(gp - ef, 2)
+        mi = round(bucket["margin_interest"], 2)
+        si = round(bucket["short_interest"], 2)
+        ti = round(mi + si, 2)
+        np_after_int = round(np_val - ti, 2)
         fd_pct = round((ef / cb) * 100.0, 2) if cb > 0.0 else 0.0
         slips = bucket["slippages"]
         avg_slip = round(sum(slips) / len(slips), 4) if slips else None
@@ -425,6 +506,10 @@ def build_session_retrospective(
             "gross_pnl": gp,
             "est_fees": ef,
             "net_pnl": np_val,
+            "margin_interest": mi,
+            "short_interest": si,
+            "total_interest_fees": ti,
+            "net_pnl_after_interest": np_after_int,
             "fee_drag_pct": fd_pct,
             "orders_count": bucket["orders_count"],
             "trades_count": bucket["trades_count"],
@@ -450,6 +535,10 @@ def build_session_retrospective(
         "gross_pnl": gross_pnl,
         "est_fees": est_fees,
         "net_pnl": net_pnl,
+        "margin_interest": total_margin_interest,
+        "short_interest": total_short_interest,
+        "total_interest_fees": total_interest_fees,
+        "net_pnl_after_interest": net_pnl_after_interest,
         "fee_drag_pct": fee_drag_pct,
         "cycles_total": len(session_cycles),
         "cycles_completed": cycles_completed,

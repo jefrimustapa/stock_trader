@@ -75,6 +75,11 @@ class BridgeConfig:
     MOOMOO_INCLUDE_STAMP_DUTY: bool = os.getenv("MOOMOO_INCLUDE_STAMP_DUTY", "false").lower() in ("true", "1", "yes")
     MOOMOO_USD_MYR_RATE: float = float(os.getenv("MOOMOO_USD_MYR_RATE", "4.45"))
 
+    # Moomoo Paper Trading Rule #16 Margin & Short Selling Interest Rates (topic9_200)
+    MOOMOO_MARGIN_INTEREST_RATE: float = float(os.getenv("MOOMOO_MARGIN_INTEREST_RATE", "0.048"))  # 4.8% annualized
+    MOOMOO_SHORT_INTEREST_RATE: float = float(os.getenv("MOOMOO_SHORT_INTEREST_RATE", "0.06"))  # 6.0% annualized
+    MOOMOO_INTEREST_DAY_COUNT: int = int(os.getenv("MOOMOO_INTEREST_DAY_COUNT", "360"))
+
     # External News & Corporate Buyout Screening (Issue #41 / HOM-428 / HOM-429)
     FINNHUB_API_KEY: str = os.getenv("FINNHUB_API_KEY", "")
     SEC_EDGAR_USER_AGENT: str = os.getenv(

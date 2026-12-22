@@ -39,6 +39,9 @@ class MoomooFeeModel:
             "finra_taf_max": getattr(BridgeConfig, "MOOMOO_FINRA_TAF_MAX", 8.30),
             "include_stamp_duty": getattr(BridgeConfig, "MOOMOO_INCLUDE_STAMP_DUTY", True),
             "usd_myr_rate": getattr(BridgeConfig, "MOOMOO_USD_MYR_RATE", 4.45),
+            "margin_interest_rate": getattr(BridgeConfig, "MOOMOO_MARGIN_INTEREST_RATE", 0.048),
+            "short_interest_rate": getattr(BridgeConfig, "MOOMOO_SHORT_INTEREST_RATE", 0.06),
+            "interest_day_count": getattr(BridgeConfig, "MOOMOO_INTEREST_DAY_COUNT", 360),
         }
 
     @classmethod
@@ -290,3 +293,104 @@ class MoomooFeeModel:
             "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
             "reason": f"Notional ${notional:.2f} and profit/fee {profit_to_fee_ratio:.2f}x pass fee-drag gate",
         }
+
+    @classmethod
+    def _calculate_daily_interest(
+        cls,
+        interest_type: str,
+        principal: float,
+        days: int = 1,
+        annual_rate: Optional[float] = None,
+        day_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Shared daily simple-interest helper for Moomoo Paper Trading Rule #16 (topic9_200).
+        Safely returns interest_usd=0.0 for zero, negative, non-finite, or malformed inputs.
+        """
+        cfg = cls.get_config()
+        default_rate = cfg["margin_interest_rate"] if interest_type == "MARGIN" else cfg["short_interest_rate"]
+        raw_rate = default_rate if annual_rate is None else annual_rate
+        raw_day_count = cfg["interest_day_count"] if day_count is None else day_count
+
+        try:
+            principal_f = 0.0 if isinstance(principal, bool) else float(principal)
+        except (TypeError, ValueError):
+            principal_f = 0.0
+        try:
+            rate_f = 0.0 if isinstance(raw_rate, bool) else float(raw_rate)
+        except (TypeError, ValueError):
+            rate_f = 0.0
+        try:
+            days_i = 0 if isinstance(days, bool) or not isinstance(days, int) else int(days)
+        except (TypeError, ValueError):
+            days_i = 0
+        try:
+            dc_i = 0 if isinstance(raw_day_count, bool) or not isinstance(raw_day_count, int) else int(raw_day_count)
+        except (TypeError, ValueError):
+            dc_i = 0
+
+        if (
+            not math.isfinite(principal_f)
+            or not math.isfinite(rate_f)
+            or principal_f <= 0.0
+            or rate_f <= 0.0
+            or days_i <= 0
+            or dc_i <= 0
+        ):
+            safe_principal = round(principal_f, 2) if math.isfinite(principal_f) else 0.0
+            safe_rate = rate_f if math.isfinite(rate_f) else 0.0
+            return {
+                "interest_type": interest_type,
+                "principal": safe_principal,
+                "days": max(0, days_i),
+                "annual_rate": safe_rate,
+                "day_count": max(0, dc_i),
+                "interest_usd": 0.0,
+                "currency": "USD",
+            }
+
+        raw_interest = principal_f * (rate_f / dc_i) * days_i
+        interest_usd = round(raw_interest, 2) if math.isfinite(raw_interest) else 0.0
+        return {
+            "interest_type": interest_type,
+            "principal": round(principal_f, 2),
+            "days": days_i,
+            "annual_rate": rate_f,
+            "day_count": dc_i,
+            "interest_usd": interest_usd,
+            "currency": "USD",
+        }
+
+    @classmethod
+    def calculate_margin_interest(
+        cls,
+        borrowed_amount: float,
+        days: int = 1,
+        annual_rate: Optional[float] = None,
+        day_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Calculates margin financing interest (default 4.8% annualized per Moomoo topic9_200 Rule #16)."""
+        return cls._calculate_daily_interest(
+            interest_type="MARGIN",
+            principal=borrowed_amount,
+            days=days,
+            annual_rate=annual_rate,
+            day_count=day_count,
+        )
+
+    @classmethod
+    def calculate_short_interest(
+        cls,
+        short_notional: float,
+        days: int = 1,
+        annual_rate: Optional[float] = None,
+        day_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Calculates short selling interest (default 6.0% annualized per Moomoo topic9_200 Rule #16)."""
+        return cls._calculate_daily_interest(
+            interest_type="SHORT",
+            principal=short_notional,
+            days=days,
+            annual_rate=annual_rate,
+            day_count=day_count,
+        )
