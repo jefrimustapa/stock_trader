@@ -507,16 +507,23 @@ class TestRetrospectiveInterestRule16BVA:
         assert "Net P&L After Interest | $+326.00" in md
 
     def test_dynamic_rate_labels_and_config_parsers(self):
+        import logging
         from bridge.src.config import _parse_positive_env_float, _parse_positive_env_int
-        with patch.dict("os.environ", {"TEST_RATE": "bad", "TEST_DC": "-5"}, clear=False):
-            assert _parse_positive_env_float("TEST_RATE", 0.048) == 0.048
-            assert _parse_positive_env_int("TEST_DC", 360) == 360
+        cfg_logger = logging.getLogger("bridge.src.config")
+        with patch.object(cfg_logger, "warning") as mock_warn:
+            for bad_val in ("bad", "0", "-0.05", "nan", "inf", "-inf"):
+                with patch.dict("os.environ", {"TEST_RATE": bad_val}, clear=False):
+                    assert _parse_positive_env_float("TEST_RATE", 0.048) == 0.048
+            for bad_dc in ("bad", "0", "-5", "3.5"):
+                with patch.dict("os.environ", {"TEST_DC": bad_dc}, clear=False):
+                    assert _parse_positive_env_int("TEST_DC", 360) == 360
+            assert mock_warn.call_count == 10
         with patch.dict("os.environ", {"TEST_RATE": "0.055", "TEST_DC": "365"}, clear=False):
             assert _parse_positive_env_float("TEST_RATE", 0.048) == 0.055
             assert _parse_positive_env_int("TEST_DC", 360) == 365
 
-        with patch.object(BridgeConfig, "MOOMOO_MARGIN_INTEREST_RATE", 0.055), \
-             patch.object(BridgeConfig, "MOOMOO_SHORT_INTEREST_RATE", 0.072):
+        with patch.object(BridgeConfig, "MOOMOO_MARGIN_INTEREST_RATE", 0.0475), \
+             patch.object(BridgeConfig, "MOOMOO_SHORT_INTEREST_RATE", 0.0725):
             record = build_session_retrospective(
                 trade_date="2026-12-18",
                 orders=[],
@@ -536,8 +543,10 @@ class TestRetrospectiveInterestRule16BVA:
                 ],
                 cycles=[],
             )
-            assert "Margin Financing Interest (5.5%/yr)" in record["summary_md"]
-            assert "Short Selling Interest (7.2%/yr)" in record["summary_md"]
+            assert record["summary"]["margin_interest_rate"] == 0.0475
+            assert record["summary"]["short_interest_rate"] == 0.0725
+            assert "Margin Financing Interest (4.75%/yr)" in record["summary_md"]
+            assert "Short Selling Interest (7.25%/yr)" in record["summary_md"]
 
     def test_pipeline_borrowed_amount_fifo_propagation(self, tmp_path: Path = None):
         td_ctx = tempfile.TemporaryDirectory() if tmp_path is None else None

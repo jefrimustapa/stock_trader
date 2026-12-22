@@ -181,10 +181,22 @@ export function RetrospectivePage() {
   const feeDragPct = Number(activeRecord?.fee_drag_pct ?? 0);
   const ordersCount = Number(activeRecord?.orders_count ?? 0);
   const maxBp = Number(activeRecord?.max_buying_power ?? 0);
-  const marginInterest = Number(activeSummary.margin_interest ?? 0);
-  const shortInterest = Number(activeSummary.short_interest ?? 0);
-  const totalInterestFees = Number(activeSummary.total_interest_fees ?? (marginInterest + shortInterest));
-  const netPnlAfterInterest = Number(activeSummary.net_pnl_after_interest ?? (netPnl - totalInterestFees));
+  const toFiniteNumber = (val, fallback = 0) => {
+    const num = Number(val);
+    return Number.isFinite(num) ? num : fallback;
+  };
+  const formatRatePct = (rawRate, fallbackPct) => {
+    const num = Number(rawRate);
+    const pct = Number.isFinite(num) && num > 0 ? num * 100 : fallbackPct;
+    const trimmed = pct.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+    return trimmed.includes('.') ? trimmed : `${trimmed}.0`;
+  };
+  const marginInterest = toFiniteNumber(activeSummary.margin_interest, 0);
+  const shortInterest = toFiniteNumber(activeSummary.short_interest, 0);
+  const totalInterestFees = toFiniteNumber(activeSummary.total_interest_fees, marginInterest + shortInterest);
+  const netPnlAfterInterest = toFiniteNumber(activeSummary.net_pnl_after_interest, netPnl - totalInterestFees);
+  const marginRateLabel = formatRatePct(activeSummary.margin_interest_rate, 4.8);
+  const shortRateLabel = formatRatePct(activeSummary.short_interest_rate, 6.0);
 
   return (
     <Box sx={{ pb: 6 }} data-testid="retrospective-page">
@@ -436,7 +448,7 @@ export function RetrospectivePage() {
                     {formatFeeUsd(marginInterest)}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    Overnight LONG borrowed (4.8%/yr default)
+                    Overnight LONG borrowed ({marginRateLabel}%/yr)
                   </Typography>
                 </CardContent>
               </Card>
@@ -452,7 +464,7 @@ export function RetrospectivePage() {
                     {formatFeeUsd(shortInterest)}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    Overnight SHORT notional (6.0%/yr default)
+                    Overnight SHORT notional ({shortRateLabel}%/yr)
                   </Typography>
                 </CardContent>
               </Card>

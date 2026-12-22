@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -11,7 +12,6 @@ def _parse_positive_env_float(name: str, default: float) -> float:
         return default
     try:
         val = float(raw)
-        import math
         if math.isfinite(val) and val > 0.0:
             return val
     except (TypeError, ValueError):

@@ -243,11 +243,28 @@ def _build_anomalies(
     return anomalies
 
 
+def _format_rate_pct(rate: Any, default_rate: float) -> str:
+    try:
+        val = float(rate)
+        if not math.isfinite(val) or val <= 0.0:
+            val = default_rate
+    except (TypeError, ValueError):
+        val = default_rate
+    pct_str = f"{val * 100.0:.4f}".rstrip("0").rstrip(".")
+    return f"{pct_str}.0" if "." not in pct_str else pct_str
+
+
 def render_retrospective_markdown(record: Dict[str, Any], summary: Dict[str, Any]) -> str:
     """Renders a concise markdown summary of the session retrospective."""
     fee_cfg = MoomooFeeModel.get_config()
-    margin_rate_pct = float(fee_cfg.get("margin_interest_rate", 0.048)) * 100.0
-    short_rate_pct = float(fee_cfg.get("short_interest_rate", 0.06)) * 100.0
+    margin_rate_label = _format_rate_pct(
+        summary.get("margin_interest_rate", fee_cfg.get("margin_interest_rate", 0.048)),
+        0.048,
+    )
+    short_rate_label = _format_rate_pct(
+        summary.get("short_interest_rate", fee_cfg.get("short_interest_rate", 0.06)),
+        0.06,
+    )
     lines: List[str] = [
         f"# Session Retrospective — {record['trade_date']}",
         "",
@@ -263,8 +280,8 @@ def render_retrospective_markdown(record: Dict[str, Any], summary: Dict[str, Any
         f"| Gross Realized P&L | ${record['gross_pnl']:+.2f} |",
         f"| Estimated Moomoo Fees | ${record['est_fees']:.2f} |",
         f"| Net Realized P&L | ${record['net_pnl']:+.2f} |",
-        f"| Margin Financing Interest ({margin_rate_pct:.1f}%/yr) | ${summary.get('margin_interest', 0.0):.2f} |",
-        f"| Short Selling Interest ({short_rate_pct:.1f}%/yr) | ${summary.get('short_interest', 0.0):.2f} |",
+        f"| Margin Financing Interest ({margin_rate_label}%/yr) | ${summary.get('margin_interest', 0.0):.2f} |",
+        f"| Short Selling Interest ({short_rate_label}%/yr) | ${summary.get('short_interest', 0.0):.2f} |",
         f"| Total Interest Fees | ${summary.get('total_interest_fees', 0.0):.2f} |",
         f"| Net P&L After Interest | ${summary.get('net_pnl_after_interest', record['net_pnl']):+.2f} |",
         f"| Total Cost Basis | ${summary.get('total_cost_basis', 0.0):.2f} |",
@@ -524,6 +541,9 @@ def build_session_retrospective(
     cycles_completed = sum(1 for c in session_cycles if str(c.get("status") or "").upper() == "COMPLETED")
     cycles_failed = sum(1 for c in session_cycles if str(c.get("status") or "").upper() == "DISPATCH_FAILED")
 
+    fee_cfg = MoomooFeeModel.get_config()
+    margin_rate = float(fee_cfg.get("margin_interest_rate", 0.048))
+    short_rate = float(fee_cfg.get("short_interest_rate", 0.06))
     summary: Dict[str, Any] = {
         "trade_date": clean_date,
         "max_buying_power": max_buying_power,
@@ -542,6 +562,8 @@ def build_session_retrospective(
         "short_interest": total_short_interest,
         "total_interest_fees": total_interest_fees,
         "net_pnl_after_interest": net_pnl_after_interest,
+        "margin_interest_rate": margin_rate,
+        "short_interest_rate": short_rate,
         "fee_drag_pct": fee_drag_pct,
         "cycles_total": len(session_cycles),
         "cycles_completed": cycles_completed,
