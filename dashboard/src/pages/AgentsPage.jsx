@@ -65,8 +65,8 @@ import { KlineDrawer } from '../components/KlineDrawer';
 import { sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
 
-const getDanialDisplayState = (danial) => {
-  if (!danial) {
+export const getDanialDisplayState = (danial) => {
+  if (!danial || (typeof danial === 'object' && Object.keys(danial).length === 0)) {
     return {
       chipLabel: 'NO AUDIT DATA',
       chipColor: 'default',
@@ -136,6 +136,84 @@ const formatOrderTimestamp = (rawTs) => {
   return d.toLocaleString();
 };
 
+export const resolveDelibMode = (delib) => {
+  const raw =
+    delib?.haziq?.trading_mode ??
+    delib?.nawwar?.trading_mode ??
+    delib?.tariq?.trading_mode ??
+    delib?.trading_mode ??
+    'SWING';
+  return String(raw).toUpperCase() === 'DAY' ? 'DAY' : 'SWING';
+};
+
+export const getNawwarDisplayState = (nawwar, mode = 'SWING') => {
+  const threshold = String(mode).toUpperCase() === 'DAY' ? 50 : 80;
+  const rawScore = nawwar?.s_sent_norm;
+  const hasNumericScore = rawScore !== null && rawScore !== undefined && rawScore !== '' && typeof rawScore !== 'boolean';
+  const scoreVal = hasNumericScore ? Number(rawScore) : null;
+  const meetsThreshold = scoreVal === null || !Number.isFinite(scoreVal) ? true : scoreVal >= threshold;
+  const passed = Boolean(nawwar?.passed) && meetsThreshold;
+  return {
+    threshold,
+    passed,
+    chipLabel: passed ? `PASS (>=${threshold})` : 'REJECTED',
+    chipColor: passed ? 'primary' : 'error',
+  };
+};
+
+export const formatScoreMargin = (score, threshold) => {
+  if (score === null || score === undefined || score === '' || typeof score === 'boolean') return '-';
+  const num = Number(score);
+  if (!Number.isFinite(num)) return '-';
+  return (num - threshold).toFixed(1);
+};
+
+export const formatScoreOutOf100 = (score) => {
+  if (score === null || score === undefined || score === '' || typeof score === 'boolean') return '-';
+  const num = Number(score);
+  if (!Number.isFinite(num)) return '-';
+  return `${score}/100`;
+};
+
+export const formatOptionalCurrency = (value, decimals = 2) => {
+  if (value === null || value === undefined || value === '' || value === '-' || typeof value === 'boolean') return '-';
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '-';
+  return `$${num.toFixed(decimals)}`;
+};
+
+export const formatPositiveEquity = (value, formatter) => {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return '-';
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return '-';
+  return formatter(num);
+};
+
+export const computeRiskRewardRatio = (entry, stopLoss, takeProfit) => {
+  if (entry == null || stopLoss == null || takeProfit == null) return '-';
+  if (entry === '' || stopLoss === '' || takeProfit === '') return '-';
+  const e = Number(entry);
+  const sl = Number(stopLoss);
+  const tp = Number(takeProfit);
+  if (!Number.isFinite(e) || !Number.isFinite(sl) || !Number.isFinite(tp)) return '-';
+  const risk = e - sl;
+  if (risk <= 0) return '-';
+  const reward = tp - e;
+  if (reward <= 0) return '-';
+  return `1:${(reward / risk).toFixed(2)}`;
+};
+
+export const formatPositionSize = (haziq) => {
+  const sharesRaw = haziq?.allocated_shares;
+  const hasShares = sharesRaw !== null && sharesRaw !== undefined && sharesRaw !== '' && typeof sharesRaw !== 'boolean';
+  const sharesNum = hasShares ? Number(sharesRaw) : NaN;
+  const valueStr = formatOptionalCurrency(haziq?.position_value, 2);
+  if (!Number.isFinite(sharesNum)) {
+    return valueStr === '-' ? '-' : `(${valueStr})`;
+  }
+  return valueStr === '-' ? `${sharesNum} shares` : `${sharesNum} shares (${valueStr})`;
+};
+
 export function AgentsPage({ screenerConfig, onNavigate }) {
   const formatCurrency = (val) => {
     return new Intl.NumberFormat('en-US', {
@@ -158,6 +236,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
   const [tradingEnabled, setTradingEnabled] = useState(() =>
     screenerConfig?.trading_enabled !== undefined ? Boolean(screenerConfig.trading_enabled) : true
   );
+  const [capitalCeiling, setCapitalCeiling] = useState(() => screenerConfig?.max_buying_power ?? null);
   const [dispatchCountdownSec, setDispatchCountdownSec] = useState(null);
   const [togglingPause, setTogglingPause] = useState(false);
   const [showLastActiveCycle, setShowLastActiveCycle] = useState(false);
@@ -234,7 +313,10 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
     if (screenerConfig?.trading_enabled !== undefined) {
       setTradingEnabled(Boolean(screenerConfig.trading_enabled));
     }
-  }, [screenerConfig?.agent_orders_per_page, screenerConfig?.pause_buying, screenerConfig?.trading_enabled]);
+    if (screenerConfig?.max_buying_power !== undefined) {
+      setCapitalCeiling(screenerConfig.max_buying_power);
+    }
+  }, [screenerConfig?.agent_orders_per_page, screenerConfig?.pause_buying, screenerConfig?.trading_enabled, screenerConfig?.max_buying_power]);
 
   const fetchOrders = useCallback(async (
     p = ordersPage,
@@ -293,9 +375,10 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
 
   const fetchPauseBuying = useCallback(async () => {
     try {
-      const [pauseRes, tradingRes] = await Promise.all([
+      const [pauseRes, tradingRes, configRes] = await Promise.all([
         apiFetch('/api/agents/pause-buying'),
         apiFetch('/api/trading-enabled'),
+        apiFetch('/api/screener/config'),
       ]);
       if (pauseRes.ok) {
         const data = await pauseRes.json();
@@ -307,8 +390,14 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
           setTradingEnabled(Boolean(tradingData.trading_enabled));
         }
       }
+      if (configRes.ok) {
+        const cfgData = await configRes.json();
+        if (cfgData?.config && Object.prototype.hasOwnProperty.call(cfgData.config, 'max_buying_power')) {
+          setCapitalCeiling(cfgData.config.max_buying_power);
+        }
+      }
     } catch (err) {
-      console.warn('[AgentsPage] Fetch pause-buying/trading-enabled error:', err);
+      console.warn('[AgentsPage] Fetch pause-buying/trading-enabled/config error:', err);
     }
   }, []);
 
@@ -779,24 +868,38 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                 LATEST CYCLE STATUS
               </Typography>
             </Box>
-            {latestCycle?.cycle_id && (
-              <Tooltip title={`Full Cycle ID: ${latestCycle.cycle_id}`} arrow>
-                <Chip
-                  id="chip-latest-cycle-id"
-                  variant="outlined"
-                  label={`Cycle: ${latestCycle.cycle_id}`}
-                  size="small"
-                  sx={{
-                    color: 'text.secondary',
-                    borderColor: 'divider',
-                    fontSize: '0.72rem',
-                    fontFamily: 'monospace',
-                    maxWidth: { xs: '100%', sm: 280 },
-                    '& .MuiChip-label': { overflow: 'hidden', textOverflow: 'ellipsis' },
-                  }}
-                />
-              </Tooltip>
-            )}
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Chip
+                id="chip-capital-ceiling"
+                variant="outlined"
+                label={`Capital Ceiling: ${formatPositiveEquity(capitalCeiling, formatCurrency)}`}
+                size="small"
+                sx={{
+                  color: 'text.primary',
+                  borderColor: 'divider',
+                  fontSize: '0.72rem',
+                  fontWeight: 600,
+                }}
+              />
+              {latestCycle?.cycle_id && (
+                <Tooltip title={`Full Cycle ID: ${latestCycle.cycle_id}`} arrow>
+                  <Chip
+                    id="chip-latest-cycle-id"
+                    variant="outlined"
+                    label={`Cycle: ${latestCycle.cycle_id}`}
+                    size="small"
+                    sx={{
+                      color: 'text.secondary',
+                      borderColor: 'divider',
+                      fontSize: '0.72rem',
+                      fontFamily: 'monospace',
+                      maxWidth: { xs: '100%', sm: 280 },
+                      '& .MuiChip-label': { overflow: 'hidden', textOverflow: 'ellipsis' },
+                    }}
+                  />
+                </Tooltip>
+              )}
+            </Box>
           </Box>
 
           <Box
@@ -1250,7 +1353,22 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
       </Grid>
 
       {/* 4 Agent Deliberation Cards */}
-      {selectedDelib ? (
+      {selectedDelib ? (() => {
+        const delibMode = resolveDelibMode(selectedDelib);
+        const nawwarState = getNawwarDisplayState(selectedDelib.nawwar, delibMode);
+        const compositeFormula = delibMode === 'DAY'
+          ? '0.80 × S_tech + 0.20 × S_sent_norm'
+          : '0.65 × S_tech + 0.35 × S_sent_norm';
+        const rrActual = computeRiskRewardRatio(
+          selectedDelib.haziq?.entry_price,
+          selectedDelib.haziq?.stop_loss_price,
+          selectedDelib.haziq?.take_profit_price
+        );
+        const sentNormNum = selectedDelib.nawwar?.s_sent_norm != null && selectedDelib.nawwar?.s_sent_norm !== ''
+          ? Number(selectedDelib.nawwar.s_sent_norm)
+          : null;
+        const sentGateFailed = sentNormNum !== null && Number.isFinite(sentNormNum) && sentNormNum < nawwarState.threshold;
+        return (
         <Box sx={{ mb: 4 }}>
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
@@ -1292,10 +1410,10 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
 
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
                     <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                      TECHNICAL SCORE ($S_{'{tech}'}$)
+                      TECHNICAL SCORE (S_tech)
                     </Typography>
                     <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                      Threshold: ≥ 60.0 | Margin: {selectedDelib.tariq?.s_tech ? (selectedDelib.tariq.s_tech - 60).toFixed(1) : '-'}
+                      Threshold: ≥ 60.0 | Margin: {formatScoreMargin(selectedDelib.tariq?.s_tech, 60)}
                     </Typography>
                   </Box>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
@@ -1306,7 +1424,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                       color={selectedDelib.tariq?.passed ? 'info' : 'error'}
                     />
                     <Typography variant="h6" sx={{ fontWeight: 700, minWidth: 50 }}>
-                      {selectedDelib.tariq?.s_tech}/100
+                      {formatScoreOutOf100(selectedDelib.tariq?.s_tech)}
                     </Typography>
                   </Box>
 
@@ -1321,11 +1439,11 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     </Box>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary' }}>Support Zone</Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>${selectedDelib.tariq?.support_level || '-'}</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>{formatOptionalCurrency(selectedDelib.tariq?.support_level)}</Typography>
                     </Box>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary' }}>Resistance Zone</Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>${selectedDelib.tariq?.resistance_level || '-'}</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>{formatOptionalCurrency(selectedDelib.tariq?.resistance_level)}</Typography>
                     </Box>
                   </Box>
 
@@ -1343,7 +1461,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                   height: '100%',
                   borderRadius: 2,
                   border: '1px solid',
-                  borderColor: selectedDelib.nawwar?.passed ? sneatTokens.primary.main : 'divider',
+                  borderColor: nawwarState.passed ? sneatTokens.primary.main : 'divider',
                 }}
               >
                 <CardContent sx={{ p: 2.5 }}>
@@ -1355,19 +1473,19 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                       </Typography>
                     </Box>
                     <Chip
-                      label={selectedDelib.nawwar?.passed ? 'PASS (>=80)' : 'REJECTED'}
+                      label={nawwarState.chipLabel}
                       size="small"
-                      color={selectedDelib.nawwar?.passed ? 'primary' : 'error'}
+                      color={nawwarState.chipColor}
                       sx={{ fontWeight: 700 }}
                     />
                   </Box>
 
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
                     <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                      NORMALIZED SENTIMENT SCORE ($S_{'{sent_norm}'}$)
+                      NORMALIZED SENTIMENT SCORE (S_sent_norm)
                     </Typography>
                     <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                      Threshold: ≥ 80.0 | Margin: {selectedDelib.nawwar?.s_sent_norm ? (selectedDelib.nawwar.s_sent_norm - 80).toFixed(1) : '-'}
+                      Threshold: ≥ {nawwarState.threshold.toFixed(1)} | Margin: {formatScoreMargin(selectedDelib.nawwar?.s_sent_norm, nawwarState.threshold)}
                     </Typography>
                   </Box>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
@@ -1375,10 +1493,10 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                       variant="determinate"
                       value={selectedDelib.nawwar?.s_sent_norm || 0}
                       sx={{ flexGrow: 1, height: 8, borderRadius: 4 }}
-                      color={selectedDelib.nawwar?.passed ? 'primary' : 'error'}
+                      color={nawwarState.passed ? 'primary' : 'error'}
                     />
                     <Typography variant="h6" sx={{ fontWeight: 700, minWidth: 50 }}>
-                      {selectedDelib.nawwar?.s_sent_norm}/100
+                      {formatScoreOutOf100(selectedDelib.nawwar?.s_sent_norm)}
                     </Typography>
                   </Box>
 
@@ -1465,10 +1583,10 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
 
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
                     <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                      COMPOSITE SCORE ($S_{'{total}'} = 0.65 \times S_{'{tech}'} + 0.35 \times S_{'{sent_norm}'}$)
+                      COMPOSITE SCORE (S_total = {compositeFormula})
                     </Typography>
                     <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                      Threshold: ≥ 65.0 | Margin: {selectedDelib.haziq?.s_total ? (selectedDelib.haziq.s_total - 65).toFixed(1) : '-'}
+                      Threshold: ≥ 65.0 | Margin: {formatScoreMargin(selectedDelib.haziq?.s_total, 65)}
                     </Typography>
                   </Box>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
@@ -1479,37 +1597,48 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                       color={selectedDelib.haziq?.passed ? 'success' : 'error'}
                     />
                     <Typography variant="h6" sx={{ fontWeight: 700, minWidth: 50 }}>
-                      {selectedDelib.haziq?.s_total}/100
+                      {formatScoreOutOf100(selectedDelib.haziq?.s_total)}
                     </Typography>
                   </Box>
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      display: 'block',
+                      mb: 1,
+                      fontWeight: 600,
+                      color: sentGateFailed ? 'error.main' : 'text.secondary',
+                    }}
+                  >
+                    Sub-gates ({delibMode}): S_tech ≥ 60.0 | S_sent_norm ≥ {nawwarState.threshold.toFixed(1)} ({sentNormNum !== null && Number.isFinite(sentNormNum) ? (sentGateFailed ? `FAIL: ${sentNormNum}` : `PASS: ${sentNormNum}`) : 'N/A'})
+                  </Typography>
 
                   <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1, my: 1.5 }}>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary' }}>Entry Price</Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 700, wordBreak: 'break-word' }}>${selectedDelib.haziq?.entry_price?.toFixed(2)}</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 700, wordBreak: 'break-word' }}>{formatOptionalCurrency(selectedDelib.haziq?.entry_price)}</Typography>
                     </Box>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary' }}>Stop Loss (1.5x ATR)</Typography>
                       <Typography variant="body2" sx={{ fontWeight: 700, wordBreak: 'break-word', color: 'error.main' }}>
-                        ${selectedDelib.haziq?.stop_loss_price?.toFixed(2)}
+                        {formatOptionalCurrency(selectedDelib.haziq?.stop_loss_price)}
                       </Typography>
                     </Box>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>TP1 Target (1:2.0 DAY / 1:3.0 SWING)</Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>TP1 Target ({delibMode === 'DAY' ? '1:2.0 DAY' : '1:3.0 SWING'} | Actual: {rrActual})</Typography>
                       <Typography variant="body2" sx={{ fontWeight: 700, wordBreak: 'break-word', color: 'success.main' }}>
-                        ${selectedDelib.haziq?.take_profit_price?.toFixed(2)}
+                        {formatOptionalCurrency(selectedDelib.haziq?.take_profit_price)}
                       </Typography>
                     </Box>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>Position Size (1.5% Capital)</Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>Position Size (1.0% Risk)</Typography>
                       <Typography variant="body2" sx={{ fontWeight: 700, wordBreak: 'break-word' }}>
-                        {selectedDelib.haziq?.allocated_shares} shares (${selectedDelib.haziq?.position_value?.toFixed(2)})
+                        {formatPositionSize(selectedDelib.haziq)}
                       </Typography>
                     </Box>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary' }}>Effective Capital Base</Typography>
                       <Typography variant="body2" sx={{ fontWeight: 700, wordBreak: 'break-word', color: 'success.main' }}>
-                        {formatCurrency(selectedDelib.haziq?.account_equity_used || 100000)}
+                        {formatPositiveEquity(selectedDelib.haziq?.account_equity_used, formatCurrency)}
                       </Typography>
                     </Box>
                   </Box>
@@ -1597,7 +1726,8 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
             </Grid>
           </Grid>
         </Box>
-      ) : (
+        );
+      })() : (
         <Card sx={{ p: 4, textAlign: 'center', mb: 3, borderRadius: 2 }}>
           <Typography variant="body1" sx={{ color: 'text.secondary' }}>
             No agent pipeline deliberation data. Real Paperclip agents run automatically during US market hours (09:45 – 15:45 NY).
