@@ -323,7 +323,7 @@ export const DOC_TOPICS = [
           {
             label: 'Mode-Aware Risk & Reward Sizing',
             detail:
-              'DAY mode targets 1.5% equity risk and min 1:2.0 reward-to-risk. SWING mode lowers risk to 1.0% (for overnight gap protection) and targets min 1:3.0 reward-to-risk. Default Stop Loss is 1.5 × ATR.',
+              'Haziq sizes both DAY and SWING positions at 1.0% equity risk (Rule 1 hard cap: 2.0% DAY, 1.0% SWING for overnight gap protection). DAY targets min 1:2.0 reward-to-risk; SWING targets min 1:3.0 reward-to-risk. Default Stop Loss is 1.5 × ATR.',
           },
           {
             label: 'Fee-Adjusted Break-Even Buffer',
@@ -359,7 +359,11 @@ export const DOC_TOPICS = [
             ['REJECTED_TARIQ_TECHNICAL_SCORE', 'Chart analyst (Tariq) scored the price trend or structure below the required threshold.'],
             ['REJECTED_NAWWAR_BUYOUT_HARD_BLOCK', 'News scout (Nawwar) detected a takeover/buyout headline—upside is capped, so buying is blocked.'],
             ['REJECTED_NAWWAR_SENTIMENT_GATE', 'News sentiment or upcoming earnings risk failed Nawwar’s safety gate.'],
-            ['REJECTED_HAZIQ_COMPOSITE_THRESHOLD', 'Combined score (0.65 × S_tech + 0.35 × S_sent_norm) did not meet Haziq’s minimum entry bar.'],
+            ['REJECTED_HAZIQ_COMPOSITE_THRESHOLD', 'Combined score (S_total) did not meet Haziq’s minimum entry bar (>= 65.0).'],
+            ['REJECTED_HAZIQ_TECHNICAL_THRESHOLD', 'Technical score (S_tech) was below Haziq’s minimum bar (>= 60.0).'],
+            ['REJECTED_HAZIQ_SENTIMENT_THRESHOLD', 'Normalized sentiment score (S_sent_norm) was below Haziq’s mode bar (>= 80.0 SWING / >= 50.0 DAY).'],
+            ['REJECTED_HAZIQ_ZERO_SHARES', 'Position sizing calculated 0 shares under current risk/capital limits.'],
+            ['REJECTED_HAZIQ_FEE_DRAG', 'Round-trip Moomoo fee drag exceeded Haziq’s profitability gate.'],
             ['REJECTED_DANIAL_HARD_RULES (...)', 'Safety officer (Danial) blocked the order under one of the 8 Hard Rules or the unique position guard.'],
           ],
         },
@@ -812,7 +816,7 @@ export const DOC_TOPICS = [
           headers: ['Setting', 'MODE: DAY (INTRADAY)', 'MODE: SWING (MULTI-DAY)'],
           rows: [
             ['Holding Style', 'Same-day trades; no planned overnight hold.', 'Multi-day holds (holding_days >= 1).'],
-            ['Risk per Trade (Rule 1)', 'Up to 2.0% hard cap (Haziq sizes at 1.5%).', 'Up to 1.0% cap to protect against overnight gaps.'],
+            ['Risk per Trade (Rule 1)', 'Up to 2.0% hard cap (Haziq sizes at 1.0%).', 'Up to 1.0% cap to protect against overnight gaps.'],
             ['Buy Window (Rule 6, NY)', '09:45:00 – 15:44:59 ET.', '09:30:00 – 15:59:59 ET.'],
             ['Profit Target (TP1 R:R)', 'Min 1:2.0 reward-to-risk.', 'Min 1:3.0 reward-to-risk.'],
             ['PDT Count (< $25k)', 'Counts toward 3 day trades / 5 business days.', 'Overnight holds (holding_days >= 1) are exempt.'],

@@ -122,6 +122,63 @@ def normalize_sentiment(raw_score: float) -> float:
     return round((clamped + 100.0) / 2.0, 2)
 
 
+def _classify_haziq_rejection_reason(
+    analysis: Dict[str, Any],
+    tariq_data: Dict[str, Any],
+    nawwar_data: Dict[str, Any],
+    mode: str,
+    is_held: bool = False,
+    allow_scale_in: bool = False,
+) -> str:
+    """Classify the exact rejection code when Haziq's entry gate fails."""
+    mode_norm = str(mode or "SWING").upper()
+    sent_gate = 50.0 if mode_norm == "DAY" else 80.0
+
+    def _to_float(val: Any) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            num = float(val)
+            return num if math.isfinite(num) else None
+        except (TypeError, ValueError):
+            return None
+
+    s_total = _to_float(analysis.get("s_total"))
+    s_tech = _to_float(tariq_data.get("s_tech"))
+    if s_tech is None:
+        s_tech = _to_float(analysis.get("s_tech"))
+    s_sent_norm = _to_float(nawwar_data.get("s_sent_norm"))
+    if s_sent_norm is None:
+        s_sent_norm = _to_float(analysis.get("s_sent_norm"))
+
+    if s_total is not None and s_total < 65.0:
+        return "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
+    if s_tech is not None and s_tech < 60.0:
+        return "REJECTED_HAZIQ_TECHNICAL_THRESHOLD"
+    if s_sent_norm is not None and s_sent_norm < sent_gate:
+        return "REJECTED_HAZIQ_SENTIMENT_THRESHOLD"
+
+    if not is_held or allow_scale_in:
+        raw_shares = analysis.get("allocated_shares")
+        if raw_shares is not None:
+            if isinstance(raw_shares, bool):
+                logger.warning("Ignoring boolean allocated_shares in Haziq rejection classifier: %r", raw_shares)
+            else:
+                try:
+                    shares_num = float(raw_shares)
+                    if not math.isfinite(shares_num) or not shares_num.is_integer():
+                        logger.warning("Ignoring non-integer allocated_shares in Haziq rejection classifier: %r", raw_shares)
+                    elif int(shares_num) <= 0:
+                        return "REJECTED_HAZIQ_ZERO_SHARES"
+                except (TypeError, ValueError):
+                    logger.warning("Ignoring invalid allocated_shares in Haziq rejection classifier: %r", raw_shares)
+        fee_drag_gate = analysis.get("fee_drag_gate")
+        if isinstance(fee_drag_gate, dict) and fee_drag_gate.get("passed") is False:
+            return "REJECTED_HAZIQ_FEE_DRAG"
+
+    return "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
+
+
 def calculate_composite_score(
     tech_score: float,
     sent_norm: float,
@@ -2173,7 +2230,7 @@ class AgentPipeline:
         s_sent_norm = float(nawwar_res.get("s_sent_norm", 0.0))
 
         s_total = calculate_composite_score(s_tech, s_sent_norm, trading_mode=mode)
-        sent_gate = 80.0 if mode == "SWING" else 50.0
+        sent_gate = 50.0 if mode == "DAY" else 80.0
         passed_entry_gate = (s_total >= 65.0) and (s_tech >= 60.0) and (s_sent_norm >= sent_gate)
 
         # Risk parameters: <= 1.0% equity for both DAY and SWING
@@ -2408,7 +2465,7 @@ class AgentPipeline:
         rejection_reason = None
 
         # Rule 1: Max Risk <= 1.0% (SWING) or <= 2.0% (DAY)
-        risk_pct = haziq_res.get("risk_per_trade_pct", 1.0 if mode == "SWING" else 1.5)
+        risk_pct = haziq_res.get("risk_per_trade_pct", 1.0)
         max_allowed_risk_pct = 1.0 if mode == "SWING" else 2.0
         r1_pass = risk_pct <= max_allowed_risk_pct
         rule_checks.append({
@@ -3861,7 +3918,47 @@ class AgentPipeline:
             if agent_key == "tariq":
                 tariq_data = analysis
             elif agent_key == "nawwar":
-                nawwar_data = analysis
+                nawwar_data = dict(analysis) if isinstance(analysis, dict) else analysis
+                if isinstance(nawwar_data, dict):
+                    raw_sent_norm = nawwar_data.get("s_sent_norm")
+                    if raw_sent_norm is not None:
+                        sent_norm_val = None
+                        if isinstance(raw_sent_norm, bool):
+                            logger.warning(
+                                "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                raw_sent_norm,
+                            )
+                        else:
+                            try:
+                                parsed_val = float(raw_sent_norm)
+                                if math.isfinite(parsed_val):
+                                    sent_norm_val = parsed_val
+                                else:
+                                    logger.warning(
+                                        "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                        format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                        raw_sent_norm,
+                                    )
+                            except (TypeError, ValueError):
+                                logger.warning(
+                                    "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                    format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                    raw_sent_norm,
+                                )
+                        if sent_norm_val is not None:
+                            nawwar_mode = str(nawwar_data.get("trading_mode") or mode or "SWING").upper()
+                            sent_gate = 50.0 if nawwar_mode == "DAY" else 80.0
+                            if nawwar_data.get("passed") and sent_norm_val < sent_gate:
+                                logger.warning(
+                                    "[Nawwar] [L1] OVERRIDE_PASSED %s mode=%s s_sent_norm=%.2f threshold=%.1f",
+                                    format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                    nawwar_mode,
+                                    sent_norm_val,
+                                    sent_gate,
+                                )
+                                nawwar_data["passed"] = False
+                                nawwar_data["fail_fast"] = True
             elif agent_key == "haziq":
                 haziq_data = analysis
             elif agent_key == "danial":
@@ -3962,7 +4059,21 @@ class AgentPipeline:
                             )
                     else:
                         stage_reached = "L2_STRATEGY"
-                        final_decision = "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
+                        haziq_mode = str(
+                            analysis.get("trading_mode")
+                            or nawwar_data.get("trading_mode")
+                            or tariq_data.get("trading_mode")
+                            or mode
+                            or "SWING"
+                        ).upper()
+                        final_decision = _classify_haziq_rejection_reason(
+                            analysis=analysis,
+                            tariq_data=tariq_data,
+                            nawwar_data=nawwar_data,
+                            mode=haziq_mode,
+                            is_held=bool(analysis.get("is_held") or candidate.get("is_held")),
+                            allow_scale_in=bool(analysis.get("allow_scale_in") or candidate.get("allow_scale_in")),
+                        )
                         logger.warning(
                             "[Danial] [L3] SKIPPED_HANDOFF %s reason=%s",
                             format_log_context(run_id=cycle_id, ticker=ticker_label),
