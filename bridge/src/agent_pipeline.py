@@ -122,6 +122,66 @@ def normalize_sentiment(raw_score: float) -> float:
     return round((clamped + 100.0) / 2.0, 2)
 
 
+def _is_blank_text(value: Any) -> bool:
+    return not (isinstance(value, str) and value.strip())
+
+
+def _parse_nonneg_int(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer() and value >= 0:
+            return int(value)
+        return None
+    return None
+
+
+def _parse_pos_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if math.isfinite(num) and num > 0 else None
+    return None
+
+
+def _normalize_deliberation_aliases(
+    agent_key: str,
+    analysis: Any,
+    flow_type: str = "BUY",
+) -> Any:
+    """Non-destructively map legacy alias keys to canonical UI fields on a shallow copy."""
+    if not isinstance(analysis, dict):
+        return analysis
+    data = dict(analysis)
+    key = str(agent_key or "").lower()
+    flow = str(flow_type or "BUY").upper()
+
+    if key in ("tariq", "nawwar", "danial"):
+        if _is_blank_text(data.get("notes")) and not _is_blank_text(data.get("rationale")):
+            data["notes"] = data["rationale"]
+    elif key == "haziq":
+        if _is_blank_text(data.get("thesis")):
+            if not _is_blank_text(data.get("rationale")):
+                data["thesis"] = data["rationale"]
+            elif not _is_blank_text(data.get("reason")):
+                data["thesis"] = data["reason"]
+        if flow != "SELL":
+            if data.get("allocated_shares") is None:
+                qty_val = _parse_nonneg_int(data.get("quantity"))
+                if qty_val is not None:
+                    data["allocated_shares"] = qty_val
+            if data.get("position_value") is None:
+                shares_val = _parse_nonneg_int(data.get("allocated_shares"))
+                entry_val = _parse_pos_float(data.get("entry_price"))
+                if shares_val is not None and entry_val is not None:
+                    data["position_value"] = round(shares_val * entry_val, 2)
+
+    return data
+
+
 def _classify_haziq_rejection_reason(
     analysis: Dict[str, Any],
     tariq_data: Dict[str, Any],
@@ -3915,10 +3975,11 @@ class AgentPipeline:
                 order_id = delib_row["order_id"]
                 client_order_id = delib_row["client_order_id"]
 
+            normalized_analysis = _normalize_deliberation_aliases(agent_key, analysis, flow_type=flow_type)
             if agent_key == "tariq":
-                tariq_data = analysis
+                tariq_data = normalized_analysis
             elif agent_key == "nawwar":
-                nawwar_data = dict(analysis) if isinstance(analysis, dict) else analysis
+                nawwar_data = normalized_analysis
                 if isinstance(nawwar_data, dict):
                     raw_sent_norm = nawwar_data.get("s_sent_norm")
                     if raw_sent_norm is not None:
@@ -3960,9 +4021,9 @@ class AgentPipeline:
                                 nawwar_data["passed"] = False
                                 nawwar_data["fail_fast"] = True
             elif agent_key == "haziq":
-                haziq_data = analysis
+                haziq_data = normalized_analysis
             elif agent_key == "danial":
-                danial_data = analysis
+                danial_data = normalized_analysis
 
             order_result = None
             wake_result = None
@@ -4046,7 +4107,7 @@ class AgentPipeline:
                             (cycle_id,),
                         )
                         if wake_next and getattr(self, "dispatcher", None):
-                            _l3_payload = {"symbol": sym, "candidate": candidate, "haziq": analysis}
+                            _l3_payload = {"symbol": sym, "candidate": candidate, "haziq": haziq_data}
                             if async_wake:
                                 pending_wakes.append(("[Danial] [L3]", lambda p=_l3_payload: self.dispatcher.haziq_wake_danial(p, cycle_id=cycle_id)))
                                 wake_result = {"status": "QUEUED_ASYNC"}
@@ -4067,7 +4128,7 @@ class AgentPipeline:
                             or "SWING"
                         ).upper()
                         final_decision = _classify_haziq_rejection_reason(
-                            analysis=analysis,
+                            analysis=haziq_data,
                             tariq_data=tariq_data,
                             nawwar_data=nawwar_data,
                             mode=haziq_mode,
