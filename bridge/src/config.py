@@ -100,6 +100,13 @@ class BridgeConfig:
             FEE_GATE_MAX_FEE_DRAG_PCT,
         )
         FEE_GATE_MAX_FEE_DRAG_PCT = 1.0
+    DAY_MODE_MAX_SL_PCT: float = _parse_positive_env_float("DAY_MODE_MAX_SL_PCT", 0.04)
+    if DAY_MODE_MAX_SL_PCT > 0.20:
+        logger.warning(
+            "DAY_MODE_MAX_SL_PCT=%r exceeds safe 20%% cap; falling back to default 0.04",
+            DAY_MODE_MAX_SL_PCT,
+        )
+        DAY_MODE_MAX_SL_PCT = 0.04
     MAX_SIGNAL_AGE_SECONDS: int = _parse_positive_env_int("MAX_SIGNAL_AGE_SECONDS", 180)
     MIN_VOLUME_RATIO_20: float = _parse_positive_env_float("MIN_VOLUME_RATIO_20", 0.5)
     SAME_DAY_EARNINGS_COOLDOWN_ENABLED: bool = os.getenv("SAME_DAY_EARNINGS_COOLDOWN_ENABLED", "true").lower() in ("true", "1", "yes")
@@ -149,6 +156,23 @@ class BridgeConfig:
         if not math.isfinite(val) or val <= 0.0 or val > 10.0:
             logger.warning("FEE_GATE_MAX_FEE_DRAG_PCT=%r out of safe range (0, 10.0]; falling back to default 1.0", val)
             return 1.0
+        return val
+
+    @classmethod
+    def get_day_mode_max_sl_pct(cls) -> float:
+        """Return configured DAY-mode max stop-loss fraction (validated to (0, 0.20])."""
+        raw = cls.DAY_MODE_MAX_SL_PCT
+        if isinstance(raw, bool):
+            logger.warning("Invalid DAY_MODE_MAX_SL_PCT=%r; falling back to default 0.04", raw)
+            return 0.04
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid DAY_MODE_MAX_SL_PCT=%r; falling back to default 0.04", raw)
+            return 0.04
+        if not math.isfinite(val) or val <= 0.0 or val > 0.20:
+            logger.warning("DAY_MODE_MAX_SL_PCT=%r out of safe range (0, 0.20]; falling back to default 0.04", val)
+            return 0.04
         return val
 
     @classmethod
@@ -235,20 +259,27 @@ class BridgeConfig:
         """
         config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
         if config_db.exists():
+            conn = None
             try:
                 import sqlite3
                 conn = sqlite3.connect(str(config_db), timeout=2.0)
                 cursor = conn.cursor()
                 cursor.execute("SELECT trading_mode FROM screener_config WHERE id = 1")
                 row = cursor.fetchone()
-                conn.close()
                 if row and row[0]:
                     mode = str(row[0]).strip().upper()
                     if mode in ("DAY", "SWING"):
                         return mode
-            except Exception:
-                pass
-        return cls.TRADING_MODE
+                logger.warning("Invalid or empty trading_mode=%r in %s; failing closed to DAY", row[0] if row else None, config_db)
+                return "DAY"
+            except Exception as exc:
+                logger.warning("Failed to read trading_mode from %s; failing closed to DAY: %s", config_db, exc)
+                return "DAY"
+            finally:
+                if conn is not None:
+                    conn.close()
+        env_mode = str(cls.TRADING_MODE or "DAY").strip().upper()
+        return env_mode if env_mode in ("DAY", "SWING") else "DAY"
 
     @classmethod
     def get_trading_enabled(cls) -> bool:

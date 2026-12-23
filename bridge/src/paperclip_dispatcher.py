@@ -12,6 +12,7 @@ Pure On-Demand:
 """
 
 import json
+import math
 import logging
 import os
 import threading
@@ -795,18 +796,26 @@ class PaperclipDispatcher:
         symbols_str = ", ".join(symbols) if symbols else "L1-passed candidates"
         base = self.bridge_base_url
         title = f"[Trade L2 Synthesis] {flow_type} ({cycle_id}): {symbols_str}"
+        active_mode = BridgeConfig.get_trading_mode()
+        day_max_sl_pct_label = f"{BridgeConfig.get_day_mode_max_sl_pct() * 100.0:.2f}".rstrip("0").rstrip(".")
         rule1_pct_label = f"{BridgeConfig.get_max_single_trade_risk_pct() * 100.0:.2f}".rstrip("0").rstrip(".")
         fee_min_notional = BridgeConfig.get_fee_gate_min_notional()
         fee_max_drag_pct = BridgeConfig.get_fee_gate_max_fee_drag_pct()
         fee_min_label = f"${fee_min_notional:.0f}" if fee_min_notional == int(fee_min_notional) else f"${fee_min_notional:.2f}"
+        sl_note = (
+            f"in DAY mode use 15m intraday ATR (not daily) with SL <= {day_max_sl_pct_label}% of entry"
+            if active_mode == "DAY"
+            else "in SWING mode use daily ATR"
+        )
         limits_note = (
             f"Rule 1 risk cap <= {rule1_pct_label}% equity, "
+            f"{sl_note}, "
             f"fee-drag <= {fee_max_drag_pct:.2f}% (min {fee_min_label}), "
             "and follow `hard_rules_guide` for auto-adjusted position cap / max concurrent count"
         )
         if flow_type == "SELL":
             analysis_example = (
-                '{"agent": "Haziq", "trading_mode": "SWING", "held_action": "HOLD", '
+                f'{{"agent": "Haziq", "trading_mode": "{active_mode}", "held_action": "HOLD", '
                 '"quantity": 0, "thesis": "Maintain position", "reason": "Maintain position"}'
             )
             decision_note = (
@@ -814,9 +823,10 @@ class PaperclipDispatcher:
                 '(with `"quantity"` for exits), `"trading_mode"`, `"thesis"`, and `"reason"`.'
             )
         elif flow_type == "MIXED":
+            ex_sl = math.ceil((145.0 * (1.0 - BridgeConfig.get_day_mode_max_sl_pct()) * 100.0) - 1e-9) / 100.0 if active_mode == "DAY" else 135.0
             analysis_example = (
-                '{"agent": "Haziq", "trading_mode": "SWING", "passed": true, "s_total": 86.0, '
-                '"entry_price": 145.0, "stop_loss_price": 135.0, "take_profit_price": 165.0, '
+                f'{{"agent": "Haziq", "trading_mode": "{active_mode}", "passed": true, "s_total": 86.0, '
+                f'"entry_price": 145.0, "stop_loss_price": {ex_sl}, "take_profit_price": 165.0, '
                 '"allocated_shares": 10, "position_value": 1450.0, "account_equity_used": 25000.0, '
                 '"quantity": 10, "thesis": "BUY synthesis summary"}'
             )
@@ -827,9 +837,10 @@ class PaperclipDispatcher:
                 'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`), `trading_mode`, `thesis`, and `reason`.'
             )
         else:
+            ex_sl = math.ceil((145.0 * (1.0 - BridgeConfig.get_day_mode_max_sl_pct()) * 100.0) - 1e-9) / 100.0 if active_mode == "DAY" else 135.0
             analysis_example = (
-                '{"agent": "Haziq", "trading_mode": "SWING", "passed": true, "s_total": 86.0, '
-                '"entry_price": 145.0, "stop_loss_price": 135.0, "take_profit_price": 165.0, '
+                f'{{"agent": "Haziq", "trading_mode": "{active_mode}", "passed": true, "s_total": 86.0, '
+                f'"entry_price": 145.0, "stop_loss_price": {ex_sl}, "take_profit_price": 165.0, '
                 '"allocated_shares": 10, "position_value": 1450.0, "account_equity_used": 25000.0, '
                 '"quantity": 10, "thesis": "Synthesis summary"}'
             )

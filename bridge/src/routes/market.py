@@ -10,6 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query, HTTPException, status
 
 from ..security import authenticate_request
+from ..config import BridgeConfig
 from ..moomoo_client import get_moomoo_client
 from ..agent_pipeline import get_agent_pipeline, is_kline_fresh
 
@@ -93,6 +94,7 @@ def build_candidate_kline_payload(
     caller: str = "system",
     include_candles: bool = True,
     trailing_bars: int = 5,
+    interval: Optional[str] = None,
 ) -> dict:
     """Fetch K-line data and compute S/R, ATR-14, and optional compact technical summary."""
     pipeline = get_agent_pipeline()
@@ -101,6 +103,17 @@ def build_candidate_kline_payload(
     # Check pause buying status to protect 30-day OpenAPI K-line quota
     is_paused = pipeline.get_pause_buying_status()
     clean_symbol = _normalize_us_symbol(symbol)
+    active_mode = BridgeConfig.get_trading_mode()
+    valid_intervals = {"1m", "5m", "15m", "day"}
+    if interval is not None and not isinstance(interval, str):
+        logger.warning("Non-string K-line interval %r for %s; falling back to mode default.", interval, clean_symbol)
+        cleaned_interval = ""
+    else:
+        cleaned_interval = interval.strip().lower() if isinstance(interval, str) else ""
+    if cleaned_interval and cleaned_interval not in valid_intervals:
+        logger.warning("Unsupported K-line interval %r for %s; falling back to mode default.", interval, clean_symbol)
+        cleaned_interval = ""
+    resolved_interval = cleaned_interval or ("15m" if active_mode == "DAY" else "day")
 
     candles = []
     data_source = "FALLBACK_CALCULATED"
@@ -113,21 +126,26 @@ def build_candidate_kline_payload(
                 moomoo_client.connect()
             if moomoo_client.is_connected():
                 if hasattr(moomoo_client, "get_history_kline"):
-                    kl = moomoo_client.get_history_kline(clean_symbol, interval="day", num=num)
+                    kl = moomoo_client.get_history_kline(clean_symbol, interval=resolved_interval, num=num)
                     if kl.get("status") in ("OK", "HEALTHY") and kl.get("candles"):
                         candles = kl["candles"]
                         data_source = "MOOMOO_KLINE_REAL"
                 if not candles and hasattr(moomoo_client, "get_cur_kline_with_sub"):
-                    kl = moomoo_client.get_cur_kline_with_sub(clean_symbol, interval="day", num=num)
-                    if kl.get("status") in ("OK", "HEALTHY") and kl.get("candles"):
-                        candles = kl["candles"]
-                        data_source = "MOOMOO_KLINE_REAL"
-                        moomoo_client.release_kline_subscription(clean_symbol, interval="day")
+                    sub_acquired = False
+                    try:
+                        kl = moomoo_client.get_cur_kline_with_sub(clean_symbol, interval=resolved_interval, num=num)
+                        sub_acquired = bool(isinstance(kl, dict) and kl.get("sub_acquired") is True)
+                        if isinstance(kl, dict) and kl.get("status") in ("OK", "HEALTHY") and kl.get("candles"):
+                            candles = kl["candles"]
+                            data_source = "MOOMOO_KLINE_REAL"
+                    finally:
+                        if sub_acquired and hasattr(moomoo_client, "release_kline_subscription"):
+                            moomoo_client.release_kline_subscription(clean_symbol, interval=resolved_interval)
         except Exception as e:
             logger.warning("Failed to fetch K-line from Moomoo OpenAPI for %s: %s", clean_symbol, e)
 
     if candles and data_source == "MOOMOO_KLINE_REAL":
-        kline_fresh, stale_reason = is_kline_fresh(candles, interval="day")
+        kline_fresh, stale_reason = is_kline_fresh(candles, interval=resolved_interval)
         if not kline_fresh:
             logger.warning("Rejecting stale K-line for %s: %s", clean_symbol, stale_reason)
             candles = []
@@ -158,6 +176,8 @@ def build_candidate_kline_payload(
 
     payload = {
         "symbol": clean_symbol,
+        "trading_mode": active_mode,
+        "kline_interval": resolved_interval,
         "data_source": data_source,
         "kline_fresh": kline_fresh,
         "stale_reason": stale_reason,
@@ -243,7 +263,8 @@ def build_candidate_sentiment_payload(symbol: str, caller: str = "system") -> di
 @router.get("/candidate-kline")
 def get_candidate_kline(
     symbol: str = Query(..., description="Stock symbol (e.g. US.AAPL or AAPL)"),
-    num: int = Query(60, ge=10, le=250, description="Number of daily candlestick bars"),
+    num: int = Query(60, ge=10, le=250, description="Number of candlestick bars"),
+    interval: Optional[str] = Query(None, description="K-line interval ('1m', '5m', '15m', 'day'); defaults to active mode"),
     caller: str = Depends(authenticate_request)
 ):
     """
@@ -251,7 +272,13 @@ def get_candidate_kline(
     for candidate stock analysis by Tariq (L1 Technical Analyst).
     """
     try:
-        return build_candidate_kline_payload(symbol=symbol, num=num, caller=caller, include_candles=True)
+        return build_candidate_kline_payload(
+            symbol=symbol,
+            num=num,
+            caller=caller,
+            include_candles=True,
+            interval=interval,
+        )
     except Exception as e:
         logger.error("Error in get_candidate_kline for %s: %s", symbol, e, exc_info=True)
         raise HTTPException(

@@ -163,6 +163,8 @@ def _compact_technical_entry(payload: Dict[str, Any], summary_only: bool = False
         }
     compact: Dict[str, Any] = {
         "data_source": payload.get("data_source"),
+        "kline_interval": payload.get("kline_interval"),
+        "trading_mode": payload.get("trading_mode"),
         "kline_fresh": payload.get("kline_fresh"),
         "stale_reason": payload.get("stale_reason"),
         "atr_14": payload.get("atr_14"),
@@ -204,8 +206,14 @@ def _build_danial_hard_rules_guide(buying_ceiling: Optional[float] = None) -> Di
     max_pos_count = int(pos_limits["max_concurrent_positions"])
     max_pos_pct = float(pos_limits["max_position_equity_pct"])
     max_pos_pct_label = f"{max_pos_pct * 100.0:.2f}".rstrip("0").rstrip(".").replace(".", "_")
+    active_mode = BridgeConfig.get_trading_mode()
+    kline_interval = "15m" if active_mode == "DAY" else "day"
+    day_max_sl_pct = round(BridgeConfig.get_day_mode_max_sl_pct() * 100.0, 2)
     return {
         "rule_checks_item_schema": {"rule": "string", "passed": "boolean", "detail": "string"},
+        "trading_mode": active_mode,
+        "kline_interval": kline_interval,
+        "day_mode_max_sl_pct": day_max_sl_pct,
         "max_single_trade_risk_pct": round(BridgeConfig.get_max_single_trade_risk_pct() * 100.0, 2),
         "max_concurrent_positions": max_pos_count,
         "max_position_equity_pct": round(max_pos_pct * 100.0, 2),
