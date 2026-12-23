@@ -67,6 +67,38 @@ class BridgeConfig:
     WATCHLIST_PRICE_DELTA_PCT: float = max(0.0, float(os.getenv("WATCHLIST_PRICE_DELTA_PCT", "1.5")))
     WATCHLIST_RVOL_DELTA_PCT: float = max(0.0, float(os.getenv("WATCHLIST_RVOL_DELTA_PCT", "25.0")))
 
+    # Retrospective 2026-12-22 Guardrails & Single-Source-of-Truth Risk Cap
+    MAX_SINGLE_TRADE_RISK_PCT: float = _parse_positive_env_float("MAX_SINGLE_TRADE_RISK_PCT", 0.01)
+    if MAX_SINGLE_TRADE_RISK_PCT > 0.05:
+        logger.warning(
+            "MAX_SINGLE_TRADE_RISK_PCT=%r exceeds safe 5%% cap; falling back to default 0.01",
+            MAX_SINGLE_TRADE_RISK_PCT,
+        )
+        MAX_SINGLE_TRADE_RISK_PCT = 0.01
+    MAX_SIGNAL_AGE_SECONDS: int = _parse_positive_env_int("MAX_SIGNAL_AGE_SECONDS", 180)
+    MIN_VOLUME_RATIO_20: float = _parse_positive_env_float("MIN_VOLUME_RATIO_20", 0.5)
+    SAME_DAY_EARNINGS_COOLDOWN_ENABLED: bool = os.getenv("SAME_DAY_EARNINGS_COOLDOWN_ENABLED", "true").lower() in ("true", "1", "yes")
+
+    @classmethod
+    def get_max_single_trade_risk_pct(cls) -> float:
+        """Return configured Rule 1 single-trade risk fraction (clamped/validated to (0, 0.05])."""
+        try:
+            val = float(cls.MAX_SINGLE_TRADE_RISK_PCT)
+        except (TypeError, ValueError):
+            logger.warning("Invalid MAX_SINGLE_TRADE_RISK_PCT=%r; falling back to default 0.01", cls.MAX_SINGLE_TRADE_RISK_PCT)
+            return 0.01
+        if not math.isfinite(val) or val <= 0.0 or val > 0.05:
+            logger.warning("MAX_SINGLE_TRADE_RISK_PCT=%r out of safe range (0, 0.05]; falling back to default 0.01", val)
+            return 0.01
+        return val
+
+    @classmethod
+    def format_rule1_name(cls, risk_pct: float = None) -> str:
+        """Build canonical Rule 1 identifier from the active risk percentage."""
+        pct_val = (cls.get_max_single_trade_risk_pct() if risk_pct is None else float(risk_pct)) * 100.0
+        pct_str = f"{pct_val:.2f}".rstrip("0").rstrip(".").replace(".", "_")
+        return f"1_single_trade_risk_le_{pct_str}pct_equity"
+
     # Cloudflare Access Origin JWT settings
     CF_ACCESS_AUD: str = os.getenv("CF_ACCESS_AUD", "")
     CF_ACCESS_CERTS_URL: str = os.getenv(
