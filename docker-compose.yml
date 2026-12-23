@@ -51,7 +51,7 @@ services:
       moomoo-opend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'screener.src.main' >/dev/null || exit 1"]
+      test: ["CMD", "python3", "-c", "import os,pathlib,sys\nme=str(os.getpid())\ndef ok(p):\n try:\n  if (p/'stat').exists() and (p/'stat').read_text(errors='ignore').split(')',1)[-1].lstrip().startswith('Z'): return False\n  a=(p/'cmdline').read_bytes().decode('utf-8','ignore').split('\\x00')\n  return any(a[i]=='-m' and i+1<len(a) and a[i+1] in ('src.main','screener.src.main') for i in range(len(a)))\n except OSError: return False\nsys.exit(0 if any(p.name!=me and ok(p) for p in pathlib.Path('/proc').glob('[0-9]*')) else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3

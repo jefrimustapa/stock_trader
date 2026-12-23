@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from .config import BridgeConfig
+from .config import BridgeConfig, resolve_position_limits
 from .fee_model import MoomooFeeModel
 from .retrospective import (
     build_session_retrospective,
@@ -508,6 +508,7 @@ class AgentPipeline:
         self._telemetry_lock = threading.Lock()
         self._l2_wake_lock = threading.Lock()
         self._l3_wake_lock = threading.Lock()
+        self._buy_submit_lock = threading.Lock()
         self._wake_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="paperclip-wake")
         self._dispatch_telemetry: Dict[str, Any] = {
             "loop_state": "starting",
@@ -904,6 +905,7 @@ class AgentPipeline:
         """Reads max_buying_power limit from screener_config.sqlite, defaulting to 100,000.0 (HOM-302)."""
         config_db = BridgeConfig.SHARED_DATA_DIR / "screener_config.sqlite"
         if config_db.exists():
+            conn = None
             try:
                 conn = sqlite3.connect(str(config_db), timeout=3.0)
                 conn.row_factory = sqlite3.Row
@@ -912,12 +914,13 @@ class AgentPipeline:
                 row = cursor.fetchone()
                 if row and "max_buying_power" in row.keys() and row["max_buying_power"] is not None:
                     val = float(row["max_buying_power"])
-                    if val >= 50.0:
-                        conn.close()
+                    if math.isfinite(val) and val >= 50.0:
                         return val
-                conn.close()
             except Exception as e:
                 logger.warning("Could not read max_buying_power from %s: %s", config_db, e)
+            finally:
+                if conn is not None:
+                    conn.close()
         return 100000.0
 
     def calculate_dynamic_buying_limit(
@@ -2183,21 +2186,24 @@ class AgentPipeline:
 
         try:
             with self._get_connection() as conn:
-                if pending_buy_value == 0.0:
-                    pending_rows = conn.execute(
-                        """
-                        SELECT quantity, entry_price, stop_loss_price
-                        FROM paper_orders
-                        WHERE symbol = ? AND order_side = 'BUY' AND status IN ('SUBMITTED', 'PENDING')
-                        """,
-                        (symbol,),
-                    ).fetchall()
-                    for r in pending_rows:
-                        qty = abs(int(r["quantity"] or 0))
-                        ep = float(r["entry_price"] or 0.0)
-                        sl = float(r["stop_loss_price"] or 0.0)
-                        pending_buy_value += qty * ep
-                        pending_buy_risk += qty * max(0.0, ep - sl)
+                db_pending_value = 0.0
+                db_pending_risk = 0.0
+                pending_rows = conn.execute(
+                    """
+                    SELECT quantity, entry_price, stop_loss_price
+                    FROM paper_orders
+                    WHERE symbol = ? AND order_side = 'BUY' AND status IN ('PENDING', 'SUBMITTED', 'PARTIAL', 'WAITING_SUBMIT', 'SUBMITTED_PAPER_SIM')
+                    """,
+                    (symbol,),
+                ).fetchall()
+                for r in pending_rows:
+                    qty = abs(int(r["quantity"] or 0))
+                    ep = float(r["entry_price"] or 0.0)
+                    sl = float(r["stop_loss_price"] or 0.0)
+                    db_pending_value += qty * ep
+                    db_pending_risk += qty * max(0.0, ep - sl)
+                pending_buy_value = max(pending_buy_value, db_pending_value)
+                pending_buy_risk = max(pending_buy_risk, db_pending_risk)
 
                 if candidate.get("held_risk") is None and is_held and held_qty > 0:
                     filled_row = conn.execute(
@@ -2277,7 +2283,7 @@ class AgentPipeline:
         - DAY:   0.80*S_tech + 0.20*S_sent_norm; Gate: S_total >= 65.0, S_tech >= 60.0, S_sent_norm >= 50.0.
         - SWING: 0.65*S_tech + 0.35*S_sent_norm; Gate: S_total >= 65.0, S_tech >= 60.0, S_sent_norm >= 80.0.
         Calculates position sizing:
-        - DAY:   <= 1.0% equity risk, max 20% equity cap, Stop Loss = 1.5*ATR14 (intraday), TP1 R:R min 1:2.
+        - DAY:   <= 1.0% equity risk, auto-adjusted equity cap, Stop Loss = 1.5*ATR14 (intraday), TP1 R:R min 1:2.
         - SWING: 1.0% equity risk (mitigating overnight gap risk), Stop Loss = 1.5*ATR_14, TP1 R:R min 1:3.
         """
         mode = (trading_mode or candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
@@ -2286,6 +2292,18 @@ class AgentPipeline:
             account_equity,
             candidate.get("allocated_equity") or candidate.get("max_buying_power"),
         )
+        try:
+            total_ceiling = self.get_max_buying_power_limit()
+        except Exception as exc:
+            logger.warning("Failed to resolve max_buying_power for Danial audit: %s", exc)
+            total_ceiling = None
+        if total_ceiling is not None and not isinstance(total_ceiling, bool):
+            try:
+                _tc = float(total_ceiling)
+                if math.isfinite(_tc) and _tc > 0:
+                    account_equity = min(account_equity, _tc)
+            except (TypeError, ValueError):
+                pass
         raw_price = float(candidate.get("price", 10.0))
         price = round(raw_price, 2) if raw_price >= 1.0 else round(raw_price, 4)
         s_tech = float(tariq_res.get("s_tech", 0.0))
@@ -2295,9 +2313,22 @@ class AgentPipeline:
         sent_gate = 50.0 if mode == "DAY" else 80.0
         passed_entry_gate = (s_total >= 65.0) and (s_tech >= 60.0) and (s_sent_norm >= sent_gate)
 
-        # Risk parameters: single source of truth from BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT
+        # Risk parameters: single source of truth from BridgeConfig & total-ceiling-adjusted tier
         risk_per_trade_pct = BridgeConfig.get_max_single_trade_risk_pct()
-        max_position_equity_pct = 0.20  # Max 20% position cap
+        try:
+            total_ceiling = self.get_max_buying_power_limit()
+        except Exception as exc:
+            logger.warning("Failed to resolve max_buying_power for Haziq sizing: %s", exc)
+            total_ceiling = None
+        pos_limits = resolve_position_limits(total_ceiling)
+        if total_ceiling is not None and not isinstance(total_ceiling, bool):
+            try:
+                _tc = float(total_ceiling)
+                if math.isfinite(_tc) and _tc > 0:
+                    account_equity = min(account_equity, _tc)
+            except (TypeError, ValueError):
+                pass
+        max_position_equity_pct = float(pos_limits["max_position_equity_pct"])
         total_risk_capital = account_equity * risk_per_trade_pct
         max_position_value = account_equity * max_position_equity_pct
 
@@ -2500,6 +2531,18 @@ class AgentPipeline:
             account_equity,
             candidate.get("allocated_equity") or candidate.get("max_buying_power"),
         )
+        try:
+            total_ceiling = self.get_max_buying_power_limit()
+        except Exception as exc:
+            logger.warning("Failed to resolve max_buying_power for Danial audit: %s", exc)
+            total_ceiling = None
+        if total_ceiling is not None and not isinstance(total_ceiling, bool):
+            try:
+                _tc = float(total_ceiling)
+                if math.isfinite(_tc) and _tc > 0:
+                    account_equity = min(account_equity, _tc)
+            except (TypeError, ValueError):
+                pass
 
         symbol = candidate.get("symbol", "UNKNOWN")
         price = float(haziq_res.get("entry_price", candidate.get("price", 10.0)))
@@ -2644,7 +2687,7 @@ class AgentPipeline:
         try:
             with self._get_connection() as conn:
                 row = conn.execute(
-                    "SELECT status FROM paper_orders WHERE symbol = ? AND status IN ('SUBMITTED', 'PENDING', 'FILLED') ORDER BY id DESC LIMIT 1",
+                    "SELECT status FROM paper_orders WHERE symbol = ? AND status IN ('PENDING', 'SUBMITTED', 'PARTIAL', 'WAITING_SUBMIT', 'SUBMITTED_PAPER_SIM', 'FILLED') ORDER BY id DESC LIMIT 1",
                     (symbol,)
                 ).fetchone()
                 if row:
@@ -2671,13 +2714,121 @@ class AgentPipeline:
             all_passed = False
             rejection_reason = f"Symbol {symbol} already has active order/open position ({active_order_status}). Repeat buy blocked."
 
-        # Combined Single-Counter 20% Exposure & Aggregate Symbol Risk (HOM-1104 Fix 2)
+        # Combined Single-Counter Exposure & Aggregate Symbol Risk (auto-adjusted by total ceiling)
+        pos_limits = resolve_position_limits(total_ceiling)
+        max_concurrent_positions = int(pos_limits["max_concurrent_positions"])
+        max_pos_pct = float(pos_limits["max_position_equity_pct"])
+        max_pos_pct_label = f"{max_pos_pct * 100.0:.2f}".rstrip("0").rstrip(".")
+
+        # Check auto-adjusted max concurrent open/pending positions (fail-closed on query error)
+        open_audit_symbols = set()
+        audit_positions_error = None
+        audit_held_pos_qty = 0.0
+        audit_broker_held_val = 0.0
+        raw_held_syms = candidate.get("open_tradable_symbols")
+        if isinstance(raw_held_syms, (list, set, tuple)):
+            for s in raw_held_syms:
+                s_clean = str(s or "").strip()
+                if s_clean:
+                    open_audit_symbols.add(s_clean)
+        if hasattr(client, "query_positions"):
+            try:
+                try:
+                    raw_positions = client.query_positions(force_refresh=True) or []
+                except TypeError:
+                    raw_positions = client.query_positions() or []
+                if getattr(client, "_positions_stale", False) is True:
+                    raise RuntimeError("broker positions are stale (OpenD disconnected or query failed)")
+                for pos in raw_positions:
+                    if not isinstance(pos, dict):
+                        continue
+                    pos_code = str(pos.get("code") or pos.get("symbol") or "").strip()
+                    raw_qty = pos.get("qty", 0)
+                    if isinstance(raw_qty, bool):
+                        continue
+                    try:
+                        parsed_qty = float(raw_qty or 0)
+                    except (TypeError, ValueError):
+                        logger.warning("Skipping position with non-numeric qty in Danial audit: %r", raw_qty)
+                        continue
+                    if math.isfinite(parsed_qty) and abs(parsed_qty) > 0 and pos_code:
+                        pos_qty = abs(parsed_qty)
+                        if self._is_tradable_position(pos):
+                            open_audit_symbols.add(pos_code)
+                        if pos_code == symbol:
+                            audit_held_pos_qty += pos_qty
+                            audit_broker_held_val += round(pos_qty * price, 2)
+            except Exception as exc:
+                audit_positions_error = f"broker positions query failed: {exc}"
+                logger.warning("Error querying broker positions during Danial audit (fail-closed): %s", exc)
+        try:
+            with self._get_connection() as conn:
+                pending_rows = conn.execute(
+                    """
+                    SELECT DISTINCT symbol FROM paper_orders
+                    WHERE order_side = 'BUY' AND status IN ('PENDING', 'SUBMITTED', 'PARTIAL', 'WAITING_SUBMIT', 'SUBMITTED_PAPER_SIM')
+                    """
+                ).fetchall()
+                for row in pending_rows:
+                    p_sym = str(row["symbol"] or "").strip()
+                    if p_sym:
+                        open_audit_symbols.add(p_sym)
+        except Exception as exc:
+            audit_positions_error = audit_positions_error or f"pending BUY query failed: {exc}"
+            logger.warning("Error checking pending BUY orders during Danial audit (fail-closed): %s", exc)
+        if audit_positions_error:
+            r_concurrent_pass = False
+            concurrent_detail = f"MAX_CONCURRENT_POSITIONS check unavailable (fail-closed): {audit_positions_error}"
+            concurrent_reject = concurrent_detail
+        else:
+            r_concurrent_pass = (symbol in open_audit_symbols) or (len(open_audit_symbols) < max_concurrent_positions)
+            concurrent_detail = (
+                f"Open/pending tradable symbols ({len(open_audit_symbols)}) within ceiling limit ({max_concurrent_positions})"
+                if r_concurrent_pass
+                else f"Open/pending tradable symbols ({len(open_audit_symbols)}) reached auto-adjusted ceiling limit ({max_concurrent_positions})"
+            )
+            concurrent_reject = (
+                f"MAX_CONCURRENT_POSITIONS: Open/pending tradable positions ({len(open_audit_symbols)}) "
+                f"reached auto-adjusted ceiling limit ({max_concurrent_positions})."
+            )
+        rule_checks.append({
+            "rule": f"3_max_concurrent_positions_le_{max_concurrent_positions}_tradable_only",
+            "passed": r_concurrent_pass,
+            "detail": concurrent_detail,
+        })
+        if not r_concurrent_pass and all_passed:
+            all_passed = False
+            rejection_reason = concurrent_reject
         exposure = self._get_existing_symbol_exposure(symbol, candidate, price)
         existing_symbol_value = exposure["existing_symbol_value"]
         existing_symbol_risk = exposure["existing_symbol_risk"]
+        if audit_broker_held_val > float(exposure.get("held_value", 0.0)):
+            existing_symbol_value = round(float(exposure.get("pending_buy_value", 0.0)) + audit_broker_held_val, 2)
+        if audit_held_pos_qty > 0 and (
+            float(exposure.get("held_risk", 0.0)) <= 0.0
+            or audit_broker_held_val > float(exposure.get("held_value", 0.0))
+        ):
+            try:
+                with self._get_connection() as conn:
+                    last_buy = conn.execute(
+                        """
+                        SELECT entry_price, stop_loss_price
+                        FROM paper_orders
+                        WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
+                        ORDER BY id DESC LIMIT 1
+                        """,
+                        (symbol,),
+                    ).fetchone()
+                if last_buy and float(last_buy["stop_loss_price"] or 0.0) > 0:
+                    sl_px = float(last_buy["stop_loss_price"])
+                    ref_px = max(float(last_buy["entry_price"] or 0.0), price)
+                    broker_held_risk = round(max(0.0, ref_px - sl_px) * audit_held_pos_qty, 2)
+                    existing_symbol_risk = round(float(exposure.get("pending_buy_risk", 0.0)) + broker_held_risk, 2)
+            except Exception as exc:
+                logger.warning("Error computing broker-held risk during Danial audit for %s: %s", symbol, exc)
         order_value = round(price * raw_quantity, 2)
         combined_symbol_value = round(existing_symbol_value + order_value, 2)
-        max_symbol_exposure = round(account_equity * 0.20, 2)
+        max_symbol_exposure = round(account_equity * max_pos_pct, 2)
         r_symbol_cap_pass = (raw_quantity > 0) and (combined_symbol_value <= max_symbol_exposure)
 
         order_risk = round(raw_quantity * max(0.0, price - stop_loss), 2)
@@ -2685,23 +2836,23 @@ class AgentPipeline:
         combined_risk_pct = (combined_symbol_risk / account_equity * 100.0) if account_equity > 0 else 100.0
         r_combined_risk_pass = round(combined_risk_pct, 4) <= max_allowed_risk_pct
 
-        if allow_scale_in or existing_symbol_value > 0:
-            rule_checks.append({
-                "rule": "Single-Counter 20% Cap (Combined Exposure)",
-                "passed": r_symbol_cap_pass,
-                "detail": (
-                    f"Combined ${combined_symbol_value:,.2f} <= 20% cap ${max_symbol_exposure:,.2f}"
-                    if r_symbol_cap_pass
-                    else f"Combined ${combined_symbol_value:,.2f} (existing ${existing_symbol_value:,.2f} + order ${order_value:,.2f}) exceeds 20% cap ${max_symbol_exposure:,.2f}"
-                ),
-            })
-            if not r_symbol_cap_pass and all_passed:
-                all_passed = False
-                rejection_reason = (
-                    f"Single-Counter 20% Cap Violation: Combined exposure ${combined_symbol_value:,.2f} "
-                    f"exceeds 20% of equity (${max_symbol_exposure:,.2f})"
-                )
+        rule_checks.append({
+            "rule": f"Single-Counter {max_pos_pct_label}% Cap (Combined Exposure)",
+            "passed": r_symbol_cap_pass,
+            "detail": (
+                f"Combined ${combined_symbol_value:,.2f} <= {max_pos_pct_label}% cap ${max_symbol_exposure:,.2f}"
+                if r_symbol_cap_pass
+                else f"Combined ${combined_symbol_value:,.2f} (existing ${existing_symbol_value:,.2f} + order ${order_value:,.2f}) exceeds {max_pos_pct_label}% cap ${max_symbol_exposure:,.2f}"
+            ),
+        })
+        if not r_symbol_cap_pass and all_passed:
+            all_passed = False
+            rejection_reason = (
+                f"Single-Counter {max_pos_pct_label}% Cap Violation: Combined exposure ${combined_symbol_value:,.2f} "
+                f"exceeds {max_pos_pct_label}% of equity (${max_symbol_exposure:,.2f})"
+            )
 
+        if allow_scale_in or existing_symbol_value > 0:
             rule_checks.append({
                 "rule": f"Combined Symbol Risk <= {max_allowed_risk_pct:.1f}%",
                 "passed": r_combined_risk_pass,
@@ -3763,129 +3914,211 @@ class AgentPipeline:
                     "SAME_DAY_EARNINGS_COOLDOWN: Earnings released today; blocking BUY sell-the-news entry."
                 )
 
-        # 2) Combined scale-in exposure & risk check against effective equity (20% cap / Rule 1 risk cap)
+        # 2) Combined scale-in exposure, max concurrent positions & risk check (auto-adjusted by total ceiling)
         max_rule1_pct = BridgeConfig.get_max_single_trade_risk_pct()
-        exposure = self._get_existing_symbol_exposure(symbol, candidate, order_req_obj.entry_price)
-        existing_val = float(exposure.get("existing_symbol_value", 0.0))
-        existing_risk = float(exposure.get("existing_symbol_risk", 0.0))
-        if existing_val <= 0.0 and hasattr(client, "query_positions"):
+        buy_lock = getattr(self, "_buy_submit_lock", None)
+        if buy_lock is not None:
+            buy_lock.acquire()
+        try:
             try:
-                held_pos_qty = 0
-                for pos in (client.query_positions() or []):
-                    if str(pos.get("code", "")).strip() == symbol:
-                        pos_qty = abs(int(pos.get("qty", 0)))
-                        if pos_qty > 0:
-                            held_pos_qty += pos_qty
-                            existing_val += round(pos_qty * order_req_obj.entry_price, 2)
-                if held_pos_qty > 0 and existing_risk <= 0.0:
-                    with self._get_connection() as conn:
-                        last_buy = conn.execute(
-                            """
-                            SELECT entry_price, stop_loss_price
-                            FROM paper_orders
-                            WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
-                            ORDER BY id DESC LIMIT 1
-                            """,
-                            (symbol,),
-                        ).fetchone()
-                    if last_buy and float(last_buy["stop_loss_price"] or 0.0) > 0:
-                        sl_px = float(last_buy["stop_loss_price"])
-                        ref_px = max(float(last_buy["entry_price"] or 0.0), order_req_obj.entry_price)
-                        existing_risk = round(max(0.0, ref_px - sl_px) * held_pos_qty, 2)
+                ceiling_limit = self.get_max_buying_power_limit()
             except Exception as exc:
-                logger.warning("Error during combined scale-in broker position fallback for %s: %s", symbol, exc)
-        new_notional = round(order_req_obj.entry_price * order_req_obj.quantity, 2)
-        new_risk = round(max(0.0, order_req_obj.entry_price - order_req_obj.stop_loss_price) * order_req_obj.quantity, 2)
-        combined_notional = round(existing_val + new_notional, 2)
-        combined_risk = round(existing_risk + new_risk, 2)
-        max_notional_cap = round(effective_equity * 0.20, 2)
-        max_risk_cap = round(effective_equity * max_rule1_pct, 2)
-        if combined_notional > max_notional_cap:
-            return _reject_guardrail(
-                f"COMBINED_POSITION_CAP: Combined notional ${combined_notional:.2f} exceeds 20% cap (${max_notional_cap:.2f})."
+                logger.warning("Failed to resolve max_buying_power in _submit_approved_buy_order: %s", exc)
+                ceiling_limit = None
+            if not math.isfinite(effective_equity) or effective_equity <= 0.0:
+                return _reject_guardrail(f"INVALID_EQUITY: effective_equity={effective_equity!r} must be finite and > 0.")
+            if ceiling_limit is not None and not isinstance(ceiling_limit, bool):
+                try:
+                    _cl = float(ceiling_limit)
+                    if math.isfinite(_cl) and _cl > 0:
+                        effective_equity = min(effective_equity, _cl)
+                except (TypeError, ValueError):
+                    pass
+            pos_limits = resolve_position_limits(ceiling_limit)
+            max_concurrent_positions = int(pos_limits["max_concurrent_positions"])
+            max_pos_pct = float(pos_limits["max_position_equity_pct"])
+            max_pos_pct_label = f"{max_pos_pct * 100.0:.2f}".rstrip("0").rstrip(".")
+
+            exposure = self._get_existing_symbol_exposure(symbol, candidate, order_req_obj.entry_price)
+            existing_val = float(exposure.get("existing_symbol_value", 0.0))
+            existing_risk = float(exposure.get("existing_symbol_risk", 0.0))
+            pending_val = float(exposure.get("pending_buy_value", 0.0))
+            pending_risk_val = float(exposure.get("pending_buy_risk", 0.0))
+            held_val_from_exposure = float(exposure.get("held_value", 0.0))
+            held_risk_from_exposure = float(exposure.get("held_risk", 0.0))
+            open_tradable_symbols = set()
+            submit_positions_error = None
+            broker_held_val = 0.0
+            if hasattr(client, "query_positions"):
+                try:
+                    try:
+                        raw_positions = client.query_positions(force_refresh=True) or []
+                    except TypeError:
+                        raw_positions = client.query_positions() or []
+                    if getattr(client, "_positions_stale", False) is True:
+                        raise RuntimeError("broker positions are stale (OpenD disconnected or query failed)")
+                    held_pos_qty = 0.0
+                    for pos in raw_positions:
+                        if not isinstance(pos, dict):
+                            continue
+                        pos_code = str(pos.get("code") or pos.get("symbol") or "").strip()
+                        raw_qty = pos.get("qty", 0)
+                        if isinstance(raw_qty, bool):
+                            continue
+                        try:
+                            parsed_qty = float(raw_qty or 0)
+                        except (TypeError, ValueError):
+                            logger.warning("Skipping position with non-numeric qty in guardrail check: %r", raw_qty)
+                            continue
+                        if not math.isfinite(parsed_qty):
+                            continue
+                        pos_qty = abs(parsed_qty)
+                        if pos_code and pos_qty > 0 and self._is_tradable_position(pos):
+                            open_tradable_symbols.add(pos_code)
+                        if pos_code == symbol and pos_qty > 0:
+                            held_pos_qty += pos_qty
+                            broker_held_val += round(pos_qty * order_req_obj.entry_price, 2)
+                    if broker_held_val > held_val_from_exposure:
+                        existing_val = round(pending_val + broker_held_val, 2)
+                    if held_pos_qty > 0 and (
+                        held_risk_from_exposure <= 0.0
+                        or broker_held_val > held_val_from_exposure
+                    ):
+                        with self._get_connection() as conn:
+                            last_buy = conn.execute(
+                                """
+                                SELECT entry_price, stop_loss_price
+                                FROM paper_orders
+                                WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
+                                ORDER BY id DESC LIMIT 1
+                                """,
+                                (symbol,),
+                            ).fetchone()
+                        if last_buy and float(last_buy["stop_loss_price"] or 0.0) > 0:
+                            sl_px = float(last_buy["stop_loss_price"])
+                            ref_px = max(float(last_buy["entry_price"] or 0.0), order_req_obj.entry_price)
+                            broker_held_risk = round(max(0.0, ref_px - sl_px) * held_pos_qty, 2)
+                            existing_risk = round(pending_risk_val + broker_held_risk, 2)
+                except Exception as exc:
+                    submit_positions_error = f"broker positions query failed: {exc}"
+                    logger.warning("Error during combined scale-in broker position fallback for %s (fail-closed): %s", symbol, exc)
+            try:
+                with self._get_connection() as conn:
+                    pending_rows = conn.execute(
+                        """
+                        SELECT DISTINCT symbol FROM paper_orders
+                        WHERE order_side = 'BUY' AND status IN ('PENDING', 'SUBMITTED', 'PARTIAL', 'WAITING_SUBMIT', 'SUBMITTED_PAPER_SIM')
+                        """
+                    ).fetchall()
+                    for row in pending_rows:
+                        p_sym = str(row["symbol"] or "").strip()
+                        if p_sym:
+                            open_tradable_symbols.add(p_sym)
+            except Exception as exc:
+                submit_positions_error = submit_positions_error or f"pending BUY query failed: {exc}"
+                logger.warning("Error checking pending BUY orders for MAX_CONCURRENT_POSITIONS (fail-closed): %s", exc)
+            if submit_positions_error:
+                return _reject_guardrail(f"MAX_CONCURRENT_POSITIONS_UNAVAILABLE: {submit_positions_error}")
+            if symbol not in open_tradable_symbols and len(open_tradable_symbols) >= max_concurrent_positions:
+                return _reject_guardrail(
+                    f"MAX_CONCURRENT_POSITIONS: Open/pending tradable positions ({len(open_tradable_symbols)}) "
+                    f"reached auto-adjusted ceiling limit ({max_concurrent_positions})."
+                )
+            new_notional = round(order_req_obj.entry_price * order_req_obj.quantity, 2)
+            new_risk = round(max(0.0, order_req_obj.entry_price - order_req_obj.stop_loss_price) * order_req_obj.quantity, 2)
+            combined_notional = round(existing_val + new_notional, 2)
+            combined_risk = round(existing_risk + new_risk, 2)
+            max_notional_cap = round(effective_equity * max_pos_pct, 2)
+            max_risk_cap = round(effective_equity * max_rule1_pct, 2)
+            if combined_notional > max_notional_cap:
+                return _reject_guardrail(
+                    f"COMBINED_POSITION_CAP: Combined notional ${combined_notional:.2f} exceeds {max_pos_pct_label}% cap (${max_notional_cap:.2f})."
+                )
+            if combined_risk > max_risk_cap:
+                risk_pct_label = f"{max_rule1_pct * 100.0:.2f}".rstrip("0").rstrip(".")
+                return _reject_guardrail(
+                    f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds {risk_pct_label}% cap (${max_risk_cap:.2f})."
+                )
+
+            # 3) Moomoo fee-drag & minimum notional gate
+            fee_gate = MoomooFeeModel.evaluate_fee_drag_gate(
+                entry_price=order_req_obj.entry_price,
+                target_price=float(take_profit_price),
+                quantity=order_req_obj.quantity,
             )
-        if combined_risk > max_risk_cap:
-            risk_pct_label = f"{max_rule1_pct * 100.0:.2f}".rstrip("0").rstrip(".")
-            return _reject_guardrail(
-                f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds {risk_pct_label}% cap (${max_risk_cap:.2f})."
+            if not fee_gate["passed"]:
+                return _reject_guardrail(f"FEE_DRAG_GATE: {fee_gate['reason']}")
+
+            gateway_resp = client.submit_order(order_req_data)
+            opend_status = client.get_connection_status()
+            order_id = gateway_resp.get("order_id")
+            status_str = str(gateway_resp.get("status") or "REJECTED").upper()
+
+            if status_str in ("REJECTED", "FAILED", "CANCELLED") or not order_id:
+                err_msg = gateway_resp.get("error") or f"Order {status_str} by OpenD gateway."
+                logger.warning("Approved BUY order for %s failed (fail-closed): %s", symbol, err_msg)
+                return {
+                    "success": False,
+                    "order_id": order_id,
+                    "client_order_id": client_order_id,
+                    "symbol": symbol,
+                    "quantity": order_req_data["quantity"],
+                    "entry_price": order_req_data["entry_price"],
+                    "status": status_str,
+                    "opend_status": opend_status,
+                    "message": err_msg,
+                }
+
+            market_price = _resolve_market_price(
+                candidate.get("price"),
+                candidate.get("nominal_price"),
             )
+            self.hard_rules_engine.register_order_processed(order_req_obj, market_price=market_price)
 
-        # 3) Moomoo fee-drag & minimum notional gate
-        fee_gate = MoomooFeeModel.evaluate_fee_drag_gate(
-            entry_price=order_req_obj.entry_price,
-            target_price=float(take_profit_price),
-            quantity=order_req_obj.quantity,
-        )
-        if not fee_gate["passed"]:
-            return _reject_guardrail(f"FEE_DRAG_GATE: {fee_gate['reason']}")
-
-        gateway_resp = client.submit_order(order_req_data)
-        opend_status = client.get_connection_status()
-        order_id = gateway_resp.get("order_id")
-        status_str = str(gateway_resp.get("status") or "REJECTED").upper()
-
-        if status_str in ("REJECTED", "FAILED", "CANCELLED") or not order_id:
-            err_msg = gateway_resp.get("error") or f"Order {status_str} by OpenD gateway."
-            logger.warning("Approved BUY order for %s failed (fail-closed): %s", symbol, err_msg)
-            return {
-                "success": False,
-                "order_id": order_id,
-                "client_order_id": client_order_id,
-                "symbol": symbol,
-                "quantity": order_req_data["quantity"],
-                "entry_price": order_req_data["entry_price"],
-                "status": status_str,
-                "opend_status": opend_status,
-                "message": err_msg,
-            }
-
-        market_price = _resolve_market_price(
-            candidate.get("price"),
-            candidate.get("nominal_price"),
-        )
-        self.hard_rules_engine.register_order_processed(order_req_obj, market_price=market_price)
-
-        buy_side = order_req_data.get("order_side", "BUY")
-        est_fee = compute_order_estimated_fee(
-            order_req_data["entry_price"],
-            order_req_data["quantity"],
-            side=buy_side,
-        )
-        max_bp_snapshot = self.get_max_buying_power_limit()
-
-        with self._get_connection() as conn:
-            conn.execute("""
-                INSERT INTO paper_orders (
-                    client_order_id, order_id, cycle_id, symbol, order_side,
-                    quantity, entry_price, market_price, stop_loss_price, take_profit_price,
-                    status, opend_status, message, time_in_force, trading_mode, source,
-                    estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
-                    created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                client_order_id,
-                order_id,
-                cycle_id,
-                symbol,
-                buy_side,
-                order_req_data["quantity"],
+            buy_side = order_req_data.get("order_side", "BUY")
+            est_fee = compute_order_estimated_fee(
                 order_req_data["entry_price"],
-                market_price,
-                order_req_data["stop_loss_price"],
-                take_profit_price,
-                status_str,
-                opend_status,
-                f"Paperclip Agent Pipeline Order to Moomoo OpenD (Env: {client.trd_env}, Mode: {mode})",
-                order_req_data.get("time_in_force", "DAY"),
-                mode,
-                "AGENT_PIPELINE",
-                est_fee,
-                None,
-                max_bp_snapshot,
-                None,
-                now_utc.isoformat(),
-            ))
-            conn.commit()
+                order_req_data["quantity"],
+                side=buy_side,
+            )
+            max_bp_snapshot = self.get_max_buying_power_limit()
+
+            with self._get_connection() as conn:
+                conn.execute("""
+                    INSERT INTO paper_orders (
+                        client_order_id, order_id, cycle_id, symbol, order_side,
+                        quantity, entry_price, market_price, stop_loss_price, take_profit_price,
+                        status, opend_status, message, time_in_force, trading_mode, source,
+                        estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
+                        created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    client_order_id,
+                    order_id,
+                    cycle_id,
+                    symbol,
+                    buy_side,
+                    order_req_data["quantity"],
+                    order_req_data["entry_price"],
+                    market_price,
+                    order_req_data["stop_loss_price"],
+                    take_profit_price,
+                    status_str,
+                    opend_status,
+                    f"Paperclip Agent Pipeline Order to Moomoo OpenD (Env: {client.trd_env}, Mode: {mode})",
+                    order_req_data.get("time_in_force", "DAY"),
+                    mode,
+                    "AGENT_PIPELINE",
+                    est_fee,
+                    None,
+                    max_bp_snapshot,
+                    None,
+                    now_utc.isoformat(),
+                ))
+                conn.commit()
+        finally:
+            if buy_lock is not None:
+                buy_lock.release()
 
         duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
         logger.info(

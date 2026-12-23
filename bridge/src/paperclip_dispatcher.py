@@ -796,6 +796,14 @@ class PaperclipDispatcher:
         base = self.bridge_base_url
         title = f"[Trade L2 Synthesis] {flow_type} ({cycle_id}): {symbols_str}"
         rule1_pct_label = f"{BridgeConfig.get_max_single_trade_risk_pct() * 100.0:.2f}".rstrip("0").rstrip(".")
+        fee_min_notional = BridgeConfig.get_fee_gate_min_notional()
+        fee_max_drag_pct = BridgeConfig.get_fee_gate_max_fee_drag_pct()
+        fee_min_label = f"${fee_min_notional:.0f}" if fee_min_notional == int(fee_min_notional) else f"${fee_min_notional:.2f}"
+        limits_note = (
+            f"Rule 1 risk cap <= {rule1_pct_label}% equity, "
+            f"fee-drag <= {fee_max_drag_pct:.2f}% (min {fee_min_label}), "
+            "and follow `hard_rules_guide` for auto-adjusted position cap / max concurrent count"
+        )
         if flow_type == "SELL":
             analysis_example = (
                 '{"agent": "Haziq", "trading_mode": "SWING", "held_action": "HOLD", '
@@ -815,7 +823,7 @@ class PaperclipDispatcher:
             decision_note = (
                 'This batch is `MIXED`. For `BUY` candidates, set `"passed": true/false` with `trading_mode`, '
                 '`s_total`, `entry_price`, `stop_loss_price`, `take_profit_price`, `allocated_shares`, '
-                f'`position_value`, `account_equity_used`, `quantity`, and `thesis` (Rule 1 risk cap <= {rule1_pct_label}% equity). '
+                f'`position_value`, `account_equity_used`, `quantity`, and `thesis` ({limits_note}). '
                 'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`), `trading_mode`, `thesis`, and `reason`.'
             )
         else:
@@ -828,7 +836,7 @@ class PaperclipDispatcher:
             decision_note = (
                 'For `BUY` candidates, set `"passed": true/false` with `trading_mode`, `s_total`, '
                 '`entry_price`, `stop_loss_price`, `take_profit_price`, `allocated_shares`, '
-                f'`position_value`, `account_equity_used`, `quantity`, and `thesis` (Rule 1 risk cap <= {rule1_pct_label}% equity).'
+                f'`position_value`, `account_equity_used`, `quantity`, and `thesis` ({limits_note}).'
             )
 
         compact_evals = []
@@ -855,7 +863,7 @@ class PaperclipDispatcher:
         )
         instructions = self._build_execution_instructions(
             get_url=f"{base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent=haziq",
-            get_desc="Fetch candidates, L1 deliberations, compact technicals, positions, and accounts in **one** call",
+            get_desc="Fetch candidates, L1 deliberations, compact technicals, positions, accounts, and `hard_rules_guide` in **one** call",
             post_url=f"{base}/api/v1/agents/deliberations/batch",
             post_desc=f"{decision_note} Submit L2 decisions for **all** symbols in **one** batch call",
             payload_example=payload_example,
@@ -881,6 +889,14 @@ class PaperclipDispatcher:
         proposal_summary = json.dumps(order_proposal, default=str)[:1500]
         rule1_name = BridgeConfig.format_rule1_name()
         rule1_pct_label = f"{BridgeConfig.get_max_single_trade_risk_pct() * 100.0:.2f}".rstrip("0").rstrip(".")
+        fee_min_notional = BridgeConfig.get_fee_gate_min_notional()
+        fee_max_drag_pct = BridgeConfig.get_fee_gate_max_fee_drag_pct()
+        fee_min_label = f"${fee_min_notional:.0f}" if fee_min_notional == int(fee_min_notional) else f"${fee_min_notional:.2f}"
+        limits_note = (
+            f"Rule 1 risk cap <= {rule1_pct_label}% equity, "
+            f"fee-drag <= {fee_max_drag_pct:.2f}% (min {fee_min_label}), "
+            "and follow `hard_rules_guide` for auto-adjusted position cap / max concurrent count"
+        )
         payload_example = (
             f"   {{\n"
             f"     \"cycle_id\": \"{cycle_id}\",\n"
@@ -901,7 +917,10 @@ class PaperclipDispatcher:
             get_url=f"{base}/api/v1/agents/cycle-context?cycle_id={cycle_id}&agent=danial",
             get_desc="Review deliberations, positions, accounts, and `hard_rules_guide` in **one** call",
             post_url=f"{base}/api/v1/agents/deliberations",
-            post_desc="Audit against the 10 Hard Rules and submit (include all rule_checks, notes, and rejection_reason if passed=false)",
+            post_desc=(
+                "Audit against the 10 Hard Rules and submit "
+                f"({limits_note}; include all rule_checks, notes, and rejection_reason if passed=false)"
+            ),
             payload_example=payload_example,
         )
         description = (

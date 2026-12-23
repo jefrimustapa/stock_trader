@@ -223,28 +223,103 @@ class MoomooFeeModel:
         entry_price: float,
         target_price: float,
         quantity: int,
-        min_notional: float = 50.0,
+        min_notional: Optional[float] = None,
         min_profit_to_fee_ratio: float = 2.0,
+        max_fee_drag_pct: Optional[float] = None,
         include_stamp_duty: Optional[bool] = None,
         usd_myr_rate: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
-        Evaluates whether a trade clears minimum notional and expected-profit-to-fee
-        thresholds so small allocations are not eroded by round-trip Moomoo fees.
+        Evaluates whether a trade clears minimum notional, maximum round-trip fee-drag %,
+        and expected-profit-to-fee thresholds so small allocations are not eroded by Moomoo fees.
         """
-        if quantity <= 0 or entry_price <= 0:
+        if min_notional is None or isinstance(min_notional, bool):
+            eff_min_notional = BridgeConfig.get_fee_gate_min_notional()
+        else:
+            try:
+                parsed_min = float(min_notional)
+                eff_min_notional = (
+                    parsed_min
+                    if (math.isfinite(parsed_min) and parsed_min > 0.0)
+                    else BridgeConfig.get_fee_gate_min_notional()
+                )
+            except (TypeError, ValueError):
+                eff_min_notional = BridgeConfig.get_fee_gate_min_notional()
+
+        if max_fee_drag_pct is None or isinstance(max_fee_drag_pct, bool):
+            eff_max_fee_drag_pct = BridgeConfig.get_fee_gate_max_fee_drag_pct()
+        else:
+            try:
+                parsed_drag = float(max_fee_drag_pct)
+                eff_max_fee_drag_pct = (
+                    parsed_drag
+                    if (math.isfinite(parsed_drag) and 0.0 < parsed_drag <= 10.0)
+                    else BridgeConfig.get_fee_gate_max_fee_drag_pct()
+                )
+            except (TypeError, ValueError):
+                eff_max_fee_drag_pct = BridgeConfig.get_fee_gate_max_fee_drag_pct()
+
+        if isinstance(min_profit_to_fee_ratio, bool):
+            min_profit_to_fee_ratio = 2.0
+        else:
+            try:
+                parsed_ratio = float(min_profit_to_fee_ratio)
+                min_profit_to_fee_ratio = parsed_ratio if (math.isfinite(parsed_ratio) and parsed_ratio > 0.0) else 2.0
+            except (TypeError, ValueError):
+                min_profit_to_fee_ratio = 2.0
+
+        invalid_trade_input = False
+        if isinstance(quantity, bool) or isinstance(entry_price, bool) or isinstance(target_price, bool):
+            invalid_trade_input = True
+        else:
+            try:
+                entry_val = float(entry_price)
+                target_val = float(target_price)
+                qty_val = float(quantity)
+                if (
+                    not math.isfinite(entry_val)
+                    or not math.isfinite(target_val)
+                    or not math.isfinite(qty_val)
+                    or qty_val <= 0
+                    or entry_val <= 0
+                    or qty_val != int(qty_val)
+                ):
+                    invalid_trade_input = True
+                else:
+                    entry_price = entry_val
+                    target_price = target_val
+                    quantity = int(qty_val)
+            except (TypeError, ValueError):
+                invalid_trade_input = True
+
+        if invalid_trade_input:
             return {
                 "passed": False,
                 "notional": 0.0,
-                "min_notional": min_notional,
+                "min_notional": eff_min_notional,
                 "roundtrip_fee": 0.0,
+                "fee_drag_pct": 0.0,
+                "max_fee_drag_pct": eff_max_fee_drag_pct,
                 "expected_gross_profit": 0.0,
                 "profit_to_fee_ratio": 0.0,
                 "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
-                "reason": "Quantity and entry price must be positive",
+                "reason": "Quantity and entry price must be finite positive numbers",
             }
 
         notional = round(float(entry_price) * int(quantity), 2)
+        if not math.isfinite(notional) or notional <= 0.0:
+            return {
+                "passed": False,
+                "notional": 0.0,
+                "min_notional": eff_min_notional,
+                "roundtrip_fee": 0.0,
+                "fee_drag_pct": 0.0,
+                "max_fee_drag_pct": eff_max_fee_drag_pct,
+                "expected_gross_profit": 0.0,
+                "profit_to_fee_ratio": 0.0,
+                "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
+                "reason": "Order notional must be finite and positive",
+            }
         rt = cls.calculate_roundtrip_fee(
             entry_price=entry_price,
             quantity=quantity,
@@ -253,27 +328,65 @@ class MoomooFeeModel:
             usd_myr_rate=usd_myr_rate,
         )
         roundtrip_fee = rt["total_fee"]
-        expected_gross_profit = round(max(0.0, (float(target_price) - float(entry_price)) * int(quantity)), 2)
-        profit_to_fee_ratio = round(expected_gross_profit / roundtrip_fee, 4) if roundtrip_fee > 0 else 0.0
-
-        if notional < min_notional:
+        if not isinstance(roundtrip_fee, (int, float)) or isinstance(roundtrip_fee, bool) or not math.isfinite(float(roundtrip_fee)):
             return {
                 "passed": False,
                 "notional": notional,
-                "min_notional": min_notional,
+                "min_notional": eff_min_notional,
+                "roundtrip_fee": 0.0,
+                "fee_drag_pct": 0.0,
+                "max_fee_drag_pct": eff_max_fee_drag_pct,
+                "expected_gross_profit": 0.0,
+                "profit_to_fee_ratio": 0.0,
+                "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
+                "reason": "Calculated round-trip fee is invalid or non-finite",
+            }
+        roundtrip_fee = float(roundtrip_fee)
+        raw_fee_drag_pct = (roundtrip_fee / notional) * 100.0 if notional > 0 else float("inf")
+        fee_drag_pct = round(raw_fee_drag_pct, 2) if math.isfinite(raw_fee_drag_pct) else 0.0
+        expected_gross_profit = round(max(0.0, (float(target_price) - float(entry_price)) * int(quantity)), 2)
+        raw_profit_to_fee_ratio = (expected_gross_profit / roundtrip_fee) if roundtrip_fee > 0 else 0.0
+        profit_to_fee_ratio = round(raw_profit_to_fee_ratio, 4)
+
+        if notional < eff_min_notional:
+            return {
+                "passed": False,
+                "notional": notional,
+                "min_notional": eff_min_notional,
                 "roundtrip_fee": roundtrip_fee,
+                "fee_drag_pct": fee_drag_pct,
+                "max_fee_drag_pct": eff_max_fee_drag_pct,
                 "expected_gross_profit": expected_gross_profit,
                 "profit_to_fee_ratio": profit_to_fee_ratio,
                 "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
-                "reason": f"Order notional ${notional:.2f} below minimum ${min_notional:.2f}",
+                "reason": f"Order notional ${notional:.2f} below minimum ${eff_min_notional:.2f}",
             }
 
-        if roundtrip_fee <= 0 or profit_to_fee_ratio < min_profit_to_fee_ratio:
+        if raw_fee_drag_pct > eff_max_fee_drag_pct:
             return {
                 "passed": False,
                 "notional": notional,
-                "min_notional": min_notional,
+                "min_notional": eff_min_notional,
                 "roundtrip_fee": roundtrip_fee,
+                "fee_drag_pct": fee_drag_pct,
+                "max_fee_drag_pct": eff_max_fee_drag_pct,
+                "expected_gross_profit": expected_gross_profit,
+                "profit_to_fee_ratio": profit_to_fee_ratio,
+                "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
+                "reason": (
+                    f"Round-trip fee drag {raw_fee_drag_pct:.3f}% (${roundtrip_fee:.2f} / ${notional:.2f}) "
+                    f"exceeds {eff_max_fee_drag_pct:.2f}% maximum"
+                ),
+            }
+
+        if roundtrip_fee <= 0 or raw_profit_to_fee_ratio < min_profit_to_fee_ratio:
+            return {
+                "passed": False,
+                "notional": notional,
+                "min_notional": eff_min_notional,
+                "roundtrip_fee": roundtrip_fee,
+                "fee_drag_pct": fee_drag_pct,
+                "max_fee_drag_pct": eff_max_fee_drag_pct,
                 "expected_gross_profit": expected_gross_profit,
                 "profit_to_fee_ratio": profit_to_fee_ratio,
                 "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
@@ -286,12 +399,17 @@ class MoomooFeeModel:
         return {
             "passed": True,
             "notional": notional,
-            "min_notional": min_notional,
+            "min_notional": eff_min_notional,
             "roundtrip_fee": roundtrip_fee,
+            "fee_drag_pct": fee_drag_pct,
+            "max_fee_drag_pct": eff_max_fee_drag_pct,
             "expected_gross_profit": expected_gross_profit,
             "profit_to_fee_ratio": profit_to_fee_ratio,
             "min_profit_to_fee_ratio": min_profit_to_fee_ratio,
-            "reason": f"Notional ${notional:.2f} and profit/fee {profit_to_fee_ratio:.2f}x pass fee-drag gate",
+            "reason": (
+                f"Notional ${notional:.2f}, fee drag {fee_drag_pct:.2f}%, "
+                f"and profit/fee {profit_to_fee_ratio:.2f}x pass fee-drag gate"
+            ),
         }
 
     @classmethod

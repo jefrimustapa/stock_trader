@@ -34,6 +34,23 @@ def _parse_positive_env_int(name: str, default: int) -> int:
     return default
 
 
+def resolve_position_limits(ceiling: float | None) -> dict[str, float | int]:
+    """Auto-adjust max concurrent positions and single-position equity % from buying ceiling."""
+    try:
+        val = float(ceiling) if ceiling is not None and not isinstance(ceiling, bool) else 0.0
+    except (TypeError, ValueError):
+        val = 0.0
+    if not math.isfinite(val) or val <= 0.0:
+        return {"max_concurrent_positions": 5, "max_position_equity_pct": 0.20}
+    if val < 600.0:
+        return {"max_concurrent_positions": 2, "max_position_equity_pct": 0.50}
+    if val < 1500.0:
+        return {"max_concurrent_positions": 3, "max_position_equity_pct": round(1.0 / 3.0, 4)}
+    if val < 2500.0:
+        return {"max_concurrent_positions": 4, "max_position_equity_pct": 0.25}
+    return {"max_concurrent_positions": 5, "max_position_equity_pct": 0.20}
+
+
 class BridgeConfig:
     """Configuration settings for Bridge L4 service."""
     OPEND_HOST: str = os.getenv("MOOMOO_OPEND_HOST", "moomoo-opend")
@@ -75,6 +92,14 @@ class BridgeConfig:
             MAX_SINGLE_TRADE_RISK_PCT,
         )
         MAX_SINGLE_TRADE_RISK_PCT = 0.01
+    FEE_GATE_MIN_NOTIONAL: float = _parse_positive_env_float("FEE_GATE_MIN_NOTIONAL", 100.0)
+    FEE_GATE_MAX_FEE_DRAG_PCT: float = _parse_positive_env_float("FEE_GATE_MAX_FEE_DRAG_PCT", 1.0)
+    if FEE_GATE_MAX_FEE_DRAG_PCT > 10.0:
+        logger.warning(
+            "FEE_GATE_MAX_FEE_DRAG_PCT=%r exceeds safe 10%% cap; falling back to default 1.0",
+            FEE_GATE_MAX_FEE_DRAG_PCT,
+        )
+        FEE_GATE_MAX_FEE_DRAG_PCT = 1.0
     MAX_SIGNAL_AGE_SECONDS: int = _parse_positive_env_int("MAX_SIGNAL_AGE_SECONDS", 180)
     MIN_VOLUME_RATIO_20: float = _parse_positive_env_float("MIN_VOLUME_RATIO_20", 0.5)
     SAME_DAY_EARNINGS_COOLDOWN_ENABLED: bool = os.getenv("SAME_DAY_EARNINGS_COOLDOWN_ENABLED", "true").lower() in ("true", "1", "yes")
@@ -90,6 +115,40 @@ class BridgeConfig:
         if not math.isfinite(val) or val <= 0.0 or val > 0.05:
             logger.warning("MAX_SINGLE_TRADE_RISK_PCT=%r out of safe range (0, 0.05]; falling back to default 0.01", val)
             return 0.01
+        return val
+
+    @classmethod
+    def get_fee_gate_min_notional(cls) -> float:
+        """Return configured minimum order notional (USD) for the fee-drag gate."""
+        raw = cls.FEE_GATE_MIN_NOTIONAL
+        if isinstance(raw, bool):
+            logger.warning("Invalid FEE_GATE_MIN_NOTIONAL=%r; falling back to default 100.0", raw)
+            return 100.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid FEE_GATE_MIN_NOTIONAL=%r; falling back to default 100.0", raw)
+            return 100.0
+        if not math.isfinite(val) or val <= 0.0:
+            logger.warning("FEE_GATE_MIN_NOTIONAL=%r out of safe range (> 0); falling back to default 100.0", val)
+            return 100.0
+        return val
+
+    @classmethod
+    def get_fee_gate_max_fee_drag_pct(cls) -> float:
+        """Return configured maximum round-trip fee drag % of notional (validated to (0, 10.0])."""
+        raw = cls.FEE_GATE_MAX_FEE_DRAG_PCT
+        if isinstance(raw, bool):
+            logger.warning("Invalid FEE_GATE_MAX_FEE_DRAG_PCT=%r; falling back to default 1.0", raw)
+            return 1.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid FEE_GATE_MAX_FEE_DRAG_PCT=%r; falling back to default 1.0", raw)
+            return 1.0
+        if not math.isfinite(val) or val <= 0.0 or val > 10.0:
+            logger.warning("FEE_GATE_MAX_FEE_DRAG_PCT=%r out of safe range (0, 10.0]; falling back to default 1.0", val)
+            return 1.0
         return val
 
     @classmethod

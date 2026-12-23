@@ -185,7 +185,7 @@ class TestRetro20261222EntryGuards(unittest.TestCase):
             return pipeline._submit_approved_buy_order(
                 cycle_id="CYC-BVA",
                 symbol="US.TEST",
-                order_req_data=_base_order("US.TEST", entry=50.0, sl=48.0, qty=3),
+                order_req_data=_base_order("US.TEST", entry=50.0, sl=48.5, qty=6),
                 take_profit_price=58.0,
                 candidate=_base_candidate("US.TEST"),
                 mode=mode,
@@ -285,7 +285,7 @@ class TestL3AutoChainAndE2E(unittest.TestCase):
                             now_iso,
                             json.dumps({"indicators": {"volume_ratio_20": 1.2}}),
                             json.dumps({"earnings_today": False}),
-                            json.dumps({"passed": True, "take_profit_price": 58.0, "entry_price": 50.0, "stop_loss_price": 48.0, "quantity": 3}),
+                            json.dumps({"passed": True, "take_profit_price": 58.0, "entry_price": 50.0, "stop_loss_price": 48.5, "quantity": 6}),
                         ),
                     )
                 conn.commit()
@@ -310,7 +310,7 @@ class TestL3AutoChainAndE2E(unittest.TestCase):
                 agent="danial",
                 analysis={
                     "passed": True,
-                    "order_request": _base_order("US.PAYX", entry=50.0, sl=48.0, qty=3),
+                    "order_request": _base_order("US.PAYX", entry=50.0, sl=48.5, qty=6),
                 },
                 wake_next=True,
                 async_wake=False,

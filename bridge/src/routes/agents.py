@@ -5,6 +5,7 @@ and dispatching real Paperclip agent cycles for Buying and Selling.
 """
 
 import logging
+import math
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -195,17 +196,25 @@ def _compact_sentiment_entry(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _build_danial_hard_rules_guide() -> Dict[str, Any]:
-    """Return concise Hard Rules reference and rule_checks schema for L3 Danial."""
-    from ..config import BridgeConfig
+def _build_danial_hard_rules_guide(buying_ceiling: Optional[float] = None) -> Dict[str, Any]:
+    """Return concise Hard Rules reference and live dynamic limits for L2 Haziq & L3 Danial."""
+    from ..config import BridgeConfig, resolve_position_limits
 
+    pos_limits = resolve_position_limits(buying_ceiling)
+    max_pos_count = int(pos_limits["max_concurrent_positions"])
+    max_pos_pct = float(pos_limits["max_position_equity_pct"])
+    max_pos_pct_label = f"{max_pos_pct * 100.0:.2f}".rstrip("0").rstrip(".").replace(".", "_")
     return {
         "rule_checks_item_schema": {"rule": "string", "passed": "boolean", "detail": "string"},
         "max_single_trade_risk_pct": round(BridgeConfig.get_max_single_trade_risk_pct() * 100.0, 2),
+        "max_concurrent_positions": max_pos_count,
+        "max_position_equity_pct": round(max_pos_pct * 100.0, 2),
+        "fee_gate_min_notional": BridgeConfig.get_fee_gate_min_notional(),
+        "fee_gate_max_fee_drag_pct": BridgeConfig.get_fee_gate_max_fee_drag_pct(),
         "rules": [
             BridgeConfig.format_rule1_name(),
-            "2_max_position_size_le_20pct_equity",
-            "3_max_concurrent_positions_le_5_tradable_only",
+            f"2_max_position_size_le_{max_pos_pct_label}pct_equity",
+            f"3_max_concurrent_positions_le_{max_pos_count}_tradable_only",
             "4_min_share_price_ge_5_usd",
             "5_min_adv20_ge_1m_shares",
             "6_pdt_day_trades_lt_4_if_equity_lt_25k",
@@ -307,28 +316,38 @@ def get_agent_cycle_context(
             elif isinstance(positions_resp, list):
                 raw_pos_list = positions_resp
             excluded_non_tradable = []
-            tradable_count = 0
+            tradable_symbols = set()
             for pos in raw_pos_list:
                 if not isinstance(pos, dict):
                     continue
+                raw_qty = pos.get("qty", 0)
+                if isinstance(raw_qty, bool):
+                    continue
                 try:
-                    if float(pos.get("qty", 0) or 0) == 0:
+                    qty_val = float(raw_qty or 0)
+                    if not math.isfinite(qty_val) or qty_val == 0:
                         continue
                 except (TypeError, ValueError):
-                    logger.warning("Skipping position with non-numeric qty in cycle-context: %r", pos.get("qty"))
+                    logger.warning("Skipping position with non-numeric qty in cycle-context: %r", raw_qty)
                     continue
+                sym = str(pos.get("code") or pos.get("symbol") or "").strip()
                 if pipeline._is_tradable_position(pos):
-                    tradable_count += 1
+                    if sym:
+                        tradable_symbols.add(sym)
                 else:
-                    sym = str(pos.get("code") or pos.get("symbol") or "").strip()
                     if sym:
                         excluded_non_tradable.append(sym)
-            bundle["tradable_positions_count"] = tradable_count
+            bundle["tradable_positions_count"] = len(tradable_symbols)
             bundle["excluded_non_tradable_symbols"] = excluded_non_tradable
             bundle["accounts"] = get_accounts_list(caller=caller)
 
-        if role == "danial":
-            bundle["hard_rules_guide"] = _build_danial_hard_rules_guide()
+        if role in {"haziq", "danial"}:
+            buying_ceiling = None
+            try:
+                buying_ceiling = pipeline.get_max_buying_power_limit()
+            except Exception as exc:
+                logger.warning("Failed to resolve max_buying_power for hard_rules_guide: %s", exc)
+            bundle["hard_rules_guide"] = _build_danial_hard_rules_guide(buying_ceiling=buying_ceiling)
 
         return bundle
     except HTTPException:
