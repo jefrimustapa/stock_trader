@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 from zoneinfo import ZoneInfo
@@ -154,6 +155,36 @@ def submit_trade(
             status_code=e.status_code,
             detail={"rule_code": e.rule_code, "error": e.message}
         )
+
+    # Enforce DAY-mode max stop-loss % cap on direct BUY submissions
+    if str(order.order_side or "").strip().upper() == "BUY":
+        order_mode_clean = str(order.trading_mode or "").strip().upper()
+        db_mode_clean = str(BridgeConfig.get_trading_mode() or "").strip().upper()
+        if "DAY" in (db_mode_clean, order_mode_clean):
+            if db_mode_clean == "DAY" and (
+                order_mode_clean == "SWING" or str(order.time_in_force or "").strip().upper() == "GTC"
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "rule_code": "DAY_MODE_MISMATCH",
+                        "error": "SWING/GTC BUY orders are blocked while active trading_mode is DAY.",
+                    },
+                )
+            day_max_sl_pct = BridgeConfig.get_day_mode_max_sl_pct()
+            sl_dist_pct = (order.entry_price - order.stop_loss_price) / order.entry_price
+            if not math.isfinite(sl_dist_pct) or sl_dist_pct > day_max_sl_pct + 1e-9:
+                dist_label = f"{sl_dist_pct * 100.0:.2f}%" if math.isfinite(sl_dist_pct) else "non-finite"
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "rule_code": "DAY_MODE_MAX_SL_CAP",
+                        "error": (
+                            f"Stop-loss distance {dist_label} "
+                            f"exceeds DAY cap {day_max_sl_pct * 100.0:.2f}%."
+                        ),
+                    },
+                )
 
     # Dispatch to OpenD gateway
     gateway_resp = client.submit_order(order.model_dump())

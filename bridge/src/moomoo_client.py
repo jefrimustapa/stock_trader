@@ -266,6 +266,7 @@ class SubscriptionManager:
                 "symbol": norm_sym,
                 "interval": norm_int,
                 "candles": [],
+                "sub_acquired": False,
                 "error": f"OpenD gateway is not authenticated (status: {conn_status})"
             }
 
@@ -287,6 +288,7 @@ class SubscriptionManager:
                         "symbol": norm_sym,
                         "interval": norm_int,
                         "candles": [],
+                        "sub_acquired": False,
                         "error": "OpenQuoteContext tidak dapat diinisialisasi"
                     }
 
@@ -302,6 +304,7 @@ class SubscriptionManager:
                         "symbol": norm_sym,
                         "interval": norm_int,
                         "candles": [],
+                        "sub_acquired": False,
                         "error": f"Had kuota langganan OpenD penuh ({self.max_slots} slot serentak)"
                     }
 
@@ -319,6 +322,7 @@ class SubscriptionManager:
                             "symbol": norm_sym,
                             "interval": norm_int,
                             "candles": [],
+                            "sub_acquired": False,
                             "error": f"OTC market symbol ({norm_sym}) is not supported for K-line data by Moomoo OpenAPI"
                         }
                     elif is_not_avail:
@@ -330,6 +334,7 @@ class SubscriptionManager:
                             "symbol": norm_sym,
                             "interval": norm_int,
                             "candles": [],
+                            "sub_acquired": False,
                             "error": f"K-line quote unavailable for {norm_sym}: {err_str}"
                         }
                     return {
@@ -340,6 +345,7 @@ class SubscriptionManager:
                         "symbol": norm_sym,
                         "interval": norm_int,
                         "candles": [],
+                        "sub_acquired": False,
                         "error": f"Gagal melanggan data K-line untuk {norm_sym}: {sub_data}"
                     }
 
@@ -366,6 +372,7 @@ class SubscriptionManager:
                 "symbol": norm_sym,
                 "interval": norm_int,
                 "candles": [],
+                "sub_acquired": True,
                 "error": "OpenQuoteContext tidak tersedia"
             }
 
@@ -379,6 +386,7 @@ class SubscriptionManager:
                     "symbol": norm_sym,
                     "interval": norm_int,
                     "candles": [],
+                    "sub_acquired": True,
                     "error": f"get_cur_kline returned {ret}: {kl_data}"
                 }
 
@@ -392,7 +400,8 @@ class SubscriptionManager:
                             dt = datetime.strptime(time_raw, "%Y-%m-%d").replace(tzinfo=timezone.utc)
                             t_unix = int(dt.timestamp())
                         else:
-                            dt = datetime.strptime(time_raw, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                            from zoneinfo import ZoneInfo
+                            dt = datetime.strptime(time_raw, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo("America/New_York"))
                             t_unix = int(dt.timestamp())
                     except Exception:
                         t_unix = None
@@ -417,6 +426,7 @@ class SubscriptionManager:
                 "interval": norm_int,
                 "count": len(candles),
                 "candles": candles,
+                "sub_acquired": True,
                 "error": None
             }
         except Exception as e:
@@ -424,6 +434,7 @@ class SubscriptionManager:
             return {
                 "status": "ERROR",
                 "connected": True,
+                "sub_acquired": True,
                 "symbol": norm_sym,
                 "interval": norm_int,
                 "candles": [],
@@ -1174,7 +1185,9 @@ class MoomooClient:
                 end_date = today_date.strftime("%Y-%m-%d")
             if not start_date:
                 interval_clean = str(interval).lower()
-                if interval_clean in ("1m", "5m", "15m"):
+                if interval_clean == "15m":
+                    lookback_days = max(7, (num // 18) + 5)
+                elif interval_clean in ("1m", "5m"):
                     lookback_days = max(10, (num // 10) + 5)
                 else:
                     lookback_days = max(90, num * 2)

@@ -67,25 +67,90 @@ def is_kline_fresh(
     max_trading_days: int = 2,
 ) -> Tuple[bool, str]:
     """
-    Validates that the latest candlestick bar is within `max_trading_days`
-    (Mon-Fri) of the current NY date. Rejects empty or unparseable bars.
+    Validates that the latest candlestick bar is fresh.
+    Daily bars must be within `max_trading_days` (Mon-Fri) of NY date.
+    Intraday bars (1m/5m/15m) also enforce RTH minute-age staleness and reject
+    future timestamps/clock skew (allowing prior session close before 10:00 NY).
     """
     if not candles:
         return False, "EMPTY_CANDLES"
 
     last_bar = candles[-1]
-    raw_ts = last_bar.get("time") or last_bar.get("time_key")
+    raw_ts = last_bar.get("time_key") or last_bar.get("time_str") or last_bar.get("time")
+    bar_dt: Optional[datetime] = None
+    if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+        if not math.isfinite(raw_ts):
+            return False, f"INVALID_KLINE_TIMESTAMP:{raw_ts}"
+        try:
+            bar_dt = datetime.fromtimestamp(raw_ts, tz=NY_TZ)
+        except (ValueError, OverflowError, OSError):
+            return False, f"INVALID_KLINE_TIMESTAMP:{raw_ts}"
+        raw_ts = bar_dt.strftime("%Y-%m-%d %H:%M:%S")
     if not raw_ts or not str(raw_ts).strip():
         return False, "MISSING_KLINE_TIMESTAMP"
 
-    date_part = str(raw_ts).strip()[:10]
-    try:
-        latest_date = datetime.strptime(date_part, "%Y-%m-%d").date()
-    except ValueError:
-        return False, f"INVALID_KLINE_TIMESTAMP:{raw_ts}"
+    raw_ts_str = str(raw_ts).strip()
+    if bar_dt is None and len(raw_ts_str) > 10:
+        try:
+            iso_s = raw_ts_str[:-1] + "+00:00" if raw_ts_str[-1:] in ("Z", "z") else raw_ts_str
+            parsed_dt = datetime.fromisoformat(iso_s)
+            bar_dt = parsed_dt.astimezone(NY_TZ) if parsed_dt.tzinfo is not None else parsed_dt.replace(tzinfo=NY_TZ)
+        except ValueError:
+            logger.warning("Malformed K-line timestamp %r", raw_ts)
+            return False, f"INVALID_KLINE_TIMESTAMP:{raw_ts}"
 
-    ref_date = (now_ny or datetime.now(NY_TZ)).date()
-    if latest_date >= ref_date:
+    if bar_dt is not None:
+        latest_date = bar_dt.date()
+    else:
+        date_part = raw_ts_str[:10]
+        try:
+            latest_date = datetime.strptime(date_part, "%Y-%m-%d").date()
+        except ValueError:
+            return False, f"INVALID_KLINE_TIMESTAMP:{raw_ts}"
+
+    ref_dt = now_ny or datetime.now(NY_TZ)
+    if ref_dt.tzinfo is None:
+        ref_dt = ref_dt.replace(tzinfo=NY_TZ)
+    else:
+        ref_dt = ref_dt.astimezone(NY_TZ)
+    ref_date = ref_dt.date()
+    norm_interval = str(interval or "day").strip().lower()
+    is_intraday = norm_interval in ("1m", "5m", "15m")
+    effective_max_days = 1 if is_intraday and max_trading_days > 1 else max_trading_days
+
+    if latest_date > ref_date:
+        return False, f"FUTURE_KLINE_TIMESTAMP (latest={raw_ts_str} > ref={ref_date.isoformat()})"
+
+    if is_intraday and bar_dt is None:
+        return False, f"MISSING_INTRADAY_TIME:{raw_ts_str}"
+
+    in_regular_hours = ref_dt.weekday() < 5 and (9, 30) <= (ref_dt.hour, ref_dt.minute) <= (16, 0)
+    past_open_grace = (ref_dt.hour, ref_dt.minute) >= (10, 0)
+    if is_intraday and bar_dt is not None:
+        max_age_min = {"1m": 15, "5m": 45, "15m": 120}[norm_interval]
+        age_min = (ref_dt - bar_dt).total_seconds() / 60.0
+        if age_min < -5.0:
+            return False, f"FUTURE_KLINE_TIMESTAMP (intraday {norm_interval} latest={raw_ts_str}, {-age_min:.0f}m ahead)"
+        if in_regular_hours:
+            if (latest_date == ref_date or past_open_grace) and age_min > max_age_min:
+                return False, (
+                    f"STALE_KLINE (intraday {norm_interval} latest={raw_ts_str}, "
+                    f"{age_min:.0f}m old > {max_age_min}m)"
+                )
+            if latest_date < ref_date and not past_open_grace and (bar_dt.hour, bar_dt.minute) < (15, 0):
+                return False, f"STALE_KLINE (prior-session bar {raw_ts_str} is not near session close)"
+        elif ref_dt.weekday() < 5 and (ref_dt.hour, ref_dt.minute) < (9, 30) and latest_date < ref_date:
+            if (bar_dt.hour, bar_dt.minute) < (15, 0):
+                return False, f"STALE_KLINE (pre-market prior-session bar {raw_ts_str} is not near session close)"
+        elif ref_dt.weekday() < 5 and (ref_dt.hour, ref_dt.minute) > (16, 0):
+            if latest_date < ref_date:
+                return False, f"STALE_KLINE (intraday {norm_interval} latest={raw_ts_str} missing today's session)"
+            if (bar_dt.hour, bar_dt.minute) < (15, 0):
+                return False, f"STALE_KLINE (intraday {norm_interval} latest={raw_ts_str} frozen before close)"
+        elif ref_dt.weekday() >= 5 and (bar_dt.hour, bar_dt.minute) < (15, 0):
+            return False, f"STALE_KLINE (weekend bar {raw_ts_str} is not near session close)"
+
+    if latest_date == ref_date:
         return True, f"FRESH (latest={latest_date.isoformat()}, 0 trading days behind)"
 
     trading_days_behind = 0
@@ -95,12 +160,30 @@ def is_kline_fresh(
             trading_days_behind += 1
         cursor += timedelta(days=1)
 
-    if trading_days_behind > max_trading_days:
+    if trading_days_behind > effective_max_days:
         return False, (
             f"STALE_KLINE (latest={latest_date.isoformat()}, "
-            f"{trading_days_behind} trading days behind {ref_date.isoformat()} > {max_trading_days})"
+            f"{trading_days_behind} trading days behind {ref_date.isoformat()} > {effective_max_days})"
         )
     return True, f"FRESH (latest={latest_date.isoformat()}, {trading_days_behind} trading days behind)"
+
+
+def _resolve_effective_mode(
+    trading_mode: Optional[str] = None,
+    candidate: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Resolve effective trading mode with .strip().upper() and fail-closed DAY precedence."""
+    db_mode = str(BridgeConfig.get_trading_mode() or "").strip().upper()
+    if db_mode == "DAY":
+        return "DAY"
+    cand_mode = candidate.get("trading_mode") if isinstance(candidate, dict) else None
+    for raw in (trading_mode, cand_mode, db_mode):
+        cleaned = str(raw or "").strip().upper()
+        if cleaned in ("DAY", "SWING"):
+            return cleaned
+    return "DAY"
+
+
 _L2_READY_STATUSES = ("L1_PASSED", "L1_SELL_EVALUATED")
 _NON_TERMINAL_CANDIDATE_STATUSES = (
     "PENDING_L1",
@@ -1350,7 +1433,7 @@ class AgentPipeline:
         Supports DAY (5M/15M) and SWING (4H/Daily + 1H adaptive trigger).
         Returns technical analysis dict with S_tech in [0, 100].
         """
-        mode = (trading_mode or candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
+        mode = _resolve_effective_mode(trading_mode, candidate)
         symbol = candidate.get("symbol", "UNKNOWN")
         price = float(candidate.get("price", 0.0))
         lane = candidate.get("lane", "SETUP")
@@ -1422,15 +1505,20 @@ class AgentPipeline:
                                 candles = kl_resp["candles"]
                                 fetched_from_broker = True
                         if not candles and hasattr(self.moomoo_client, "get_cur_kline_with_sub"):
-                            kl_resp = self.moomoo_client.get_cur_kline_with_sub(symbol, interval=kline_interval, num=kline_num)
-                            if kl_resp.get("status") in ("OK", "HEALTHY") and kl_resp.get("candles"):
-                                candles = kl_resp["candles"]
-                                fetched_from_broker = True
-                                self.moomoo_client.release_kline_subscription(symbol, interval=kline_interval)
+                            sub_acquired = False
+                            try:
+                                kl_resp = self.moomoo_client.get_cur_kline_with_sub(symbol, interval=kline_interval, num=kline_num)
+                                sub_acquired = bool(isinstance(kl_resp, dict) and kl_resp.get("sub_acquired") is True)
+                                if isinstance(kl_resp, dict) and kl_resp.get("status") in ("OK", "HEALTHY") and kl_resp.get("candles"):
+                                    candles = kl_resp["candles"]
+                                    fetched_from_broker = True
+                            finally:
+                                if sub_acquired and hasattr(self.moomoo_client, "release_kline_subscription"):
+                                    self.moomoo_client.release_kline_subscription(symbol, interval=kline_interval)
                 except Exception as e:
                     logger.warning("Failed to fetch live K-line for %s: %s", symbol, e)
 
-        if candles and (fetched_from_broker or "time" in candles[-1] or "time_key" in candles[-1]):
+        if candles and (fetched_from_broker or "time" in candles[-1] or "time_key" in candles[-1] or "time_str" in candles[-1]):
             kline_interval_chk = "15m" if mode == "DAY" else "day"
             kline_fresh, stale_reason = is_kline_fresh(candles, interval=kline_interval_chk, now_ny=now_ny)
             if not kline_fresh:
@@ -1973,7 +2061,7 @@ class AgentPipeline:
         - SWING mode: Hard threshold S_sent >= +60.0 without earnings in 14 days (days_to_earnings < 14)
           and without 14-day macro calendar risk (FOMC/CPI/PPI).
         """
-        mode = (trading_mode or candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
+        mode = _resolve_effective_mode(trading_mode, candidate)
         earnings_gate_days = 14 if mode == "SWING" else 5
         symbol = candidate.get("symbol", "UNKNOWN")
         change_pct = float(candidate.get("change_pct", 0.0))
@@ -2286,7 +2374,7 @@ class AgentPipeline:
         - DAY:   <= 1.0% equity risk, auto-adjusted equity cap, Stop Loss = 1.5*ATR14 (intraday), TP1 R:R min 1:2.
         - SWING: 1.0% equity risk (mitigating overnight gap risk), Stop Loss = 1.5*ATR_14, TP1 R:R min 1:3.
         """
-        mode = (trading_mode or candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
+        mode = _resolve_effective_mode(trading_mode, candidate)
         symbol = candidate.get("symbol", "UNKNOWN")
         account_equity = resolve_effective_equity(
             account_equity,
@@ -2339,11 +2427,20 @@ class AgentPipeline:
         if not atr_14 or atr_14 <= 0:
             atr_14 = max(0.10, round(price * (atr_pct / 100.0), 2))
 
-        sl_distance = round(1.5 * atr_14, 2)
-        stop_loss_price = round(max(0.01, price - sl_distance), 2)
-        risk_per_share = round(price - stop_loss_price, 2)
+        px_dec = 2 if price >= 1.0 else 4
+        min_tick = 0.01 if price >= 1.0 else 0.0001
+        sl_distance = round(1.5 * atr_14, px_dec)
+        stop_loss_price = round(max(min_tick, price - sl_distance), px_dec)
+        if mode == "DAY" and math.isfinite(price) and price > 0:
+            day_max_sl_pct = BridgeConfig.get_day_mode_max_sl_pct()
+            scale = 100.0 if price >= 1.0 else 10000.0
+            max_sl_px = math.ceil((price * (1.0 - day_max_sl_pct) * scale) - 1e-9) / scale
+            if stop_loss_price < max_sl_px:
+                stop_loss_price = max_sl_px
+                sl_distance = round(max(0.0, price - stop_loss_price), px_dec)
+        risk_per_share = round(price - stop_loss_price, px_dec)
         if risk_per_share <= 0:
-            risk_per_share = 0.05
+            risk_per_share = 0.05 if price >= 1.0 else min(price, 0.0005)
 
         # Position Sizing (subtract existing held + pending exposure when scaling in)
         is_held = bool(candidate.get("is_held"))
@@ -2373,7 +2470,7 @@ class AgentPipeline:
 
         # Targets: SWING min 1:3 R:R, DAY min 1:2 R:R
         rr_target_mult = 3.0 if mode == "SWING" else 2.0
-        tp1_price = round(price + (rr_target_mult * risk_per_share), 2)
+        tp1_price = round(price + (rr_target_mult * risk_per_share), px_dec)
         rr_ratio = round((tp1_price - price) / risk_per_share, 2)
 
         # Hybrid Dynamic Fee-Aware TP1 (HOM-492): Mode A vs Mode B
@@ -2524,7 +2621,7 @@ class AgentPipeline:
         7. Idempotency key (UUIDv4)
         8. Manual kill switch & OpenD alive
         """
-        mode = (trading_mode or candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
+        mode = _resolve_effective_mode(trading_mode, candidate)
         time_in_force = "GTC" if mode == "SWING" else "DAY"
         holding_days = int(candidate.get("holding_days", 0))
         account_equity = resolve_effective_equity(
@@ -3377,7 +3474,7 @@ class AgentPipeline:
         wake_agents: bool = True,
         now_ny: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        mode = (trading_mode or BridgeConfig.TRADING_MODE).upper()
+        mode = _resolve_effective_mode(trading_mode)
         now_utc = datetime.now(timezone.utc)
         now_ny = now_ny or datetime.now(NY_TZ)
 
@@ -4040,6 +4137,25 @@ class AgentPipeline:
                     f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds {risk_pct_label}% cap (${max_risk_cap:.2f})."
                 )
 
+            # 2b) DAY-mode max stop-loss % cap & mode-spoofing guard (fail-closed if DB is DAY)
+            mode_clean = str(mode or "").strip().upper()
+            order_mode_clean = str(order_req_obj.trading_mode or "").strip().upper()
+            order_tif_clean = str(order_req_obj.time_in_force or "").strip().upper()
+            db_mode_clean = str(BridgeConfig.get_trading_mode() or "").strip().upper()
+            if db_mode_clean == "DAY" and (order_mode_clean == "SWING" or order_tif_clean == "GTC"):
+                return _reject_guardrail(
+                    "DAY_MODE_MISMATCH: SWING/GTC BUY orders are blocked while active trading_mode is DAY."
+                )
+            if "DAY" in (db_mode_clean, mode_clean, order_mode_clean):
+                day_max_sl_pct = BridgeConfig.get_day_mode_max_sl_pct()
+                sl_dist_pct = (order_req_obj.entry_price - order_req_obj.stop_loss_price) / order_req_obj.entry_price
+                if not math.isfinite(sl_dist_pct) or sl_dist_pct > day_max_sl_pct + 1e-9:
+                    dist_label = f"{sl_dist_pct * 100.0:.2f}%" if math.isfinite(sl_dist_pct) else "non-finite"
+                    return _reject_guardrail(
+                        f"DAY_MODE_MAX_SL_CAP: Stop-loss distance {dist_label} "
+                        f"exceeds DAY cap {day_max_sl_pct * 100.0:.2f}%."
+                    )
+
             # 3) Moomoo fee-drag & minimum notional gate
             fee_gate = MoomooFeeModel.evaluate_fee_drag_gate(
                 entry_price=order_req_obj.entry_price,
@@ -4247,7 +4363,7 @@ class AgentPipeline:
             except (ValueError, TypeError) as e:
                 raise ValueError(f"Malformed candidate_json for {ticker_label}: {e}") from e
             flow_type = cand_row["flow_type"] if cand_row else ("SELL" if candidate.get("is_held") and not candidate.get("allow_scale_in") else "BUY")
-            mode = str(candidate.get("trading_mode") or BridgeConfig.TRADING_MODE).upper()
+            mode = _resolve_effective_mode(candidate=candidate)
 
             delib_row = conn.execute(
                 "SELECT * FROM agent_deliberations WHERE cycle_id = ? AND symbol = ?",
