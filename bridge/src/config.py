@@ -81,8 +81,16 @@ class BridgeConfig:
 
     @classmethod
     def get_max_single_trade_risk_pct(cls) -> float:
-        """Return configured Rule 1 single-trade risk fraction (e.g. 0.01 for 1.0%)."""
-        return float(cls.MAX_SINGLE_TRADE_RISK_PCT)
+        """Return configured Rule 1 single-trade risk fraction (clamped/validated to (0, 0.05])."""
+        try:
+            val = float(cls.MAX_SINGLE_TRADE_RISK_PCT)
+        except (TypeError, ValueError):
+            logger.warning("Invalid MAX_SINGLE_TRADE_RISK_PCT=%r; falling back to default 0.01", cls.MAX_SINGLE_TRADE_RISK_PCT)
+            return 0.01
+        if not math.isfinite(val) or val <= 0.0 or val > 0.05:
+            logger.warning("MAX_SINGLE_TRADE_RISK_PCT=%r out of safe range (0, 0.05]; falling back to default 0.01", val)
+            return 0.01
+        return val
 
     @classmethod
     def format_rule1_name(cls, risk_pct: float = None) -> str:

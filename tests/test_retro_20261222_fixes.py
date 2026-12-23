@@ -203,6 +203,16 @@ class TestRetro20261222EntryGuards(unittest.TestCase):
         # Missing / invalid timestamps warn and allow (no crash)
         self.assertEqual(self._run_submit(raw_ts=None)["status"], "FILLED")
         self.assertEqual(self._run_submit(raw_ts="not-a-timestamp")["status"], "FILLED")
+        # Future timestamp logs warning without crashing
+        future_ts = (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()
+        with self.assertLogs("bridge.src.agent_pipeline", level="WARNING") as cm:
+            self.assertEqual(self._run_submit(raw_ts=future_ts)["status"], "FILLED")
+        self.assertTrue(any("Future candidate_created_at" in msg for msg in cm.output))
+
+    def test_runtime_risk_pct_cap_enforced_in_getter(self):
+        with patch.object(BridgeConfig, "MAX_SINGLE_TRADE_RISK_PCT", 1.0):
+            with self.assertLogs("bridge.src.config", level="WARNING"):
+                self.assertEqual(BridgeConfig.get_max_single_trade_risk_pct(), 0.01)
 
     def test_low_volume_breakout_bva_and_mode_isolation(self):
         for bad_vr in (0.07, 0.15, 0.49):

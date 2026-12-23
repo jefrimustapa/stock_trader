@@ -507,6 +507,7 @@ class AgentPipeline:
         self._pipeline_lock = threading.Lock()
         self._telemetry_lock = threading.Lock()
         self._l2_wake_lock = threading.Lock()
+        self._l3_wake_lock = threading.Lock()
         self._wake_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="paperclip-wake")
         self._dispatch_telemetry: Dict[str, Any] = {
             "loop_state": "starting",
@@ -3709,6 +3710,13 @@ class AgentPipeline:
                 if sig_dt.tzinfo is None:
                     sig_dt = sig_dt.replace(tzinfo=timezone.utc)
                 sig_age = (now_utc - sig_dt).total_seconds()
+                if sig_age < -5:
+                    logger.warning(
+                        "Future candidate_created_at=%r for %s (sig_age=%.1fs); check clock skew.",
+                        candidate_created_at,
+                        symbol,
+                        sig_age,
+                    )
                 if sig_age > max_signal_age:
                     return _reject_guardrail(
                         f"STALE_SIGNAL: Signal age {sig_age:.0f}s exceeds max allowed {max_signal_age}s."
@@ -3797,8 +3805,9 @@ class AgentPipeline:
                 f"COMBINED_POSITION_CAP: Combined notional ${combined_notional:.2f} exceeds 20% cap (${max_notional_cap:.2f})."
             )
         if combined_risk > max_risk_cap:
+            risk_pct_label = f"{max_rule1_pct * 100.0:.2f}".rstrip("0").rstrip(".")
             return _reject_guardrail(
-                f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds {max_rule1_pct * 100.0:.1f}% cap (${max_risk_cap:.2f})."
+                f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds {risk_pct_label}% cap (${max_risk_cap:.2f})."
             )
 
         # 3) Moomoo fee-drag & minimum notional gate
@@ -4324,61 +4333,80 @@ class AgentPipeline:
                     and getattr(self, "dispatcher", None)
                     and hasattr(self.dispatcher, "haziq_wake_danial")
                 ):
-                    next_l3_row = conn.execute(
-                        """
-                        SELECT pc.symbol, pc.candidate_json, ad.haziq_synthesis
-                        FROM pipeline_candidates pc
-                        LEFT JOIN agent_deliberations ad
-                          ON ad.cycle_id = pc.cycle_id AND ad.symbol = pc.symbol
-                        WHERE pc.cycle_id = ? AND pc.status = 'L2_PASSED'
-                        ORDER BY pc.id ASC LIMIT 1
-                        """,
-                        (cycle_id,),
-                    ).fetchone()
-                    if next_l3_row:
-                        try:
-                            next_cand = json.loads(next_l3_row["candidate_json"]) if next_l3_row["candidate_json"] else {"symbol": next_l3_row["symbol"]}
-                        except (ValueError, TypeError):
-                            next_cand = {"symbol": next_l3_row["symbol"]}
-                        try:
-                            next_haziq = json.loads(next_l3_row["haziq_synthesis"]) if next_l3_row["haziq_synthesis"] else {}
-                        except (ValueError, TypeError):
-                            next_haziq = {}
-                        if not next_haziq:
-                            logger.warning(
-                                "[Danial] [L3] Skipping auto-chain for %s (cycle=%s): empty haziq_synthesis.",
-                                next_l3_row["symbol"],
-                                cycle_id,
-                            )
-                        else:
-                            next_payload = {"symbol": next_l3_row["symbol"], "candidate": next_cand, "haziq": next_haziq}
-
-                            def _chain_next_l3(payload=next_payload, cid=cycle_id) -> Dict[str, Any]:
-                                max_attempts = 6
-                                retry_sleep_s = 5.0
-                                last_res: Dict[str, Any] = {}
-                                for attempt in range(1, max_attempts + 1):
-                                    last_res = self.dispatcher.haziq_wake_danial(payload, cycle_id=cid)
-                                    l3_info = last_res.get("l3_danial") if isinstance(last_res, dict) else None
-                                    l3_status = str(l3_info.get("status") or "").upper() if isinstance(l3_info, dict) else ""
-                                    if l3_status not in ("SKIPPED_RUNNING", "IN_PROGRESS_SKIPPED"):
-                                        return last_res
-                                    if attempt < max_attempts:
-                                        time_mod.sleep(retry_sleep_s)
+                    with self._l3_wake_lock:
+                        next_l3_row = conn.execute(
+                            """
+                            SELECT pc.symbol, pc.candidate_json, ad.haziq_synthesis
+                            FROM pipeline_candidates pc
+                            LEFT JOIN agent_deliberations ad
+                              ON ad.cycle_id = pc.cycle_id AND ad.symbol = pc.symbol
+                            WHERE pc.cycle_id = ? AND pc.status = 'L2_PASSED'
+                            ORDER BY pc.id ASC LIMIT 1
+                            """,
+                            (cycle_id,),
+                        ).fetchone()
+                        if next_l3_row:
+                            next_sym = next_l3_row["symbol"]
+                            try:
+                                next_cand = json.loads(next_l3_row["candidate_json"]) if next_l3_row["candidate_json"] else {"symbol": next_sym}
+                            except (ValueError, TypeError):
+                                next_cand = {"symbol": next_sym}
+                            try:
+                                next_haziq = json.loads(next_l3_row["haziq_synthesis"]) if next_l3_row["haziq_synthesis"] else {}
+                            except (ValueError, TypeError):
+                                next_haziq = {}
+                            if not next_haziq:
                                 logger.warning(
-                                    "[Danial] [L3] Auto-chain for %s (cycle=%s) remained busy after %d attempts; leaving for reconciler.",
-                                    payload.get("symbol"),
-                                    cid,
-                                    max_attempts,
+                                    "[Danial] [L3] Skipping auto-chain for %s (cycle=%s): empty haziq_synthesis.",
+                                    next_sym,
+                                    cycle_id,
                                 )
-                                return last_res
-
-                            conn.commit()
-                            if async_wake:
-                                pending_wakes.append(("[Danial] [L3-CHAIN]", _chain_next_l3))
-                                wake_result = {"status": "QUEUED_ASYNC_L3_CHAIN", "next_symbol": next_l3_row["symbol"]}
                             else:
-                                wake_result = _chain_next_l3()
+                                next_payload = {"symbol": next_sym, "candidate": next_cand, "haziq": next_haziq}
+
+                                def _chain_next_l3(payload=next_payload, cid=cycle_id, target_sym=next_sym) -> Dict[str, Any]:
+                                    max_attempts = 6
+                                    retry_sleep_s = 5.0
+                                    last_res: Dict[str, Any] = {}
+                                    for attempt in range(1, max_attempts + 1):
+                                        with self._get_connection() as check_conn:
+                                            st_row = check_conn.execute(
+                                                "SELECT status FROM pipeline_candidates WHERE cycle_id = ? AND symbol = ?",
+                                                (cid, target_sym),
+                                            ).fetchone()
+                                        if not st_row or str(st_row["status"]).upper() != "L2_PASSED":
+                                            return {"status": "SKIPPED_ALREADY_PROCESSED", "symbol": target_sym}
+                                        try:
+                                            last_res = self.dispatcher.haziq_wake_danial(payload, cycle_id=cid)
+                                        except Exception as exc:
+                                            logger.warning(
+                                                "[Danial] [L3] Auto-chain wake error for %s (cycle=%s, attempt=%d/%d): %s",
+                                                target_sym,
+                                                cid,
+                                                attempt,
+                                                max_attempts,
+                                                exc,
+                                            )
+                                            return {"status": "FAILED", "symbol": target_sym, "error": str(exc)}
+                                        l3_info = last_res.get("l3_danial") if isinstance(last_res, dict) else None
+                                        l3_status = str(l3_info.get("status") or "").upper() if isinstance(l3_info, dict) else ""
+                                        if l3_status not in ("SKIPPED_RUNNING", "IN_PROGRESS_SKIPPED"):
+                                            return last_res
+                                        if attempt < max_attempts:
+                                            time_mod.sleep(retry_sleep_s)
+                                    logger.warning(
+                                        "[Danial] [L3] Auto-chain for %s (cycle=%s) remained busy after %d attempts; leaving for reconciler.",
+                                        target_sym,
+                                        cid,
+                                        max_attempts,
+                                    )
+                                    return last_res
+
+                                conn.commit()
+                                if async_wake:
+                                    pending_wakes.append(("[Danial] [L3-CHAIN]", _chain_next_l3))
+                                else:
+                                    wake_result = _chain_next_l3()
 
                 if l1_just_completed and wake_next and getattr(self, "dispatcher", None):
                     with self._l2_wake_lock:
