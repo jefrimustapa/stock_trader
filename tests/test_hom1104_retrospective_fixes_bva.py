@@ -136,6 +136,13 @@ class TestFix2ScaleInCapAndRisk(unittest.TestCase):
         self.temp_dir = tempfile.mkdtemp()
         self.db_path = Path(self.temp_dir) / "pipe.db"
         self.pipeline = AgentPipeline(db_path=self.db_path)
+        fake_client = MagicMock()
+        fake_client._positions_stale = False
+        fake_client.get_connection_status.return_value = "CONNECTED"
+        fake_client.query_positions.return_value = []
+        p = patch("bridge.src.agent_pipeline.get_moomoo_client", return_value=fake_client)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -249,6 +256,13 @@ class TestFix4CooldownAndFeeDragGate(unittest.TestCase):
         self.temp_dir = tempfile.mkdtemp()
         self.db_path = Path(self.temp_dir) / "pipe.db"
         self.pipeline = AgentPipeline(db_path=self.db_path)
+        fake_client = MagicMock()
+        fake_client._positions_stale = False
+        fake_client.get_connection_status.return_value = "CONNECTED"
+        fake_client.query_positions.return_value = []
+        p = patch("bridge.src.agent_pipeline.get_moomoo_client", return_value=fake_client)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -290,19 +304,22 @@ class TestFix4CooldownAndFeeDragGate(unittest.TestCase):
         self.assertTrue(ok_60m)
 
     def test_fee_drag_gate_bva(self):
-        # Notional < $50 ($40 = 4 * $10) -> REJECT
+        # Notional < $100 ($40 = 4 * $10) -> REJECT
         res_small = MoomooFeeModel.evaluate_fee_drag_gate(entry_price=10.0, target_price=12.0, quantity=4)
         self.assertFalse(res_small["passed"])
         self.assertIn("below minimum", res_small["reason"])
 
-        # Notional >= $50 ($50 = 5 * $10), but expected gross profit $1.50 vs ~$2.04 fee (< 2.0x) -> REJECT
-        res_low_ratio = MoomooFeeModel.evaluate_fee_drag_gate(entry_price=10.0, target_price=10.30, quantity=5)
+        # Notional >= $100 & fee drag <= 1.0% ($300 = 3 * $100, ~$2.16 RT fee = 0.72%),
+        # but expected gross profit $3.00 vs ~$2.16 fee (~1.39x < 2.0x) -> REJECT
+        res_low_ratio = MoomooFeeModel.evaluate_fee_drag_gate(entry_price=100.0, target_price=101.0, quantity=3)
         self.assertFalse(res_low_ratio["passed"])
         self.assertIn("below 2.00x minimum", res_low_ratio["reason"])
 
-        # Notional >= $50 ($100 = 10 * $10), expected gross profit $10.00 vs ~$2.04 fee (~4.9x >= 2.0x) -> PASS
-        res_ok = MoomooFeeModel.evaluate_fee_drag_gate(entry_price=10.0, target_price=11.0, quantity=10)
+        # Notional >= $100 & fee drag <= 1.0% ($300 = 3 * $100),
+        # expected gross profit $15.00 vs ~$2.16 fee (~6.9x >= 2.0x) -> PASS
+        res_ok = MoomooFeeModel.evaluate_fee_drag_gate(entry_price=100.0, target_price=105.0, quantity=3)
         self.assertTrue(res_ok["passed"])
+        self.assertLessEqual(res_ok["fee_drag_pct"], 1.0)
         self.assertGreaterEqual(res_ok["profit_to_fee_ratio"], 2.0)
 
 

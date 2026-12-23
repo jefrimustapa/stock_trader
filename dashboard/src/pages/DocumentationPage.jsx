@@ -148,7 +148,7 @@ export const DOC_TOPICS = [
               color: 'warning',
               label: 'Danial (8 Hard Rules)',
               detail: 'Pure Python safety rules — blocks risky, duplicate, or out-of-window orders',
-              more: 'Checks Rule 1 (risk <= 2% DAY / 1% SWING), Rule 2 (drawdown <= 5%), Rule 3 (PDT), Rule 4 (>= $5), Rule 5 (<= 1% ADV-20), Rule 6 (NY window), Rule 7 (UUIDv4), Rule 8 (Kill Switch) + Unique Guard.',
+              more: 'Checks Rule 1 (risk <= 1.0% DAY & SWING), Rule 2 (drawdown <= 5%), Rule 3 (PDT), Rule 4 (>= $5), Rule 5 (<= 1% ADV-20), Rule 6 (NY window), Rule 7 (UUIDv4), Rule 8 (Kill Switch), auto-adjusted position cap, and Fee-Drag Gate (min $100, <= 1.0%).',
               targetTopic: 'trading-hard-rules',
               targetLabel: 'Open 8 Hard Rules',
             },
@@ -323,7 +323,7 @@ export const DOC_TOPICS = [
           {
             label: 'Mode-Aware Risk & Reward Sizing',
             detail:
-              'Haziq sizes both DAY and SWING positions at 1.0% equity risk (Rule 1 hard cap: 2.0% DAY, 1.0% SWING for overnight gap protection). DAY targets min 1:2.0 reward-to-risk; SWING targets min 1:3.0 reward-to-risk. Default Stop Loss is 1.5 × ATR.',
+              'Haziq sizes both DAY and SWING positions at 1.0% equity risk (Rule 1 hard cap: <= 1.0% DAY & SWING). DAY targets min 1:2.0 reward-to-risk; SWING targets min 1:3.0 reward-to-risk. Default Stop Loss is 1.5 × ATR.',
           },
           {
             label: 'Fee-Adjusted Break-Even Buffer',
@@ -390,7 +390,7 @@ export const DOC_TOPICS = [
             [
               'Rule 1',
               'Max Risk per Trade',
-              'DAY: <= 2.0% of verified equity; SWING: <= 1.0% of equity. Stop-loss must be below entry price for BUYs. Fails closed (HTTP 503) if account equity cannot be verified.',
+              'DAY & SWING: <= 1.0% of verified equity (BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT). Stop-loss must be below entry price for BUYs. Fails closed (HTTP 503) if account equity cannot be verified.',
             ],
             [
               'Rule 2',
@@ -427,6 +427,25 @@ export const DOC_TOPICS = [
               'Emergency Kill Switch',
               'execute_rule8_kill_switch cancels all open orders and liquidates positions in < 3.0 seconds. Honestly reports KILL_SWITCH_LOCAL_ONLY if OpenD is disconnected.',
             ],
+            [
+              'Fee-Drag Gate',
+              'Min Notional & Max Fee Drag %',
+              'Blocks micro-orders where notional < $100.00 (FEE_GATE_MIN_NOTIONAL) or round-trip Moomoo fees > 1.0% of notional (FEE_GATE_MAX_FEE_DRAG_PCT) or expected profit/fee < 2.0x.',
+            ],
+          ],
+        },
+      },
+      {
+        heading: '1b. Auto-Adjusted Position Limits by Buying Ceiling',
+        description:
+          'Max concurrent positions and single-position equity cap adjust automatically from max_buying_power to keep round-trip fee drag low on small ceilings:',
+        table: {
+          headers: ['Buying Ceiling (max_buying_power)', 'Max Concurrent Positions', 'Max Single-Position Cap'],
+          rows: [
+            ['< $600', '2 positions', '50%'],
+            ['$600 – $1,499 (e.g. $1,000)', '3 positions', '33.33% (~$333 at $1,000)'],
+            ['$1,500 – $2,499', '4 positions', '25%'],
+            ['>= $2,500', '5 positions', '20%'],
           ],
         },
       },
@@ -816,7 +835,7 @@ export const DOC_TOPICS = [
           headers: ['Setting', 'MODE: DAY (INTRADAY)', 'MODE: SWING (MULTI-DAY)'],
           rows: [
             ['Holding Style', 'Same-day trades; no planned overnight hold.', 'Multi-day holds (holding_days >= 1).'],
-            ['Risk per Trade (Rule 1)', 'Up to 2.0% hard cap (Haziq sizes at 1.0%).', 'Up to 1.0% cap to protect against overnight gaps.'],
+            ['Risk per Trade (Rule 1)', 'Up to 1.0% hard cap (BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT).', 'Up to 1.0% cap to protect against overnight gaps.'],
             ['Buy Window (Rule 6, NY)', '09:45:00 – 15:44:59 ET.', '09:30:00 – 15:59:59 ET.'],
             ['Profit Target (TP1 R:R)', 'Min 1:2.0 reward-to-risk.', 'Min 1:3.0 reward-to-risk.'],
             ['PDT Count (< $25k)', 'Counts toward 3 day trades / 5 business days.', 'Overnight holds (holding_days >= 1) are exempt.'],
