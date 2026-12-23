@@ -464,9 +464,15 @@ class TestHaziqAndSubmitDaySlCap(unittest.TestCase):
         utc_now = datetime(2026, 12, 23, 19, 0, 0, tzinfo=timezone.utc)  # 14:00 NY
         ok_iso_stale, _ = is_kline_fresh([{"time_str": "2026-12-23T10:00:00"}], interval="15m", now_ny=utc_now)
         self.assertFalse(ok_iso_stale)
-        # Offset-aware UTC Z timestamp: 15:00Z = 10:00 NY (4h stale at 14:00 NY)
+        # Offset-aware UTC Z timestamp (upper & lower): 15:00Z = 10:00 NY (4h stale at 14:00 NY)
         ok_z_stale, _ = is_kline_fresh([{"time_str": "2026-12-23T15:00:00Z"}], interval="15m", now_ny=now_ny)
         self.assertFalse(ok_z_stale)
+        ok_zl_stale, _ = is_kline_fresh([{"time_str": "2026-12-23T15:00:00z"}], interval="15m", now_ny=now_ny)
+        self.assertFalse(ok_zl_stale)
+        # Weekend frozen Friday morning bar rejected
+        sat_ny = datetime(2026, 12, 26, 12, 0, 0, tzinfo=NY_TZ)
+        ok_wknd_morn, _ = is_kline_fresh([{"time_key": "2026-12-25 09:30:00"}], interval="15m", now_ny=sat_ny)
+        self.assertFalse(ok_wknd_morn)
         # Previous trading day morning bar during RTH is rejected for 15m (not bypassed by max_trading_days=1)
         ok_prev_day_rth, _ = is_kline_fresh([{"time_key": "2026-12-22 09:45:00"}], interval="15m", now_ny=now_ny)
         self.assertFalse(ok_prev_day_rth)

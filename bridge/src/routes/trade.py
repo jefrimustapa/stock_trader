@@ -174,12 +174,13 @@ def submit_trade(
             day_max_sl_pct = BridgeConfig.get_day_mode_max_sl_pct()
             sl_dist_pct = (order.entry_price - order.stop_loss_price) / order.entry_price
             if not math.isfinite(sl_dist_pct) or sl_dist_pct > day_max_sl_pct + 1e-9:
+                dist_label = f"{sl_dist_pct * 100.0:.2f}%" if math.isfinite(sl_dist_pct) else "non-finite"
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail={
                         "rule_code": "DAY_MODE_MAX_SL_CAP",
                         "error": (
-                            f"Stop-loss distance {sl_dist_pct * 100.0:.2f}% "
+                            f"Stop-loss distance {dist_label} "
                             f"exceeds DAY cap {day_max_sl_pct * 100.0:.2f}%."
                         ),
                     },

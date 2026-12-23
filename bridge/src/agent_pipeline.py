@@ -92,7 +92,8 @@ def is_kline_fresh(
     raw_ts_str = str(raw_ts).strip()
     if bar_dt is None and len(raw_ts_str) > 10:
         try:
-            parsed_dt = datetime.fromisoformat(raw_ts_str.replace("Z", "+00:00"))
+            iso_s = raw_ts_str[:-1] + "+00:00" if raw_ts_str[-1:] in ("Z", "z") else raw_ts_str
+            parsed_dt = datetime.fromisoformat(iso_s)
             bar_dt = parsed_dt.astimezone(NY_TZ) if parsed_dt.tzinfo is not None else parsed_dt.replace(tzinfo=NY_TZ)
         except ValueError:
             logger.warning("Malformed K-line timestamp %r", raw_ts)
@@ -146,6 +147,8 @@ def is_kline_fresh(
                 return False, f"STALE_KLINE (intraday {norm_interval} latest={raw_ts_str} missing today's session)"
             if (bar_dt.hour, bar_dt.minute) < (15, 0):
                 return False, f"STALE_KLINE (intraday {norm_interval} latest={raw_ts_str} frozen before close)"
+        elif ref_dt.weekday() >= 5 and (bar_dt.hour, bar_dt.minute) < (15, 0):
+            return False, f"STALE_KLINE (weekend bar {raw_ts_str} is not near session close)"
 
     if latest_date == ref_date:
         return True, f"FRESH (latest={latest_date.isoformat()}, 0 trading days behind)"
@@ -2437,7 +2440,7 @@ class AgentPipeline:
                 sl_distance = round(max(0.0, price - stop_loss_price), px_dec)
         risk_per_share = round(price - stop_loss_price, px_dec)
         if risk_per_share <= 0:
-            risk_per_share = 0.05 if price >= 1.0 else 0.0005
+            risk_per_share = 0.05 if price >= 1.0 else min(price, 0.0005)
 
         # Position Sizing (subtract existing held + pending exposure when scaling in)
         is_held = bool(candidate.get("is_held"))
@@ -4147,8 +4150,9 @@ class AgentPipeline:
                 day_max_sl_pct = BridgeConfig.get_day_mode_max_sl_pct()
                 sl_dist_pct = (order_req_obj.entry_price - order_req_obj.stop_loss_price) / order_req_obj.entry_price
                 if not math.isfinite(sl_dist_pct) or sl_dist_pct > day_max_sl_pct + 1e-9:
+                    dist_label = f"{sl_dist_pct * 100.0:.2f}%" if math.isfinite(sl_dist_pct) else "non-finite"
                     return _reject_guardrail(
-                        f"DAY_MODE_MAX_SL_CAP: Stop-loss distance {sl_dist_pct * 100.0:.2f}% "
+                        f"DAY_MODE_MAX_SL_CAP: Stop-loss distance {dist_label} "
                         f"exceeds DAY cap {day_max_sl_pct * 100.0:.2f}%."
                     )
 
