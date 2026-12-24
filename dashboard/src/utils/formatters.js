@@ -55,7 +55,7 @@ export function getStage0Summary(config, status, tradingMode) {
   const cap = formatCompactNumber(config.min_market_cap, '$');
   const adv = formatCompactNumber(config.min_volume);
   const mode = resolveTradingMode(config, tradingMode);
-  const w52 = mode === 'DAY' ? ', 52W >= -0.65' : mode === 'SWING' ? ', 52W >= -0.25' : '';
+  const w52 = mode === 'SWING' ? ', 52W >= -0.25' : '';
   return `Price >= ${price}, Cap >= ${cap}, ADV >= ${adv}${w52}`;
 }
 
@@ -70,7 +70,7 @@ export function getStage0Detail(config, status, tradingMode) {
   const cap = formatCompactNumber(config.min_market_cap, '$');
   const adv = formatCompactNumber(config.min_volume);
   const mode = resolveTradingMode(config, tradingMode);
-  const w52 = mode === 'DAY' ? ', 52W High >= -0.65' : mode === 'SWING' ? ', 52W High >= -0.25' : '';
+  const w52 = mode === 'SWING' ? ', 52W High >= -0.25' : '';
   return `Filter penny stocks, micro-caps, and thin liquidity (Price >= ${price}, Market Cap >= ${cap}, ADV >= ${adv}${w52}).`;
 }
 

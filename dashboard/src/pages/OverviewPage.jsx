@@ -305,7 +305,7 @@ export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigat
                           Screening Funnel
                         </Typography>
                         <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.8rem', mt: 0.5, mb: 2, lineHeight: 1.4 }}>
-                          5-stage screening visualization from 8,500+ Universe to Final Watchlist.
+                          5-stage screening visualization from US Stock Universe to Final Watchlist.
                         </Typography>
                       </Box>
                       <Button
@@ -441,7 +441,7 @@ export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigat
                           Screener Settings
                         </Typography>
                         <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.8rem', mt: 0.5, mb: 2, lineHeight: 1.4 }}>
-                          Screening safety limits configuration: Min Price &gt;= $1.00, ADV20 Volume, &amp; RVOL.
+                          Screening safety limits configuration: L0 floor &gt;= $1.00 (Rule 4 BUY &gt;= $5.00), ADV20 Volume, &amp; RVOL.
                         </Typography>
                       </Box>
                       <Button

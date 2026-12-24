@@ -46,7 +46,7 @@ export function FunnelPage({ dataPayload }) {
   };
   const status = 'ready';
   const maxPerLane = scanConfig.max_candidates_per_lane;
-  const laneQuotaPhrase = maxPerLane ? `top ${maxPerLane} candidates per lane` : 'top 3-5 candidates per lane';
+  const laneQuotaPhrase = maxPerLane ? `top ${maxPerLane} candidates per lane` : 'top candidates per lane';
   const universeCount = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);
   const conversionPct = universeCount > 0 ? ((finalCount / universeCount) * 100).toFixed(2) : '0.00';
   const quotaStatus = watchlist.quota_status || {};

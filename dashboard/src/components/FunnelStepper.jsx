@@ -42,7 +42,7 @@ export function FunnelStepper({ dataPayload }) {
   };
   const status = 'ready';
   const maxPerLane = scanConfig.max_candidates_per_lane;
-  const laneQuotaText = maxPerLane ? `Up to ${maxPerLane}/lane` : 'API quota 3-5/lane';
+  const laneQuotaText = maxPerLane ? `Up to ${maxPerLane}/lane` : 'Configured lane quota';
   const stage2Count = funnel.stage0_quality_passed ?? funnel.stage2_quality ?? (watchlist.stage1_passed || 0);
   const stage3Count = (funnel.lane_momentum_candidates !== undefined || funnel.lane_setup_candidates !== undefined)
     ? ((funnel.lane_momentum_candidates || 0) + (funnel.lane_setup_candidates || 0))
@@ -73,7 +73,7 @@ export function FunnelStepper({ dataPayload }) {
       count: stage2Count,
       unit: 'Symbols',
       desc: getStage0Summary(scanConfig, status, descMode),
-      ratio: stage1Count > 0 ? `${((stage2Count / stage1Count) * 100).toFixed(1)}% Passed` : '16.7% Passed',
+      ratio: stage1Count > 0 ? `${((stage2Count / stage1Count) * 100).toFixed(1)}% Passed` : '0.0% Passed',
       color: sneatTokens.info.main,
       bg: sneatTokens.info.soft,
       icon: <VerifiedUserIcon sx={{ fontSize: 20 }} />,
@@ -84,7 +84,7 @@ export function FunnelStepper({ dataPayload }) {
       count: stage3Count,
       unit: 'Candidates',
       desc: getStage3Summary(scanConfig, status, descMode),
-      ratio: stage2Count > 0 ? `${((stage3Count / stage2Count) * 100).toFixed(1)}% Dual-Lane` : '3.4% Candidates',
+      ratio: stage2Count > 0 ? `${((stage3Count / stage2Count) * 100).toFixed(1)}% Dual-Lane` : '0.0% Dual-Lane',
       color: sneatTokens.warning.main,
       bg: sneatTokens.warning.soft,
       icon: <AltRouteIcon sx={{ fontSize: 20 }} />,
@@ -98,7 +98,7 @@ export function FunnelStepper({ dataPayload }) {
         ? `${laneQuotaText} (Momentum first)`
         : descMode === 'SWING'
           ? `${laneQuotaText} (RS Setup first)`
-          : (maxPerLane ? `Up to ${maxPerLane} symbols per lane` : 'API quota 3-5 symbols per lane'),
+          : (maxPerLane ? `Up to ${maxPerLane} symbols per lane` : 'Configured symbols per lane'),
       ratio: 'Focused API Quota',
       color: sneatTokens.primary.main,
       bg: sneatTokens.primary.soft,
