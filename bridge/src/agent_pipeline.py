@@ -1401,32 +1401,117 @@ class AgentPipeline:
     # =========================================================================
     # L1: Tariq (Technical Analyst)
     # =========================================================================
-    def is_us_regular_trading_hours(
-        self,
-        now_ny: Optional[datetime] = None,
-        check_broker_status: bool = True,
-    ) -> Tuple[bool, str]:
-        """Returns (is_open, reason) for US regular trading hours [09:30:00, 16:00:00) ET on weekdays."""
+    def get_us_session_schedule(self, now_ny: Optional[datetime] = None) -> Dict[str, Any]:
+        """Resolve US regular session and DAY EOD cutoff from Moomoo OpenD with clock fallback."""
         dt_ny = now_ny or datetime.now(NY_TZ)
         if dt_ny.tzinfo is None:
             dt_ny = dt_ny.replace(tzinfo=NY_TZ)
         else:
             dt_ny = dt_ny.astimezone(NY_TZ)
 
-        if check_broker_status and self.moomoo_client is not None and hasattr(self.moomoo_client, "get_us_market_status"):
+        client = self.moomoo_client or get_moomoo_client()
+        if client is not None and hasattr(client, "get_us_trading_day_info"):
             try:
-                mkt_status = self.moomoo_client.get_us_market_status()
-                if isinstance(mkt_status, dict) and "is_open" in mkt_status and not mkt_status["is_open"]:
-                    return False, f"Market state {mkt_status.get('raw_state', 'CLOSED')} (is_open=False)"
+                info = client.get_us_trading_day_info(target_date=dt_ny.date())
+                if isinstance(info, dict) and info.get("source") != "unavailable" and info.get("is_trading_day") is not None:
+                    is_td = bool(info.get("is_trading_day"))
+                    if not is_td:
+                        return {
+                            "date": info.get("date") or dt_ny.date().isoformat(),
+                            "is_trading_day": False,
+                            "trade_date_type": str(info.get("trade_date_type") or "CLOSED"),
+                            "is_early_close": False,
+                            "regular_open": None,
+                            "regular_close": None,
+                            "day_eod_cutoff": None,
+                            "source": str(info.get("source") or "moomoo_opend"),
+                        }
+                    open_str = info.get("regular_open")
+                    close_str = info.get("regular_close")
+                    eod_str = info.get("day_eod_cutoff")
+                    if open_str and close_str and eod_str:
+                        open_t = time.fromisoformat(str(open_str))
+                        close_t = time.fromisoformat(str(close_str))
+                        eod_t = time.fromisoformat(str(eod_str))
+                        if open_t < eod_t < close_t:
+                            return {
+                                "date": info.get("date") or dt_ny.date().isoformat(),
+                                "is_trading_day": True,
+                                "trade_date_type": str(info.get("trade_date_type") or "WHOLE"),
+                                "is_early_close": bool(info.get("is_early_close", False)),
+                                "regular_open": open_t,
+                                "regular_close": close_t,
+                                "day_eod_cutoff": eod_t,
+                                "source": str(info.get("source") or "moomoo_opend"),
+                            }
+                        logger.warning("Invalid OpenD trading day bounds ordering for %s: %s", dt_ny.date().isoformat(), info)
+                    else:
+                        logger.warning("Incomplete OpenD trading day bounds for %s: %s", dt_ny.date().isoformat(), info)
+            except Exception as e:
+                logger.warning("get_us_trading_day_info check failed for %s: %s", dt_ny.date().isoformat(), e)
+
+        is_weekday = dt_ny.weekday() < 5
+        return {
+            "date": dt_ny.date().isoformat(),
+            "is_trading_day": is_weekday,
+            "trade_date_type": "FALLBACK" if is_weekday else "WEEKEND",
+            "is_early_close": False,
+            "regular_open": time(9, 30, 0) if is_weekday else None,
+            "regular_close": self.MARKET_CLOSE_TIME if is_weekday else None,
+            "day_eod_cutoff": self.DAY_EOD_CUTOFF if is_weekday else None,
+            "source": "fallback",
+        }
+
+    def is_us_regular_trading_hours(
+        self,
+        now_ny: Optional[datetime] = None,
+        check_broker_status: bool = True,
+    ) -> Tuple[bool, str]:
+        """Returns (is_open, reason) for US regular trading hours using OpenD state and calendar."""
+        dt_ny = now_ny or datetime.now(NY_TZ)
+        if dt_ny.tzinfo is None:
+            dt_ny = dt_ny.replace(tzinfo=NY_TZ)
+        else:
+            dt_ny = dt_ny.astimezone(NY_TZ)
+
+        if not check_broker_status:
+            if dt_ny.weekday() >= 5:
+                return False, f"Weekend in NY ({dt_ny.strftime('%Y-%m-%d %H:%M:%S')} ET)"
+            if not (time(9, 30, 0) <= dt_ny.time() < self.MARKET_CLOSE_TIME):
+                return False, f"Outside NY trading hours ({dt_ny.strftime('%H:%M:%S')} ET)"
+            return True, "OPEN"
+
+        broker_client = self.moomoo_client or get_moomoo_client()
+        if broker_client is not None and hasattr(broker_client, "get_us_market_status"):
+            try:
+                mkt_status = broker_client.get_us_market_status()
+                if isinstance(mkt_status, dict) and "is_open" in mkt_status:
+                    mkt_source = str(mkt_status.get("source") or "").strip().lower()
+                    mkt_cat = str(mkt_status.get("category") or "").strip().lower()
+                    if mkt_source == "unavailable":
+                        logger.debug("OpenD market status unavailable; falling through to session schedule.")
+                    elif not mkt_status["is_open"]:
+                        return False, f"Market state {mkt_status.get('raw_state', 'CLOSED')} (is_open=False)"
+                    elif mkt_cat in ("extended", "waiting", "closed"):
+                        return False, f"Market state {mkt_status.get('raw_state', 'CLOSED')} (category={mkt_cat})"
             except Exception as e:
                 logger.debug("get_us_market_status check failed: %s", e)
 
-        if dt_ny.weekday() >= 5:
-            return False, f"Weekend in NY ({dt_ny.strftime('%Y-%m-%d %H:%M:%S')} ET)"
+        schedule = self.get_us_session_schedule(now_ny=dt_ny)
+        if not schedule["is_trading_day"]:
+            t_type = schedule.get("trade_date_type", "CLOSED")
+            if t_type == "WEEKEND" or dt_ny.weekday() >= 5:
+                return False, f"Weekend in NY ({dt_ny.strftime('%Y-%m-%d %H:%M:%S')} ET)"
+            return False, f"Market holiday/closed ({t_type}) on {schedule['date']}"
 
-        hms = (dt_ny.hour, dt_ny.minute, dt_ny.second)
-        if not ((9, 30, 0) <= hms < (16, 0, 0)):
-            return False, f"Outside NY trading hours ({dt_ny.strftime('%H:%M:%S')} ET)"
+        open_t = schedule["regular_open"] or time(9, 30, 0)
+        close_t = schedule["regular_close"] or self.MARKET_CLOSE_TIME
+        cur_t = dt_ny.time()
+        if not (open_t <= cur_t < close_t):
+            return False, (
+                f"Outside NY trading hours ({dt_ny.strftime('%H:%M:%S')} ET; "
+                f"session {open_t.strftime('%H:%M')}-{close_t.strftime('%H:%M')} ET)"
+            )
 
         return True, "OPEN"
 
@@ -3273,13 +3358,19 @@ class AgentPipeline:
             }
 
         now_ny = datetime.now(NY_TZ)
-        if not force_market_hours and not self._is_us_market_hours(now_ny):
-            logger.info("[AgentPipeline] Outside US market hours (%s NY). Skipping pipeline dispatch.", now_ny.strftime("%H:%M"))
-            return {
-                "status": "MARKET_CLOSED",
-                "message": "Outside US market hours (09:30 - 16:00 NY).",
-                "candidates_dispatched": 0,
-            }
+        if not force_market_hours:
+            is_open, off_reason = self.is_us_regular_trading_hours(now_ny=now_ny, check_broker_status=True)
+            if not is_open:
+                logger.info(
+                    "[AgentPipeline] Outside US market hours (%s NY): %s. Skipping pipeline dispatch.",
+                    now_ny.strftime("%H:%M"),
+                    off_reason,
+                )
+                return {
+                    "status": "MARKET_CLOSED",
+                    "message": f"Market closed: {off_reason}",
+                    "candidates_dispatched": 0,
+                }
 
         with self._pipeline_lock:
             if self._is_running:
@@ -5318,18 +5409,28 @@ class AgentPipeline:
     DAY_EOD_CUTOFF = time(15, 50, 0)
     MARKET_CLOSE_TIME = time(16, 0, 0)
 
-    def _is_day_eod_flatten_window(self, now_ny: datetime) -> bool:
-        """Returns True only during active Mon-Fri regular-hours EOD flatten window [15:50, 16:00) NY."""
+    def _is_day_eod_flatten_window(self, now_ny: datetime, schedule: Optional[Dict[str, Any]] = None) -> bool:
+        """Returns True during active DAY EOD flatten window (10 min before OpenD close)."""
         if now_ny.tzinfo is None:
             current_ny = now_ny.replace(tzinfo=NY_TZ)
         else:
             current_ny = now_ny.astimezone(NY_TZ)
-        return current_ny.weekday() < 5 and (self.DAY_EOD_CUTOFF <= current_ny.time() < self.MARKET_CLOSE_TIME)
+        resolved = schedule if isinstance(schedule, dict) else self.get_us_session_schedule(now_ny=current_ny)
+        if not resolved.get("is_trading_day"):
+            return False
+        cutoff = resolved.get("day_eod_cutoff") or self.DAY_EOD_CUTOFF
+        close_t = resolved.get("regular_close") or self.MARKET_CLOSE_TIME
+        return cutoff <= current_ny.time() < close_t
 
-    def cancel_unfilled_day_orders(self, now_ny: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    def cancel_unfilled_day_orders(
+        self,
+        now_ny: Optional[datetime] = None,
+        schedule: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
         """
-        Cancels all unfilled (PENDING/SUBMITTED) DAY-mode orders during the Mon-Fri [15:50, 16:00) NY EOD window.
-        Never cancels SWING-mode orders or runs after hours / on weekends.
+        Cancels all unfilled (PENDING/SUBMITTED) DAY-mode orders during the DAY EOD window
+        (10 minutes before OpenD regular close; e.g., 12:50-13:00 NY half-day, 15:50-16:00 NY full day).
+        Never cancels SWING-mode orders or runs after hours / on weekends / on holidays.
         """
         current_ny = now_ny or datetime.now(NY_TZ)
         if current_ny.tzinfo is None:
@@ -5337,8 +5438,11 @@ class AgentPipeline:
         else:
             current_ny = current_ny.astimezone(NY_TZ)
 
-        if not self._is_day_eod_flatten_window(current_ny):
+        resolved_schedule = schedule if isinstance(schedule, dict) else self.get_us_session_schedule(now_ny=current_ny)
+        if not self._is_day_eod_flatten_window(current_ny, schedule=resolved_schedule):
             return []
+
+        cutoff_label = (resolved_schedule["day_eod_cutoff"] or self.DAY_EOD_CUTOFF).strftime("%H:%M")
 
         cancelled: List[Dict[str, Any]] = []
         client = self.moomoo_client or get_moomoo_client()
@@ -5370,9 +5474,9 @@ class AgentPipeline:
                     conn.execute("""
                         UPDATE paper_orders
                         SET status = 'CANCELLED',
-                            message = COALESCE(message, '') || ' [DAY EOD 15:50 NY CANCEL]'
+                            message = COALESCE(message, '') || ?
                         WHERE id = ?
-                    """, (row["id"],))
+                    """, (f" [DAY EOD {cutoff_label} NY CANCEL]", row["id"]))
                     cancelled.append({
                         "order_id": oid,
                         "symbol": row["symbol"],
@@ -5402,7 +5506,7 @@ class AgentPipeline:
         L4 Deterministic Exit Sentinel (Sole Execution Owner).
         Monitors active positions against Stop Loss, Take Profit (TP1 50%), Chandelier Trailing Stop,
         mode-locked to each position's entry trading_mode (never global dashboard mode).
-        At >= 15:50 NY, cancels unfilled DAY orders and closes open DAY positions. Never auto-flattens SWING.
+        At 10 min before OpenD close (e.g., 12:50 NY half-day, 15:50 NY full day), cancels unfilled DAY orders and closes open DAY positions. Never auto-flattens SWING.
         Executes automated SELL/BUY-to-cover orders to OpenD when thresholds are reached.
         """
         start_ns = time_mod.monotonic_ns()
@@ -5421,9 +5525,11 @@ class AgentPipeline:
             current_ny = current_ny.astimezone(NY_TZ)
         default_mode = BridgeConfig.get_trading_mode() if enforce_mode_exit else getattr(self, "trading_mode", BridgeConfig.TRADING_MODE).upper()
 
-        # Hard EOD cutoff (Mon-Fri 15:50-16:00 NY): cancel any unfilled DAY orders before flattening open DAY positions.
-        if self._is_day_eod_flatten_window(current_ny):
-            self.cancel_unfilled_day_orders(now_ny=current_ny)
+        # Hard EOD cutoff (10 min before OpenD close): cancel any unfilled DAY orders before flattening open DAY positions.
+        eod_schedule = self.get_us_session_schedule(now_ny=current_ny)
+        in_day_eod_window = self._is_day_eod_flatten_window(current_ny, schedule=eod_schedule)
+        if in_day_eod_window:
+            self.cancel_unfilled_day_orders(now_ny=current_ny, schedule=eod_schedule)
 
         client = self.moomoo_client or get_moomoo_client()
         positions = client.query_positions() if (client and hasattr(client, "is_connected") and client.is_connected()) else []
@@ -5541,13 +5647,14 @@ class AgentPipeline:
                 if candidate_mode in ("DAY", "SWING"):
                     pos_mode = candidate_mode
 
-            # 0. Hard DAY EOD Time-Exit (Mon-Fri 15:50-16:00 America/New_York). Never auto-flattens SWING positions or runs on weekends/after-hours.
-            if pos_mode == "DAY" and self._is_day_eod_flatten_window(current_ny):
+            # 0. Hard DAY EOD Time-Exit (10 min before OpenD close). Never auto-flattens SWING positions or runs on weekends/holidays/after-hours.
+            if pos_mode == "DAY" and in_day_eod_window:
                 if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
                     continue
+                eod_cutoff_label = (eod_schedule["day_eod_cutoff"] or self.DAY_EOD_CUTOFF).strftime("%H:%M")
                 logger.warning(
-                    "EXIT SENTINEL DAY TIME-EXIT (15:50 NY): %s (%s) at %s NY. Executing mandatory EOD %s.",
-                    symbol, "SHORT" if is_short else "LONG", current_ny.strftime("%H:%M:%S"), exit_side
+                    "EXIT SENTINEL DAY TIME-EXIT (%s NY): %s (%s) at %s NY. Executing mandatory EOD %s.",
+                    eod_cutoff_label, symbol, "SHORT" if is_short else "LONG", current_ny.strftime("%H:%M:%S"), exit_side
                 )
                 res = self.execute_position_exit(
                     symbol=symbol,
