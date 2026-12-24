@@ -134,13 +134,20 @@ class TestOverboughtRsiGuardrail(unittest.TestCase):
         )
         self.assertIn("OVERBOUGHT_RSI", str(res_cand.get("message") or ""))
 
-        # None / bool skipped (warn & continue, not OVERBOUGHT_RSI)
-        for skip_val in (None, True, False):
-            res_skip = self._run_submit(
+        # None skipped (warn & continue, not OVERBOUGHT_RSI)
+        res_skip = self._run_submit(
+            mode="DAY",
+            indicators={"rsi_14": None, "volume_ratio_20": 1.2},
+        )
+        self.assertNotIn("OVERBOUGHT_RSI", str(res_skip.get("message") or ""))
+
+        # Malformed-only non-missing RSI values fail closed
+        for bad_only in (True, False, "N/A", "79.15%"):
+            res_bad_only = self._run_submit(
                 mode="DAY",
-                indicators={"rsi_14": skip_val, "volume_ratio_20": 1.2},
+                indicators={"rsi_14": bad_only, "volume_ratio_20": 1.2},
             )
-            self.assertNotIn("OVERBOUGHT_RSI", str(res_skip.get("message") or ""))
+            self.assertIn("OVERBOUGHT_RSI", str(res_bad_only.get("message") or ""), msg=f"bad_only={bad_only!r}")
 
         # Dynamic override DAY_MAX_RSI_14=70.0
         with patch.object(BridgeConfig, "DAY_MAX_RSI_14", 70.0):
@@ -215,18 +222,41 @@ class TestNewsEntityFilter(unittest.TestCase):
         self.assertIn("QuantumX", kept_gen[0]["title"])
 
         # Common 2-letter function words ("on", "at", "us") and accented names ("Estée")
+        # plus punctuation/phrase retention for AT&T, On Holding, and U.S. Bancorp
         kept_on, _, _ = AgentPipeline._filter_news_by_entity(
-            [{"title": "Markets rally on Fed news", "source": "YAHOO_RSS"}],
+            [
+                {"title": "Markets rally on Fed news", "source": "YAHOO_RSS"},
+                {"title": "On Holding reports record Q4 sales", "source": "YAHOO_RSS"},
+            ],
             "ONON",
             "On Holding AG",
         )
-        self.assertEqual(kept_on, [])
+        self.assertEqual([x["title"] for x in kept_on], ["On Holding reports record Q4 sales"])
         kept_at, _, _ = AgentPipeline._filter_news_by_entity(
-            [{"title": "Buyout offer at $26.00 per share", "source": "YAHOO_RSS"}],
+            [
+                {"title": "Buyout offer at $26.00 per share", "source": "YAHOO_RSS"},
+                {"title": "AT&T raises dividend and beats Q4 estimates", "source": "YAHOO_RSS"},
+            ],
             "T",
             "AT&T Inc.",
         )
-        self.assertEqual(kept_at, [])
+        self.assertEqual([x["title"] for x in kept_at], ["AT&T raises dividend and beats Q4 estimates"])
+        kept_usb, _, _ = AgentPipeline._filter_news_by_entity(
+            [
+                {"title": "Regional bancorp lowers outlook", "source": "YAHOO_RSS"},
+                {"title": "U.S. Bancorp beats Q4 earnings", "source": "YAHOO_RSS"},
+            ],
+            "USB",
+            "U.S. Bancorp",
+        )
+        self.assertEqual([x["title"] for x in kept_usb], ["U.S. Bancorp beats Q4 earnings"])
+        kept_nd, filtered_nd, _ = AgentPipeline._filter_news_by_entity(
+            ["bad-non-dict", {"title": "Maase Inc. beats", "source": "YAHOO_RSS"}],
+            "MAAS",
+            "Maase Inc.",
+        )
+        self.assertEqual(len(kept_nd), 1)
+        self.assertEqual(filtered_nd, 1)
         kept_el, _, _ = AgentPipeline._filter_news_by_entity(
             [
                 {"title": "Data release at 10:00 EST today", "source": "YAHOO_RSS"},
@@ -288,6 +318,57 @@ class TestNewsEntityFilter(unittest.TestCase):
         self.assertEqual(res_all["news_source"], "HEURISTIC_FALLBACK")
         self.assertNotIn("colliding-maas-group", res_all["news_url"])
         self.assertNotIn("Maas Group", res_all["news_headline"])
+
+        # Live path (news_items=None) with all headlines filtered out also clears stale news_* fields
+        with patch.object(
+            pipeline,
+            "fetch_all_news_sources",
+            return_value={
+                "items": [],
+                "sources": {},
+                "filtered_out_count": 1,
+                "entity_filter_applied": True,
+            },
+        ):
+            res_live = pipeline.evaluate_nawwar_sentiment(
+                {
+                    "symbol": "US.MAAS",
+                    "price": 25.24,
+                    "change_pct": 1.0,
+                    "news_source": "FINNHUB",
+                    "news_url": "https://example.com/stale-colliding",
+                    "news_headline": "Maas Group stale headline",
+                },
+                trading_mode="DAY",
+            )
+        self.assertTrue(res_live["zero_news_fallback"])
+        self.assertEqual(res_live["filtered_out_count"], 1)
+        self.assertEqual(res_live["news_source"], "HEURISTIC_FALLBACK")
+        self.assertNotIn("stale-colliding", res_live["news_url"])
+        self.assertNotIn("Maas Group", res_live["news_headline"])
+
+
+class TestTariqPromptRsiParity(unittest.TestCase):
+    def test_tariq_prompt_reflects_day_max_rsi_override_and_swing_omission(self) -> None:
+        from bridge.src.paperclip_dispatcher import PaperclipDispatcher
+
+        disp = PaperclipDispatcher.__new__(PaperclipDispatcher)
+        disp.bridge_base_url = "http://bridge:8000"
+        disp._build_execution_instructions = lambda **kwargs: kwargs.get("payload_example", "")
+
+        with (
+            patch.object(BridgeConfig, "get_trading_mode", return_value="DAY"),
+            patch.object(BridgeConfig, "DAY_MAX_RSI_14", 70.0),
+        ):
+            spec_day = disp._build_l1_task_spec("tariq", "CYC-1", ["US.MAAS"], "BUY")
+            body_day = spec_day[1] if isinstance(spec_day, tuple) else str(spec_day)
+            self.assertIn("DAY max rsi_14 <= 70.0", body_day)
+            self.assertIn('"rsi_14":', body_day)
+
+        with patch.object(BridgeConfig, "get_trading_mode", return_value="SWING"):
+            spec_swing = disp._build_l1_task_spec("tariq", "CYC-2", ["US.MAAS"], "BUY")
+            body_swing = spec_swing[1] if isinstance(spec_swing, tuple) else str(spec_swing)
+            self.assertNotIn("DAY max rsi_14", body_swing)
 
 
 if __name__ == "__main__":

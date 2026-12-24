@@ -2064,6 +2064,11 @@ class AgentPipeline:
         "digital", "media", "communications", "bio", "biosciences",
     })
 
+    _NEWS_LEGAL_SUFFIXES = frozenset({
+        "inc", "incorporated", "corp", "corporation", "co", "company",
+        "ltd", "limited", "plc", "llc", "lp", "nv", "sa", "ag",
+    })
+
     @classmethod
     def _filter_news_by_entity(
         cls,
@@ -2082,13 +2087,30 @@ class AgentPipeline:
             tok for tok in re.findall(r"[a-zA-Z0-9]+", ascii_title.lower())
             if tok not in cls._NEWS_ENTITY_STOPWORDS
         ]
+
+        # Build phrase patterns for brand names with punctuation/multi-word structure
+        # (e.g. "AT&T Inc." -> "AT&T", "On Holding AG" -> "On Holding", "U.S. Bancorp" -> "U.S. Bancorp").
+        stripped_words = [
+            w for w in re.split(r"\s+", ascii_title)
+            if w and re.sub(r"[^a-zA-Z0-9]", "", w).lower() not in cls._NEWS_LEGAL_SUFFIXES
+        ]
+        cleaned_phrase = " ".join(stripped_words).strip(" ,.-")
+        phrase_patterns: List[re.Pattern[str]] = []
+        if cleaned_phrase:
+            # Handle dotted abbreviations like "U.S." flexibly ("U.S." or "US")
+            escaped_phrase = re.escape(cleaned_phrase)
+            escaped_phrase = escaped_phrase.replace(r"\ ", r"\s+")
+            escaped_phrase = escaped_phrase.replace(r"\.", r"\.?")
+            if len(cleaned_phrase) >= 3 and ("&" in cleaned_phrase or " " in cleaned_phrase or "." in cleaned_phrase):
+                phrase_patterns.append(re.compile(rf"(?<!\w){escaped_phrase}(?!\w)", re.IGNORECASE))
+
         # Prefer distinctive tokens (len >= 3, excluding generic sector descriptors);
-        # fall back to non-generic len >= 2 tokens (e.g. 3M, HP, F5, BP, JD, C3),
-        # then any len >= 2 token (e.g. "United Airlines") so valid companies aren't emptied.
+        # fall back to non-generic len >= 2 tokens (e.g. 3M, HP, F5, BP, JD, C3).
+        # Avoid falling back to a single generic descriptor when a multi-word phrase exists.
         name_tokens = [tok for tok in raw_tokens if len(tok) >= 3 and tok not in cls._NEWS_GENERIC_DESCRIPTORS]
         if not name_tokens:
             name_tokens = [tok for tok in raw_tokens if len(tok) >= 2 and tok not in cls._NEWS_GENERIC_DESCRIPTORS]
-        if not name_tokens:
+        if not name_tokens and not phrase_patterns:
             name_tokens = [tok for tok in raw_tokens if len(tok) >= 2]
 
         ticker_patterns: List[re.Pattern[str]] = []
@@ -2100,7 +2122,7 @@ class AgentPipeline:
                 re.compile(rf"\b(?:NASDAQ|NYSE|AMEX)\s*:\s*{esc}\b", re.IGNORECASE),
             ]
 
-        if not name_tokens and not ticker_patterns:
+        if not name_tokens and not phrase_patterns and not ticker_patterns:
             return list(items), 0, False
 
         # Match 2-char tokens case-sensitively in uppercase (e.g. HP, BP, JD, 3M) to avoid English word collisions.
@@ -2108,13 +2130,14 @@ class AgentPipeline:
             re.compile(rf"\b{re.escape(tok.upper())}\b") if len(tok) == 2
             else re.compile(rf"\b{re.escape(tok)}\b", re.IGNORECASE)
             for tok in name_tokens
-        ]
+        ] + phrase_patterns
 
         kept: List[Dict[str, Any]] = []
         dropped_titles: List[str] = []
         for item in items:
             if not isinstance(item, dict):
-                logger.warning("[Nawwar] Entity filter skipped non-dict news item for %s: %r", norm_ticker or "UNKNOWN", item)
+                logger.warning("[Nawwar] Entity filter dropped non-dict news item for %s: %r", norm_ticker or "UNKNOWN", item)
+                dropped_titles.append(f"<non-dict:{type(item).__name__}>")
                 continue
             src = str(item.get("source") or "").strip().upper()
             if src == "SEC_EDGAR":
@@ -2382,10 +2405,14 @@ class AgentPipeline:
             else:
                 logger.warning("[Nawwar] Non-list news_items payload for %s: %r", symbol, type(news_items).__name__)
                 news_items = []
-            if not news_items and filtered_out_count > 0:
-                news_source = "HEURISTIC_FALLBACK"
-                news_headline = f"Latest News & Market Sentiment {clean_ticker}"
-                news_url = None
+        elif news_items:
+            logger.warning("[Nawwar] Payload news_items supplied for %s without company_name; entity filter skipped.", symbol)
+
+        # Clear stale pre-populated news metadata when filtering drops all headlines (covers both live and payload paths).
+        if not news_items and filtered_out_count > 0:
+            news_source = "HEURISTIC_FALLBACK"
+            news_headline = f"Latest News & Market Sentiment {clean_ticker}"
+            news_url = None
 
         # Determine news confidence
         if not news_items or len(news_items) == 0:
@@ -4523,9 +4550,10 @@ class AgentPipeline:
 
             if rsi_val is None:
                 if saw_invalid_non_missing:
-                    logger.warning("All provided RSI candidates were invalid for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
-                else:
-                    logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
+                    return _reject_guardrail(
+                        f"OVERBOUGHT_RSI: invalid/unparseable RSI value(s) provided for DAY BUY {symbol}."
+                    )
+                logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
             elif not math.isfinite(rsi_val):
                 return _reject_guardrail(
                     f"OVERBOUGHT_RSI: {rsi_source}={rsi_val!r} is non-finite."
