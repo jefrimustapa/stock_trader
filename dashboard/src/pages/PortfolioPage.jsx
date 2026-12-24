@@ -1333,7 +1333,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
           {thesisModalTrade && (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               {/* Executive Summary & Trade Rationale */}
-              <Box sx={{ p: 2, borderRadius: 2, bgcolor: 'action.hover', borderLeft: '4px solid', borderColor: sneatTokens.primary.main }}>
+              <Box sx={{ p: 2, borderRadius: '0 8px 8px 0', bgcolor: 'action.hover', borderLeft: '4px solid', borderLeftColor: sneatTokens.primary.main }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.75, flexWrap: 'wrap', gap: 0.5 }}>
                   <Typography variant="caption" sx={{ color: sneatTokens.primary.main, fontWeight: 700, letterSpacing: 0.5 }}>
                     EXECUTIVE SUMMARY & TRADE RATIONALE

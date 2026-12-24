@@ -109,7 +109,7 @@ export const getTheme = (mode = 'dark') => {
       button: { fontWeight: 600, textTransform: 'none' },
     },
     shape: {
-      borderRadius: 10,
+      borderRadius: 4,
     },
     components: {
       MuiCssBaseline: {
