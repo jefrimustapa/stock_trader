@@ -614,7 +614,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 </Typography>
               )}
               <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.5, display: 'block' }}>
-                Account ID: {data?.account_id || '3123530'}
+                Account ID: {data?.account_id || '-'}
               </Typography>
             </CardContent>
           </Card>

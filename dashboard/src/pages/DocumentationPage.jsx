@@ -139,7 +139,7 @@ export const DOC_TOPICS = [
               color: 'primary',
               label: 'Haziq (Strategy & Sizing)',
               detail: 'Blends S_total, sizes shares, includes Moomoo fees & Break-Even buffer',
-              more: 'S_total = (0.65 × 82.0) + (0.35 × 74.0) = 79.2. Sizes 10 shares @ $100.00, SL = $97.00 (1.5 × ATR), TP1 = $106.00 (1:2.0 R:R), and computes round-trip fees.',
+              more: 'SWING: (0.65 × 82.0) + (0.35 × 74.0) = 79.2 (1:3.0 R:R). DAY: (0.80 × 82.0) + (0.20 × 74.0) = 80.4 (1:2.0 R:R). Sizes shares @ $100.00, SL = $97.00 (1.5 × ATR), and computes round-trip fees.',
               targetTopic: 'fee-model',
               targetLabel: 'Open Fee Model',
             },
@@ -318,7 +318,7 @@ export const DOC_TOPICS = [
           {
             label: 'Composite Score Formula (L2 Haziq)',
             detail:
-              'S_total = (0.65 × S_tech) + (0.35 × S_sent_norm). Raw sentiment (-100 to +100) is first normalized to 0–100 via (score + 100) / 2.',
+              'DAY: S_total = (0.80 × S_tech) + (0.20 × S_sent_norm). SWING: S_total = (0.65 × S_tech) + (0.35 × S_sent_norm). Raw sentiment (-100 to +100) is first normalized to 0–100 via (score + 100) / 2.',
           },
           {
             label: 'Mode-Aware Risk & Reward Sizing',
@@ -329,6 +329,11 @@ export const DOC_TOPICS = [
             label: 'Fee-Adjusted Break-Even Buffer',
             detail:
               'Calculates the MoomooFeeModel round-trip fee and derives a per-share buffer so Break-Even Stop Loss covers both entry and exit fees.',
+          },
+          {
+            label: 'Additional Entry Guardrails (BridgeConfig)',
+            detail:
+              'DAY max SL cap: 4.0% (DAY_MODE_MAX_SL_PCT=0.04). Max signal age: 180s (MAX_SIGNAL_AGE_SECONDS). DAY min volume_ratio_20: 0.50 (MIN_VOLUME_RATIO_20). Same-day earnings cooldown enabled. Watchlist cooldown: 30m (1.5% price / 25% RVOL delta).',
           },
         ],
       },
@@ -415,7 +420,7 @@ export const DOC_TOPICS = [
             [
               'Rule 6',
               'Trading Window (NY Time)',
-              'DAY BUY: 09:45:00–15:44:59 America/New_York. SWING BUY & ALL SELLs: 09:30:00–15:59:59 ET. Keeps entries out of the chaotic opening/closing bell.',
+              'DAY BUY: 09:45:00–14:44:59 America/New_York. SWING BUY & ALL SELLs: 09:30:00–15:59:59 ET. Keeps entries out of the chaotic opening/closing bell.',
             ],
             [
               'Rule 7',
@@ -666,7 +671,7 @@ export const DOC_TOPICS = [
               badge: 'NO — NOT REACHED',
               color: 'error',
               label: 'Hold, Stop Loss, or Early Exit',
-              detail: '• Between SL & TP1: HOLD and keep monitoring.\n• Hits Stop Loss (1.5 × ATR): Sell 100% (EXIT_SENTINEL_STOP_LOSS).\n• Risk / Mode / Manual: AGENT_EARLY_EXIT, optional DAY 15:45 NY exit, SWING > 2.5 × ATR surge, manual exit, or Rule 8 Kill Switch.',
+              detail: '• Between SL & TP1: HOLD and keep monitoring.\n• Hits Stop Loss (1.5 × ATR): Sell 100% (EXIT_SENTINEL_STOP_LOSS).\n• Risk / Mode / Manual: AGENT_EARLY_EXIT, optional DAY 15:50 NY exit, SWING > 2.5 × ATR surge, manual exit, or Rule 8 Kill Switch.',
               more: 'Even if TP1 is never reached, the position is never left unattended. Hard Stop Loss caps downside, and the 60s reconciler injects an emergency SL if any broker position lacks one.',
               targetTopic: 'troubleshooting-fail-safes',
               targetLabel: 'Open Fail-Safes',
@@ -708,7 +713,7 @@ export const DOC_TOPICS = [
             ],
             [
               'TP1 NOT Reached — Early Threat / Mode / Manual Exit',
-              'Closes early if L2 Haziq emits EXIT_REQUEST, if optional mode_exit_enforcement_enabled is ON (DAY 15:45 NY end-of-day exit or SWING > 2.5 × ATR surge), or if you trigger a manual exit / Rule 8 Kill Switch.',
+              'Closes early if L2 Haziq emits EXIT_REQUEST, if optional mode_exit_enforcement_enabled is ON (DAY 15:50 NY end-of-day exit or SWING > 2.5 × ATR surge), or if you trigger a manual exit / Rule 8 Kill Switch.',
               'AGENT_EARLY_EXIT / MANUAL_LIQUIDATION / Time or Volatility Exit',
             ],
           ],
@@ -769,7 +774,7 @@ export const DOC_TOPICS = [
           {
             label: 'EXIT_SENTINEL_TP1',
             detail:
-              'When current_price >= tp1_price: sells 50% partial position (max(1, qty // 2)) and raises Stop Loss to Break-Even (covering estimated fees).',
+              'When current_price >= tp1_price: Mode A (qty >= 2 and fee drag <= 30%) sells 50% partial position (max(1, qty // 2)) and raises Stop Loss to Break-Even. Mode B (qty < 2 or fee drag > 30%) sells 100% (EXIT_SENTINEL_FULL_TARGET).',
           },
           {
             label: 'EXIT_SENTINEL_CHANDELIER_TRAILING',
@@ -801,7 +806,7 @@ export const DOC_TOPICS = [
           {
             label: 'Optional Mode Exit Enforcement (default: false)',
             detail:
-              'When mode_exit_enforcement_enabled is turned ON, DAY mode enforces a 15:45 NY end-of-day time-exit and SWING mode checks for > 2.5 × ATR volatility surges.',
+              'When mode_exit_enforcement_enabled is turned ON, DAY mode enforces a 15:50 NY end-of-day time-exit and SWING mode checks for > 2.5 × ATR volatility surges.',
           },
           {
             label: 'Manual Moomoo Trades Protected (BROKER_IMPORT)',
@@ -836,11 +841,11 @@ export const DOC_TOPICS = [
           rows: [
             ['Holding Style', 'Same-day trades; no planned overnight hold.', 'Multi-day holds (holding_days >= 1).'],
             ['Risk per Trade (Rule 1)', 'Up to 1.0% hard cap (BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT).', 'Up to 1.0% cap to protect against overnight gaps.'],
-            ['Buy Window (Rule 6, NY)', '09:45:00 – 15:44:59 ET.', '09:30:00 – 15:59:59 ET.'],
+            ['Buy Window (Rule 6, NY)', '09:45:00 – 14:44:59 ET.', '09:30:00 – 15:59:59 ET.'],
             ['Profit Target (TP1 R:R)', 'Min 1:2.0 reward-to-risk.', 'Min 1:3.0 reward-to-risk.'],
             ['PDT Count (< $25k)', 'Counts toward 3 day trades / 5 business days.', 'Overnight holds (holding_days >= 1) are exempt.'],
-            ['Optional Time/Vol Exit', '15:45 NY force-exit (when mode flag enabled).', '> 2.5 × ATR surge alert (when mode flag enabled).'],
-            ['L0 52W High Floor', '-65% (-0.65) from 52-week high.', '-25% (-0.25) from 52-week high.'],
+            ['Optional Time/Vol Exit', '15:50 NY force-exit (when mode flag enabled).', '> 2.5 × ATR surge alert (when mode flag enabled).'],
+            ['L0 52W High Floor', 'None by default (set DAY_CLOUD_MIN_PRICE_TO_52W_HIGH to enable).', '-25% (-0.25) from 52-week high.'],
             ['L0 Momentum Min RVOL', '>= 1.50× relative volume.', '>= 1.30× relative volume.'],
             ['L0 Volatility Band', '>= 3.0% daily range (no upper cap).', '1.5% – 5.0% daily range.'],
             ['L0 Stage 4 Lane Priority', 'MOMENTUM lane first, then SETUP.', 'SETUP (RS Setup) lane first, then MOMENTUM.'],
@@ -1661,12 +1666,12 @@ function evaluateTp1Scenario({ price, qty, postTp1, dayEodExit }) {
     return {
       branchId: 'tp1-no',
       color: 'warning',
-      label: 'DAY TIME-EXIT (15:45 NY)',
+      label: 'DAY TIME-EXIT (15:50 NY)',
       outcome: `Sells ${qty} of ${qty} shares`,
       remaining: 0,
       floor: 'N/A (clock-based)',
       summary:
-        'When mode_exit_enforcement_enabled is ON in DAY mode, the bot closes the position at 15:45 America/New_York even if TP1 was never reached.',
+        'When mode_exit_enforcement_enabled is ON in DAY mode, the bot closes the position at 15:50 America/New_York even if TP1 was never reached.',
     };
   }
   if (postTp1) {
@@ -1742,7 +1747,7 @@ function Tp1Simulator({ onBranchChange }) {
     { id: 'mode-b', label: 'Hits TP1 (1 sh)', price: 106.0, qty: 1, postTp1: false, dayEodExit: false },
     { id: 'trail', label: 'Post-TP1 Pullback', price: 106.5, qty: 10, postTp1: true, dayEodExit: false },
     { id: 'sl', label: 'Drops to SL', price: 97.0, qty: 10, postTp1: false, dayEodExit: false },
-    { id: 'eod', label: '15:45 NY Exit', price: 100.8, qty: 10, postTp1: false, dayEodExit: true },
+    { id: 'eod', label: '15:50 NY Exit', price: 100.8, qty: 10, postTp1: false, dayEodExit: true },
   ];
 
   const sim = evaluateTp1Scenario({ price, qty, postTp1, dayEodExit });

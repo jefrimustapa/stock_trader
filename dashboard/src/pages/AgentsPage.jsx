@@ -2082,12 +2082,21 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                       <Typography variant="caption" sx={{ color: 'text.secondary' }}>Sentiment Label</Typography>
                       <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>{selectedDelib.nawwar?.sentiment_label || '-'}</Typography>
                     </Box>
-                    <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
-                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>Earnings Risk (5 Days)</Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word', color: selectedDelib.nawwar?.earnings_within_5d ? 'error.main' : 'success.main' }}>
-                        {selectedDelib.nawwar?.earnings_within_5d ? 'RISK DETECTED' : 'CLEAN'}
-                      </Typography>
-                    </Box>
+                    {(() => {
+                      const isSwingMode = delibMode === 'SWING';
+                      const earningsRisk = isSwingMode
+                        ? Boolean(selectedDelib.nawwar?.earnings_within_14d || selectedDelib.nawwar?.earnings_within_5d)
+                        : Boolean(selectedDelib.nawwar?.earnings_within_5d);
+                      const earningsLabel = isSwingMode ? 'Earnings Risk (14 Days)' : 'Earnings Risk (5 Days)';
+                      return (
+                        <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
+                          <Typography variant="caption" sx={{ color: 'text.secondary' }}>{earningsLabel}</Typography>
+                          <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word', color: earningsRisk ? 'error.main' : 'success.main' }}>
+                            {earningsRisk ? 'RISK DETECTED' : 'CLEAN'}
+                          </Typography>
+                        </Box>
+                      );
+                    })()}
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
                       <Typography variant="caption" sx={{ color: 'text.secondary' }}>FOMC Macro Risk</Typography>
                       <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word', color: selectedDelib.nawwar?.fomc_macro_risk ? 'error.main' : 'success.main' }}>
@@ -2328,7 +2337,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
       })() : (
         <Card sx={{ p: 4, textAlign: 'center', mb: 3, borderRadius: 2 }}>
           <Typography variant="body1" sx={{ color: 'text.secondary' }}>
-            No agent pipeline deliberation data. Real Paperclip agents run automatically during US market hours (09:45 – 15:45 NY).
+            No agent pipeline deliberation data. Real Paperclip agents run automatically during US market hours (DAY 09:45 – 14:45 NY; SWING/SELL 09:30 – 16:00 NY).
           </Typography>
         </Card>
       )}
