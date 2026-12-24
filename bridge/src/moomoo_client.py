@@ -6,7 +6,7 @@ import random
 import socket
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 try:
     from moomoo import (
         OpenSecTradeContext, TrdEnv, TrdMarket, RET_OK, SysConfig,
-        OpenQuoteContext, SubType, KLType, Market,
+        OpenQuoteContext, SubType, KLType, Market, TradeDateMarket,
         OrderType, TrdSide, ModifyOrderOp, OrderStatus, TimeInForce
     )
     from moomoo.common.open_context_base import OpenContextBase, ContextStatus, ReqInfo, PacketErr
@@ -39,6 +39,7 @@ except ImportError:
     SubType = None
     KLType = None
     Market = None
+    TradeDateMarket = None
     TrdEnv = None
     TrdMarket = None
     RET_OK = 0
@@ -568,6 +569,10 @@ class MoomooClient:
         self._market_status_cache: Optional[Dict[str, Any]] = None
         self._market_status_cache_ts: float = 0.0
         self._market_status_cache_ttl: float = 10.0
+        self._trading_days_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._trading_days_cache_ttl: float = 3600.0
+        self._trading_days_neg_cache_ttl: float = 60.0
+        self._trading_days_cache_max_entries: int = 32
         self.subscription_manager = SubscriptionManager(self)
 
     def _clear_account_state(self, status: str, error: Optional[str] = None) -> None:
@@ -839,8 +844,9 @@ class MoomooClient:
                 logger.warning("get_global_state failed (ret=%s): %s", ret, data)
                 return self.map_us_market_state("UNAVAILABLE", source="unavailable")
 
-            if data.get("qot_logined") in ("0", 0, False):
-                logger.warning("Moomoo quote server not logged in (qot_logined=%r)", data.get("qot_logined"))
+            qot_val = data.get("qot_logined")
+            if qot_val in ("0", 0, False) or str(qot_val).strip().lower() == "false":
+                logger.warning("Moomoo quote server not logged in (qot_logined=%r)", qot_val)
                 return self.map_us_market_state("UNAVAILABLE", source="unavailable")
 
             result = self.map_us_market_state(data.get("market_us"), source="moomoo_opend")
@@ -851,6 +857,131 @@ class MoomooClient:
         except Exception as exc:
             logger.warning("Failed to fetch US market status from Moomoo OpenD: %s", exc)
             return self.map_us_market_state("UNAVAILABLE", source="unavailable")
+
+    @staticmethod
+    def _unavailable_trading_day(date_str: str) -> Dict[str, Any]:
+        """Build an unavailable trading-day payload when OpenD cannot be queried."""
+        return {
+            "date": date_str,
+            "is_trading_day": None,
+            "trade_date_type": "UNAVAILABLE",
+            "is_early_close": False,
+            "regular_open": None,
+            "regular_close": None,
+            "day_eod_cutoff": None,
+            "source": "unavailable",
+        }
+
+    def get_us_trading_day_info(
+        self,
+        target_date: Optional[date] = None,
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """Fetch and cache US trading day type and session bounds from Moomoo OpenD."""
+        ny_tz = ZoneInfo("America/New_York")
+        resolved_date = target_date if target_date is not None else datetime.now(ny_tz).date()
+        if isinstance(resolved_date, datetime):
+            resolved_date = resolved_date.astimezone(ny_tz).date() if resolved_date.tzinfo else resolved_date.date()
+        date_str = resolved_date.isoformat()
+
+        now = time.monotonic()
+        if not force_refresh:
+            with self._query_lock:
+                cached = self._trading_days_cache.get(date_str)
+                if cached is not None:
+                    cached_ts, cached_val = cached
+                    ttl = (
+                        self._trading_days_neg_cache_ttl
+                        if cached_val.get("trade_date_type") == "CLOSED"
+                        else self._trading_days_cache_ttl
+                    )
+                    if (now - cached_ts) < ttl:
+                        return dict(cached_val)
+
+        try:
+            ctx = self.get_quote_context()
+            if ctx is None or not hasattr(ctx, "request_trading_days"):
+                logger.warning("request_trading_days unavailable (ctx=%s)", ctx is not None)
+                return self._unavailable_trading_day(date_str)
+
+            market_arg = getattr(TradeDateMarket, "US", "US")
+            ret, data = ctx.request_trading_days(
+                market=market_arg,
+                start=date_str,
+                end=date_str,
+            )
+            if ret != RET_OK or not isinstance(data, list):
+                logger.warning("request_trading_days failed for %s (ret=%s): %s", date_str, ret, data)
+                return self._unavailable_trading_day(date_str)
+
+            matched = None
+            for entry in data:
+                if isinstance(entry, dict) and str(entry.get("time") or "").strip()[:10] == date_str:
+                    matched = entry
+                    break
+
+            if matched is None:
+                result = {
+                    "date": date_str,
+                    "is_trading_day": False,
+                    "trade_date_type": "CLOSED",
+                    "is_early_close": False,
+                    "regular_open": None,
+                    "regular_close": None,
+                    "day_eod_cutoff": None,
+                    "source": "moomoo_opend",
+                }
+            else:
+                raw_type = str(matched.get("trade_date_type") or "").strip().upper()
+                if raw_type == "MORNING":
+                    result = {
+                        "date": date_str,
+                        "is_trading_day": True,
+                        "trade_date_type": "MORNING",
+                        "is_early_close": True,
+                        "regular_open": "09:30:00",
+                        "regular_close": "13:00:00",
+                        "day_eod_cutoff": "12:50:00",
+                        "source": "moomoo_opend",
+                    }
+                elif raw_type == "AFTERNOON":
+                    result = {
+                        "date": date_str,
+                        "is_trading_day": True,
+                        "trade_date_type": "AFTERNOON",
+                        "is_early_close": False,
+                        "regular_open": "13:00:00",
+                        "regular_close": "16:00:00",
+                        "day_eod_cutoff": "15:50:00",
+                        "source": "moomoo_opend",
+                    }
+                elif raw_type == "WHOLE":
+                    result = {
+                        "date": date_str,
+                        "is_trading_day": True,
+                        "trade_date_type": "WHOLE",
+                        "is_early_close": False,
+                        "regular_open": "09:30:00",
+                        "regular_close": "16:00:00",
+                        "day_eod_cutoff": "15:50:00",
+                        "source": "moomoo_opend",
+                    }
+                else:
+                    logger.warning("Unknown trade_date_type %r from OpenD for %s", raw_type, date_str)
+                    return self._unavailable_trading_day(date_str)
+
+            with self._query_lock:
+                if (
+                    date_str not in self._trading_days_cache
+                    and len(self._trading_days_cache) >= self._trading_days_cache_max_entries
+                ):
+                    oldest_key = min(self._trading_days_cache, key=lambda k: self._trading_days_cache[k][0])
+                    self._trading_days_cache.pop(oldest_key, None)
+                self._trading_days_cache[date_str] = (time.monotonic(), dict(result))
+            return result
+        except Exception as exc:
+            logger.warning("Failed to fetch US trading day info for %s from Moomoo OpenD: %s", date_str, exc)
+            return self._unavailable_trading_day(date_str)
 
     def get_security_tradability(self, symbol: str) -> Dict[str, Any]:
         """

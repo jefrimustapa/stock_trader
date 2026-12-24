@@ -78,9 +78,10 @@ class TestRealPaperclipPipelineBVA(unittest.TestCase):
 
     def test_dispatch_outside_market_hours_returns_market_closed(self):
         """Branch: Outside US market hours returns MARKET_CLOSED when force_market_hours=False."""
-        with patch.object(self.pipeline, "_is_us_market_hours", return_value=False):
+        with patch.object(self.pipeline, "is_us_regular_trading_hours", return_value=(False, "Outside NY trading hours")):
             res = self.pipeline.dispatch_pipeline_cycle(force_market_hours=False)
         self.assertEqual(res["status"], "MARKET_CLOSED")
+        self.assertIn("Outside NY trading hours", res["message"])
         self.mock_dispatcher.dispatch_l1_agents.assert_not_called()
 
     def test_dispatch_in_flight_lock_skips_duplicate(self):

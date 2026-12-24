@@ -189,13 +189,54 @@ def determine_market_status(dt: Optional[datetime] = None) -> Tuple[str, bool]:
     return "PRE_POST", False
 
 
+_OPEND_US_MARKET_STATE_MAP: Dict[str, Tuple[str, bool]] = {
+    "MORNING": ("OPEN", True),
+    "AFTERNOON": ("OPEN", True),
+    "PRE_MARKET_BEGIN": ("PRE_POST", False),
+    "PRE_MARKET_END": ("PRE_POST", False),
+    "AFTER_HOURS_BEGIN": ("PRE_POST", False),
+    "AFTER_HOURS_END": ("PRE_POST", False),
+    "OVERNIGHT": ("PRE_POST", False),
+    "NIGHT": ("PRE_POST", False),
+    "NIGHT_OPEN": ("PRE_POST", False),
+    "WAITING_OPEN": ("PRE_POST", False),
+    "AUCTION": ("PRE_POST", False),
+    "CLOSED": ("CLOSED", False),
+    "REST": ("CLOSED", False),
+    "NONE": ("CLOSED", False),
+    "NIGHT_END": ("CLOSED", False),
+}
+
+
+def map_opend_market_state(raw_state: Any) -> Optional[Tuple[str, bool]]:
+    """Map Moomoo OpenD MarketState to screener (market_status, is_live) or None for fallback."""
+    if raw_state is None:
+        return None
+    normalized = str(raw_state).strip().upper()
+    if normalized.startswith("MARKETSTATE."):
+        normalized = normalized.split(".", 1)[1]
+    if not normalized or normalized == "UNAVAILABLE":
+        return None
+    return _OPEND_US_MARKET_STATE_MAP.get(normalized)
+
+
 class FetchMarketUniverseResult(tuple):
     """
     5-tuple result for backward compatibility with unpack syntax:
     stocks, spy_change_pct, source, warning, skipped_count = fetch_market_universe(...)
-    Also provides attributes, including otc_filtered_count and kline_quota.
+    Also provides attributes, including otc_filtered_count, kline_quota, and market_status.
     """
-    def __new__(cls, stocks, spy_change_pct, source, warning, skipped_count, otc_filtered_count=0, kline_quota=None):
+    def __new__(
+        cls,
+        stocks,
+        spy_change_pct,
+        source,
+        warning,
+        skipped_count,
+        otc_filtered_count=0,
+        kline_quota=None,
+        market_status=None,
+    ):
         instance = super().__new__(cls, (stocks, spy_change_pct, source, warning, skipped_count))
         instance.stocks = stocks
         instance.spy_change_pct = spy_change_pct
@@ -204,6 +245,7 @@ class FetchMarketUniverseResult(tuple):
         instance.skipped_count = skipped_count
         instance.otc_filtered_count = otc_filtered_count
         instance.kline_quota = kline_quota
+        instance.market_status = market_status
         return instance
 
 
@@ -404,6 +446,24 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
         exchange_mapping = get_us_exchange_mapping(quote_ctx)
         if not exchange_mapping:
             logger.warning("US exchange mapping is empty; OTC filter will operate in fail-closed mode.")
+
+        # 1a-bis. Query authoritative OpenD US market session state
+        opend_market_status: Optional[Tuple[str, bool]] = None
+        if hasattr(quote_ctx, "get_global_state"):
+            try:
+                ret_state, state_data = quote_ctx.get_global_state()
+                if ret_state == RET_OK and isinstance(state_data, dict):
+                    qot_val = state_data.get("qot_logined")
+                    if qot_val in ("0", 0, False) or str(qot_val).strip().lower() == "false":
+                        logger.warning("OpenD quote server not logged in (qot_logined=%r); market status unavailable.", qot_val)
+                    else:
+                        opend_market_status = map_opend_market_state(state_data.get("market_us"))
+                        if opend_market_status is None:
+                            logger.warning("Unrecognized OpenD market_us state %r; will fall back to local clock.", state_data.get("market_us"))
+                else:
+                    logger.warning("OpenD get_global_state failed (ret=%s): %s", ret_state, state_data)
+            except Exception as state_err:
+                logger.warning("Could not fetch OpenD global market state: %s", state_err)
 
         # 1b. Query authoritative OpenD 30-day K-line quota snapshot
         kline_quota: Optional[Dict[str, Any]] = None
@@ -810,7 +870,16 @@ def fetch_market_universe(host: str, port: int) -> Tuple[List[Dict[str, Any]], f
             "Cloud Screening raw: %d returned (%d unique, %d pages, cap=%d). Valid (Main Exchanges): %d. OTC filtered: %d. Skipped incomplete: %d (reasons: %s)",
             raw_count, len(seen_symbols), total_pages, max_results, len(stocks), otc_filtered_count, skipped_count, missing_breakdown
         )
-        return FetchMarketUniverseResult(stocks, spy_change_pct, "REAL", None, skipped_count, otc_filtered_count, kline_quota=kline_quota)
+        return FetchMarketUniverseResult(
+            stocks,
+            spy_change_pct,
+            "REAL",
+            None,
+            skipped_count,
+            otc_filtered_count,
+            kline_quota=kline_quota,
+            market_status=opend_market_status,
+        )
     except Exception as e:
         logger.warning("Error fetching market universe from OpenD at %s:%d: %s.", host, port, e)
         return FetchMarketUniverseResult([], 0.0, "OPEND_UNAVAILABLE", f"Ralat komunikasi OpenD: {e}", 0, 0)
@@ -882,14 +951,18 @@ def main():
                 ScreenerConfig.MAX_CANDIDATES_PER_LANE,
                 ScreenerConfig.MAX_CLOUD_RESULTS
             )
-            market_status, is_live = determine_market_status()
-            logger.info("Current market session: %s (is_live=%s)", market_status, is_live)
-
             fetch_res = fetch_market_universe(
                 host=ScreenerConfig.OPEND_HOST,
                 port=ScreenerConfig.OPEND_PORT
             )
             stocks, spy_change_pct, source, warning, skipped_count = fetch_res
+            opend_market_status = getattr(fetch_res, "market_status", None)
+            if isinstance(opend_market_status, tuple) and len(opend_market_status) == 2:
+                market_status, is_live = opend_market_status
+                logger.info("Current market session (OpenD): %s (is_live=%s)", market_status, is_live)
+            else:
+                market_status, is_live = determine_market_status()
+                logger.warning("OpenD market session unavailable; fallback local clock: %s (is_live=%s)", market_status, is_live)
             otc_filtered_count = getattr(fetch_res, "otc_filtered_count", 0)
             kline_quota = getattr(fetch_res, "kline_quota", None)
             if kline_quota is not None:
