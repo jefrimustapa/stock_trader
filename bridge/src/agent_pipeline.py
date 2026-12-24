@@ -2082,6 +2082,10 @@ class AgentPipeline:
             return (list(items) if isinstance(items, (list, tuple)) else []), 0, False
 
         ascii_title = unicodedata.normalize("NFKD", title_str).encode("ascii", "ignore").decode("ascii")
+        # Strip SEC EDGAR jurisdiction/state tags such as \DE\, /DE/, /MD/, /NV/, /CA/
+        ascii_title = re.sub(r"\s*[\\/]+[A-Za-z0-9]{2,}[\\/]+\s*", " ", ascii_title).strip()
+        if not ascii_title:
+            return list(items), 0, False
         norm_ticker = str(clean_ticker or "").strip().upper().removeprefix("US.")
         raw_tokens = [
             tok for tok in re.findall(r"[a-zA-Z0-9]+", ascii_title.lower())
@@ -2094,7 +2098,7 @@ class AgentPipeline:
             w for w in re.split(r"\s+", ascii_title)
             if w and re.sub(r"[^a-zA-Z0-9]", "", w).lower() not in cls._NEWS_LEGAL_SUFFIXES
         ]
-        cleaned_phrase = " ".join(stripped_words).strip(" ,.-")
+        cleaned_phrase = " ".join(stripped_words).strip(" ,.-&")
         phrase_patterns: List[re.Pattern[str]] = []
         if cleaned_phrase:
             # Handle dotted abbreviations like "U.S." flexibly ("U.S." or "US")
@@ -2408,8 +2412,8 @@ class AgentPipeline:
         elif news_items:
             logger.warning("[Nawwar] Payload news_items supplied for %s without company_name; entity filter skipped.", symbol)
 
-        # Clear stale pre-populated news metadata when filtering drops all headlines (covers both live and payload paths).
-        if not news_items and filtered_out_count > 0:
+        # Clear stale pre-populated news metadata when filtering drops all headlines (or live fetch returned empty).
+        if not news_items and (filtered_out_count > 0 or candidate.get("news_items") is None):
             news_source = "HEURISTIC_FALLBACK"
             news_headline = f"Latest News & Market Sentiment {clean_ticker}"
             news_url = None

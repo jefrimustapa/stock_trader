@@ -244,10 +244,11 @@ class TestNewsEntityFilter(unittest.TestCase):
         kept_usb, _, _ = AgentPipeline._filter_news_by_entity(
             [
                 {"title": "Regional bancorp lowers outlook", "source": "YAHOO_RSS"},
+                {"title": "DE court issues ruling on trade", "source": "YAHOO_RSS"},
                 {"title": "U.S. Bancorp beats Q4 earnings", "source": "YAHOO_RSS"},
             ],
             "USB",
-            "U.S. Bancorp",
+            "U.S. BANCORP \\DE\\",
         )
         self.assertEqual([x["title"] for x in kept_usb], ["U.S. Bancorp beats Q4 earnings"])
         kept_nd, filtered_nd, _ = AgentPipeline._filter_news_by_entity(
