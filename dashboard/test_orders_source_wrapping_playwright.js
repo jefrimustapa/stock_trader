@@ -106,42 +106,41 @@ async function runE2E() {
     assertCheck('Orders Table title is visible', await tableTitle.isVisible());
 
     const expectedHeaders = [
-      'ORDER ID', 'SYMBOL', 'SOURCE', 'SIDE', 'QUANTITY', 'ORDER PRICE',
-      'P/L', 'REASON / THESIS', 'STOP LOSS', 'TAKE PROFIT', 'OPEND STATUS',
-      'TIMESTAMP', 'ACTION'
+      'ORDER / TIME', 'SYMBOL', 'SIDE / QTY', 'ORDER / EXEC',
+      'P/L & HOLD', 'SL / TP', 'REASON / THESIS', 'STATUS / SOURCE', 'ACTION'
     ];
     for (const h of expectedHeaders) {
       const loc = page.locator('thead th', { hasText: h }).first();
       assertCheck(`Header "${h}" is attached`, (await loc.count()) > 0);
     }
 
-    const sourceHeader = page.locator('thead th', { hasText: 'SOURCE' }).first();
-    const sideHeader = page.locator('thead th', { hasText: 'SIDE' }).first();
+    const sourceHeader = page.locator('thead th', { hasText: 'STATUS / SOURCE' }).first();
+    const actionHeader = page.locator('thead th', { hasText: 'ACTION' }).first();
     const sourceHeaderBox = await sourceHeader.boundingBox();
-    const sideHeaderBox = await sideHeader.boundingBox();
+    const actionHeaderBox = await actionHeader.boundingBox();
     assertCheck(
-      `SOURCE header width (${sourceHeaderBox?.width?.toFixed(1)}px) in [275, 325]px`,
-      Boolean(sourceHeaderBox && sourceHeaderBox.width >= 275 && sourceHeaderBox.width <= 325)
+      `STATUS / SOURCE header width (${sourceHeaderBox?.width?.toFixed(1)}px) in [100, 180]px`,
+      Boolean(sourceHeaderBox && sourceHeaderBox.width >= 100 && sourceHeaderBox.width <= 180)
     );
     assertCheck(
-      `SIDE header follows SOURCE cleanly (gap <= 340px)`,
-      Boolean(sourceHeaderBox && sideHeaderBox && (sideHeaderBox.x - sourceHeaderBox.x) <= 340)
+      `ACTION header follows STATUS / SOURCE cleanly (gap <= 200px)`,
+      Boolean(sourceHeaderBox && actionHeaderBox && (actionHeaderBox.x - sourceHeaderBox.x) <= 200)
     );
 
     const exitBadge = page.getByTestId(`order-source-badge-${longExitSource.toUpperCase()}`);
     await exitBadge.waitFor({ state: 'visible', timeout: 10000 });
     const exitBox = await exitBadge.boundingBox();
     assertCheck(
-      `Long EXIT_REQUEST badge wraps cleanly (width=${exitBox?.width?.toFixed(1)}px in [200,320], height=${exitBox?.height?.toFixed(1)}px > 28px)`,
-      Boolean(exitBox && exitBox.width >= 200 && exitBox.width <= 320 && exitBox.height > 28)
+      `Long EXIT_REQUEST badge stays compact (width=${exitBox?.width?.toFixed(1)}px <= 140px)`,
+      Boolean(exitBox && exitBox.width <= 140)
     );
 
     const buyoutBadge = page.getByTestId(`order-source-badge-${longBuyoutSource.toUpperCase()}`);
     await buyoutBadge.waitFor({ state: 'visible', timeout: 10000 });
     const buyoutBox = await buyoutBadge.boundingBox();
     assertCheck(
-      `Long BUYOUT HARD BLOCK badge wraps cleanly (width=${buyoutBox?.width?.toFixed(1)}px in [200,320], height=${buyoutBox?.height?.toFixed(1)}px > 28px)`,
-      Boolean(buyoutBox && buyoutBox.width >= 200 && buyoutBox.width <= 320 && buyoutBox.height > 28)
+      `Long BUYOUT HARD BLOCK badge stays compact (width=${buyoutBox?.width?.toFixed(1)}px <= 140px)`,
+      Boolean(buyoutBox && buyoutBox.width <= 140)
     );
 
     const agentBadge = page.getByTestId('order-source-badge-AGENT_PIPELINE');

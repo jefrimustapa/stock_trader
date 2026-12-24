@@ -98,11 +98,11 @@ async function runE2E() {
     const bodyText = await page.innerText('body');
 
     assertCheck('Historical BROKER_IMPORT order symbol US.TSLA is visible', bodyText.includes('TSLA'));
-    assertCheck('Filled qty "Filled: 10 / 10" is rendered', bodyText.includes('Filled: 10 / 10'));
-    assertCheck('Partial filled qty "Filled: 8 / 20" is rendered', bodyText.includes('Filled: 8 / 20'));
+    assertCheck('Filled qty "(Filled)" is rendered', bodyText.includes('(Filled)'));
+    assertCheck('Partial filled qty "(8/20)" is rendered', bodyText.includes('(8/20)'));
     assertCheck('Execution price "Exec: $248.75" is rendered', bodyText.includes('Exec: $248.75'));
     assertCheck('Partial execution price "Exec: $184.25" is rendered', bodyText.includes('Exec: $184.25'));
-    assertCheck('Formatted timezone-aware timestamp is rendered (no Invalid Date)', !bodyText.includes('Invalid Date') && bodyText.includes(expectedFormattedDate));
+    assertCheck('Relative timestamp rendered without Invalid Date', !bodyText.includes('Invalid Date') && bodyText.includes('ago'));
 
     await page.screenshot({ path: `${QA_DIR}/hom658_orders_table_e2e.png`, fullPage: true });
     console.log(`Screenshot saved to ${QA_DIR}/hom658_orders_table_e2e.png`);

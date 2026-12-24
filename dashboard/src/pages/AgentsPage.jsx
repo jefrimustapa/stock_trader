@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { formatDurationMmSs } from '../utils/timeFormat';
 import {
   Box,
@@ -14,6 +14,7 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TableSortLabel,
   Divider,
   CircularProgress,
   Alert,
@@ -61,6 +62,7 @@ import ShowChartIcon from '@mui/icons-material/ShowChart';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import FilterListIcon from '@mui/icons-material/FilterList';
+import DownloadIcon from '@mui/icons-material/Download';
 import { KlineDrawer } from '../components/KlineDrawer';
 import { sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
@@ -109,12 +111,11 @@ export const getDanialDisplayState = (danial) => {
   };
 };
 
-const formatOrderTimestamp = (rawTs) => {
-  if (!rawTs) return '-';
+const parseOrderDate = (rawTs) => {
+  if (!rawTs) return null;
   const s = String(rawTs).trim();
-  if (!s) return '-';
+  if (!s) return null;
   const naiveMatch = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/);
-  let d;
   if (naiveMatch) {
     const utcGuess = new Date(`${naiveMatch[1]}T${naiveMatch[2]}Z`);
     if (!Number.isNaN(utcGuess.getTime())) {
@@ -127,13 +128,118 @@ const formatOrderTimestamp = (rawTs) => {
       const sign = offMatch ? offMatch[1].slice(0, 1) : '-';
       const hrs = offMatch ? offMatch[1].slice(1).padStart(2, '0') : '05';
       const mins = offMatch && offMatch[2] ? offMatch[2] : '00';
-      d = new Date(`${naiveMatch[1]}T${naiveMatch[2]}${sign}${hrs}:${mins}`);
+      const d = new Date(`${naiveMatch[1]}T${naiveMatch[2]}${sign}${hrs}:${mins}`);
+      return Number.isNaN(d.getTime()) ? null : d;
     }
-  } else {
-    d = new Date(s);
   }
-  if (!d || Number.isNaN(d.getTime())) return s;
-  return d.toLocaleString();
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+const formatOrderTimestamp = (rawTs) => {
+  if (!rawTs) return '-';
+  const d = parseOrderDate(rawTs);
+  return d ? d.toLocaleString() : String(rawTs).trim() || '-';
+};
+
+export const formatRelativeOrderTime = (rawTs, nowMs = Date.now()) => {
+  if (!rawTs) return { relative: '-', myt: '-', ny: '-', full: '-' };
+  const d = parseOrderDate(rawTs);
+  if (!d) {
+    const fallback = String(rawTs).trim() || '-';
+    return { relative: fallback, myt: fallback, ny: fallback, full: fallback };
+  }
+  const diffSec = Math.floor((nowMs - d.getTime()) / 1000);
+  let relative;
+  if (diffSec < 0) {
+    relative = 'just now';
+  } else if (diffSec < 60) {
+    relative = `${diffSec}s ago`;
+  } else if (diffSec < 3600) {
+    relative = `${Math.floor(diffSec / 60)}m ago`;
+  } else if (diffSec < 86400) {
+    relative = `${Math.floor(diffSec / 3600)}h ago`;
+  } else {
+    relative = `${Math.floor(diffSec / 86400)}d ago`;
+  }
+  const fmt = (tz) =>
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+  const myt = `${fmt('Asia/Kuala_Lumpur')} MYT`;
+  const ny = `${fmt('America/New_York')} NY`;
+  return { relative, myt, ny, full: `${myt} | ${ny}` };
+};
+
+export const splitOrderRefs = (rawRef) => {
+  if (!rawRef) return [];
+  const s = String(rawRef).trim();
+  if (!s || s.toUpperCase().startsWith('N/A')) return [];
+  return s
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part && !part.toUpperCase().startsWith('N/A'));
+};
+
+export const resolveRefTargetSide = (orderSide) => {
+  const s = String(orderSide || '').trim().toUpperCase();
+  if (s === 'SELL') return 'BUY';
+  if (s === 'BUY') return 'SELL';
+  return 'all';
+};
+
+export const getPnlTone = (val) => {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return 'neutral';
+  const n = Number(val);
+  if (!Number.isFinite(n) || n === 0) return 'neutral';
+  return n > 0 ? 'gain' : 'loss';
+};
+
+export const formatShortSource = (rawSource) => {
+  const orderSource = String(rawSource || 'AGENT_PIPELINE').trim().toUpperCase() || 'AGENT_PIPELINE';
+  const map = {
+    AGENT_PIPELINE: 'Agent',
+    BROKER_IMPORT: 'Broker',
+    AGENT_EARLY_EXIT: 'Early Exit',
+    STOP_LOSS: 'Stop Loss',
+    TAKE_PROFIT: 'Take Profit',
+    CHANDELIER_TRAILING: 'Trailing',
+    MANUAL_EXIT: 'Manual',
+    MANUAL_LIQUIDATION: 'Manual',
+    EXIT_SENTINEL: 'Exit Sentinel',
+    RECONCILED: 'Reconciled',
+  };
+  let shortLabel = map[orderSource];
+  if (!shortLabel) {
+    shortLabel = orderSource
+      .replace(/^EXIT_/, '')
+      .replace(/_/g, ' ')
+      .toLowerCase()
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+    if (shortLabel.length > 18) shortLabel = `${shortLabel.slice(0, 16)}…`;
+  }
+  const isBroker = orderSource === 'BROKER_IMPORT';
+  const isAgent = orderSource === 'AGENT_PIPELINE';
+  return { orderSource, shortLabel, isBroker, isAgent };
+};
+
+export const escapeCsvCell = (val) => {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  let str = String(val);
+  if (/^\s*[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 };
 
 export const resolveDelibMode = (delib) => {
@@ -265,9 +371,17 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
   const [ordersQtyFilter, setOrdersQtyFilter] = useState('all');
   const [ordersPnlFilter, setOrdersPnlFilter] = useState('all');
   const [ordersStatusFilter, setOrdersStatusFilter] = useState('all');
+  const [ordersSourceFilter, setOrdersSourceFilter] = useState('all');
+  const [ordersModeFilter, setOrdersModeFilter] = useState('all');
+  const [ordersDateFrom, setOrdersDateFrom] = useState('');
+  const [ordersDateTo, setOrdersDateTo] = useState('');
+  const [ordersSortBy, setOrdersSortBy] = useState('created_at');
+  const [ordersSortDir, setOrdersSortDir] = useState('desc');
+  const [ordersSummary, setOrdersSummary] = useState(null);
   const [paginatedOrders, setPaginatedOrders] = useState([]);
   const [ordersTotal, setOrdersTotal] = useState(0);
   const [ordersLoading, setOrdersLoading] = useState(false);
+  const ordersFetchSeqRef = useRef(0);
   const [thesisModalOrder, setThesisModalOrder] = useState(null);
 
   // K-Line Chart Drawer & Live Price state
@@ -334,8 +448,15 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
     sideFilt = ordersSideFilter,
     qtyFilt = ordersQtyFilter,
     pnlFilt = ordersPnlFilter,
-    statusFilt = ordersStatusFilter
+    statusFilt = ordersStatusFilter,
+    sourceFilt = ordersSourceFilter,
+    modeFilt = ordersModeFilter,
+    dateFrom = ordersDateFrom,
+    dateTo = ordersDateTo,
+    sortBy = ordersSortBy,
+    sortDir = ordersSortDir
   ) => {
+    const seq = ++ordersFetchSeqRef.current;
     try {
       setOrdersLoading(true);
       const params = new URLSearchParams({
@@ -348,23 +469,89 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
       if (qtyFilt && qtyFilt !== 'all') params.append('qty_filter', qtyFilt);
       if (pnlFilt && pnlFilt !== 'all') params.append('pnl_filter', pnlFilt);
       if (statusFilt && statusFilt !== 'all') params.append('status', statusFilt);
+      if (sourceFilt && sourceFilt !== 'all') params.append('source', sourceFilt);
+      if (modeFilt && modeFilt !== 'all') params.append('trading_mode', modeFilt);
+      if (dateFrom) params.append('date_from', dateFrom);
+      if (dateTo) params.append('date_to', dateTo);
+      if (sortBy) params.append('sort_by', sortBy);
+      if (sortDir) params.append('sort_dir', sortDir);
 
       const res = await apiFetch(`/api/agents/orders?${params.toString()}`);
+      if (seq !== ordersFetchSeqRef.current) return;
       if (res.ok) {
         const json = await res.json();
+        if (seq !== ordersFetchSeqRef.current) return;
         setPaginatedOrders(json.orders || []);
         setOrdersTotal(json.total !== undefined ? json.total : (json.orders?.length || 0));
+        setOrdersSummary(json.summary || null);
       }
     } catch (err) {
-      console.warn('[AgentsPage] Fetch orders error:', err);
+      if (seq === ordersFetchSeqRef.current) {
+        console.warn('[AgentsPage] Fetch orders error:', err);
+      }
     } finally {
-      setOrdersLoading(false);
+      if (seq === ordersFetchSeqRef.current) {
+        setOrdersLoading(false);
+      }
     }
-  }, [ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter]);
+  }, [
+    ordersPage,
+    rowsPerPage,
+    ordersFilter,
+    ordersSearch,
+    ordersSideFilter,
+    ordersQtyFilter,
+    ordersPnlFilter,
+    ordersStatusFilter,
+    ordersSourceFilter,
+    ordersModeFilter,
+    ordersDateFrom,
+    ordersDateTo,
+    ordersSortBy,
+    ordersSortDir,
+  ]);
 
   useEffect(() => {
-    fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
-  }, [fetchOrders, ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter]);
+    fetchOrders(
+      ordersPage,
+      rowsPerPage,
+      ordersFilter,
+      ordersSearch,
+      ordersSideFilter,
+      ordersQtyFilter,
+      ordersPnlFilter,
+      ordersStatusFilter,
+      ordersSourceFilter,
+      ordersModeFilter,
+      ordersDateFrom,
+      ordersDateTo,
+      ordersSortBy,
+      ordersSortDir
+    );
+  }, [
+    fetchOrders,
+    ordersPage,
+    rowsPerPage,
+    ordersFilter,
+    ordersSearch,
+    ordersSideFilter,
+    ordersQtyFilter,
+    ordersPnlFilter,
+    ordersStatusFilter,
+    ordersSourceFilter,
+    ordersModeFilter,
+    ordersDateFrom,
+    ordersDateTo,
+    ordersSortBy,
+    ordersSortDir,
+  ]);
+
+  const handleSortOrders = useCallback((column) => {
+    const defaultDir = (column === 'symbol' || column === 'status') ? 'asc' : 'desc';
+    setOrdersSortDir((prevDir) => (ordersSortBy === column ? (prevDir === 'desc' ? 'asc' : 'desc') : defaultDir));
+    setOrdersSortBy(column);
+    setOrdersPage(0);
+  }, [ordersSortBy]);
 
   const handleFilterByOrderRef = useCallback((refId, targetSide = null) => {
     if (!refId) return;
@@ -377,9 +564,72 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
     setOrdersQtyFilter('all');
     setOrdersPnlFilter('all');
     setOrdersStatusFilter('all');
+    setOrdersSourceFilter('all');
+    setOrdersModeFilter('all');
+    setOrdersDateFrom('');
+    setOrdersDateTo('');
     setOrdersPage(0);
-    fetchOrders(0, rowsPerPage, 'all', cleanRef, desiredSide, 'all', 'all', 'all');
-  }, [fetchOrders, rowsPerPage, thesisModalOrder]);
+  }, [thesisModalOrder]);
+
+  const handleExportOrdersCsv = useCallback(() => {
+    if (!paginatedOrders.length) return;
+    const headers = [
+      'Order ID',
+      'Symbol',
+      'Mode',
+      'Side',
+      'Qty',
+      'Dealt Qty',
+      'Order Price',
+      'Exec Price',
+      'Notional USD',
+      'Gross P/L USD',
+      'Fees USD',
+      'Net P/L USD',
+      'Hold Duration',
+      'Stop Loss',
+      'Take Profit',
+      'Status',
+      'Source',
+      'Exit Trigger',
+      'Buy/Sell Ref',
+      'Thesis',
+      'Created At',
+    ];
+    const rows = paginatedOrders.map((ord) => [
+      ord.order_id || ord.client_order_id || '',
+      ord.symbol || '',
+      ord.trading_mode || 'DAY',
+      ord.order_side || ord.side || '',
+      ord.quantity ?? '',
+      ord.dealt_qty ?? '',
+      ord.entry_price ?? ord.price ?? '',
+      ord.dealt_avg_price ?? '',
+      ord.notional_usd ?? '',
+      ord.realized_pnl_usd ?? '',
+      ord.fees_usd ?? '',
+      ord.net_realized_pnl_usd ?? '',
+      ord.hold_duration || '',
+      ord.stop_loss_price ?? '',
+      ord.take_profit_price ?? '',
+      ord.status || '',
+      ord.source || 'AGENT_PIPELINE',
+      ord.exit_trigger || '',
+      ord.buy_order_ref || '',
+      ord.thesis || ord.message || '',
+      ord.created_at || '',
+    ]);
+    const csv = [headers, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `paper-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, [paginatedOrders]);
 
   const fetchPauseBuying = useCallback(async () => {
     try {
@@ -1759,8 +2009,8 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                 sx={{ fontWeight: 700, bgcolor: sneatTokens.primary.soft, color: sneatTokens.primary.main }}
               />
             </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              {(ordersSearch || ordersFilter !== 'all' || ordersSideFilter !== 'all' || ordersQtyFilter !== 'all' || ordersPnlFilter !== 'all' || ordersStatusFilter !== 'all') && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              {(ordersSearch || ordersFilter !== 'all' || ordersSideFilter !== 'all' || ordersQtyFilter !== 'all' || ordersPnlFilter !== 'all' || ordersStatusFilter !== 'all' || ordersSourceFilter !== 'all' || ordersModeFilter !== 'all' || ordersDateFrom || ordersDateTo) && (
                 <Button
                   size="small"
                   variant="text"
@@ -1771,6 +2021,12 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     setOrdersQtyFilter('all');
                     setOrdersPnlFilter('all');
                     setOrdersStatusFilter('all');
+                    setOrdersSourceFilter('all');
+                    setOrdersModeFilter('all');
+                    setOrdersDateFrom('');
+                    setOrdersDateTo('');
+                    setOrdersSortBy('created_at');
+                    setOrdersSortDir('desc');
                     setOrdersPage(0);
                   }}
                   sx={{ textTransform: 'none', fontSize: '0.8rem', color: 'text.secondary' }}
@@ -1778,17 +2034,84 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                   Reset Filters
                 </Button>
               )}
+              <Tooltip title="Export current page to CSV">
+                <span>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<DownloadIcon />}
+                    disabled={paginatedOrders.length === 0}
+                    onClick={handleExportOrdersCsv}
+                    sx={{ borderRadius: 2, textTransform: 'none', height: 38 }}
+                  >
+                    Export CSV
+                  </Button>
+                </span>
+              </Tooltip>
               <Button
                 size="small"
                 variant="outlined"
                 startIcon={<RefreshIcon />}
-                onClick={() => fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter)}
+                onClick={() => fetchOrders(ordersPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter, ordersSourceFilter, ordersModeFilter, ordersDateFrom, ordersDateTo, ordersSortBy, ordersSortDir)}
                 sx={{ borderRadius: 2, textTransform: 'none', height: 38 }}
               >
                 Refresh
               </Button>
             </Box>
           </Box>
+
+          {/* Filtered Summary Strip */}
+          {ordersSummary && (
+            <Box
+              data-testid="orders-summary-strip"
+              sx={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 1.5,
+                p: 1.25,
+                mb: 2,
+                borderRadius: 2,
+                bgcolor: 'action.hover',
+                border: '1px solid',
+                borderColor: 'divider',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              <Chip label={`Active: ${ordersSummary.active_count ?? 0}`} size="small" color="warning" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.72rem' }} />
+              <Chip label={`Filled: ${ordersSummary.filled_count ?? 0}`} size="small" color="success" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.72rem' }} />
+              <Chip
+                label={`W/L/E: ${ordersSummary.win_count ?? 0} / ${ordersSummary.loss_count ?? 0} / ${ordersSummary.even_count ?? 0}`}
+                size="small"
+                variant="outlined"
+                sx={{ fontWeight: 700, fontSize: '0.72rem' }}
+              />
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: { sm: 'auto' }, flexWrap: 'wrap' }}>
+                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                  Gross: {(() => { const g = Number(ordersSummary.gross_pnl_usd || 0); return `${g < 0 ? '-' : g > 0 ? '+' : ''}$${Math.abs(g).toFixed(2)}`; })()}
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                  Fees: -${Math.abs(Number(ordersSummary.total_fees_usd || 0)).toFixed(2)}
+                </Typography>
+                {(() => {
+                  const netSum = Number(ordersSummary.net_pnl_usd || 0);
+                  const sumTone = getPnlTone(netSum);
+                  return (
+                    <Chip
+                      label={`Net P/L: ${netSum < 0 ? '-' : netSum > 0 ? '+' : ''}$${Math.abs(netSum).toFixed(2)}`}
+                      size="small"
+                      sx={{
+                        fontWeight: 700,
+                        fontSize: '0.72rem',
+                        bgcolor: sumTone === 'gain' ? sneatTokens.success.soft : sumTone === 'loss' ? sneatTokens.error.soft : 'action.selected',
+                        color: sumTone === 'gain' ? sneatTokens.success.main : sumTone === 'loss' ? sneatTokens.error.main : 'text.secondary',
+                      }}
+                    />
+                  );
+                })()}
+              </Box>
+            </Box>
+          )}
 
           {/* Search & Multi-Filter Controls Row */}
           {(() => {
@@ -1946,6 +2269,75 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                 <MenuItem value="FAILED">FAILED</MenuItem>
               </Select>
             </FormControl>
+
+            {/* Source Filter */}
+            <FormControl size="small" data-filter-active={ordersSourceFilter !== 'all'} sx={getFilterControlSx(135, ordersSourceFilter !== 'all')}>
+              <InputLabel id="order-source-label">Source</InputLabel>
+              <Select
+                labelId="order-source-label"
+                id="order-source-select"
+                value={ordersSourceFilter}
+                label="Source"
+                onChange={(e) => {
+                  setOrdersSourceFilter(e.target.value);
+                  setOrdersPage(0);
+                }}
+              >
+                <MenuItem value="all">All Sources</MenuItem>
+                <MenuItem value="AGENT_PIPELINE">Agent</MenuItem>
+                <MenuItem value="BROKER_IMPORT">Broker</MenuItem>
+                <MenuItem value="EXIT_SENTINEL">Exit Sentinel</MenuItem>
+                <MenuItem value="AUTOMATED">Automated</MenuItem>
+                <MenuItem value="MANUAL">Manual</MenuItem>
+              </Select>
+            </FormControl>
+
+            {/* Trading Mode Filter */}
+            <FormControl size="small" data-filter-active={ordersModeFilter !== 'all'} sx={getFilterControlSx(110, ordersModeFilter !== 'all')}>
+              <InputLabel id="order-mode-label">Mode</InputLabel>
+              <Select
+                labelId="order-mode-label"
+                id="order-mode-select"
+                value={ordersModeFilter}
+                label="Mode"
+                onChange={(e) => {
+                  setOrdersModeFilter(e.target.value);
+                  setOrdersPage(0);
+                }}
+              >
+                <MenuItem value="all">All Modes</MenuItem>
+                <MenuItem value="DAY">DAY</MenuItem>
+                <MenuItem value="SWING">SWING</MenuItem>
+              </Select>
+            </FormControl>
+
+            {/* Date Range Filters */}
+            <TextField
+              size="small"
+              type="date"
+              label="From"
+              value={ordersDateFrom}
+              inputProps={{ 'data-testid': 'orders-date-from' }}
+              InputLabelProps={{ shrink: true }}
+              onChange={(e) => {
+                setOrdersDateFrom(e.target.value);
+                setOrdersPage(0);
+              }}
+              sx={getFilterControlSx(145, Boolean(ordersDateFrom))}
+            />
+            <TextField
+              size="small"
+              type="date"
+              label="To"
+              value={ordersDateTo}
+              inputProps={{ 'data-testid': 'orders-date-to' }}
+              InputLabelProps={{ shrink: true }}
+              onChange={(e) => {
+                setOrdersDateTo(e.target.value);
+                setOrdersPage(0);
+              }}
+              sx={getFilterControlSx(145, Boolean(ordersDateTo))}
+            />
           </Box>
             );
           })()}
@@ -1957,22 +2349,92 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
           ) : paginatedOrders.length > 0 ? (
             <>
               <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, maxWidth: '100%', overflowX: 'auto' }}>
-                <Table size="small">
+                <Table size="small" sx={{ fontVariantNumeric: 'tabular-nums', '& th, & td': { px: 0.9 } }}>
                   <TableHead sx={{ bgcolor: 'action.hover' }}>
                     <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>ORDER ID</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>SYMBOL</TableCell>
-                      <TableCell sx={{ fontWeight: 700, minWidth: 280, width: 320, maxWidth: 320 }}>SOURCE</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>SIDE</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>QUANTITY</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>ORDER PRICE</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>P/L</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>REASON / THESIS</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>STOP LOSS</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>TAKE PROFIT</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>OPEND STATUS</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>TIMESTAMP</TableCell>
-                      <TableCell sx={{ fontWeight: 700, textAlign: 'center' }}>ACTION</TableCell>
+                      <TableCell sx={{ fontWeight: 700, minWidth: 86, whiteSpace: 'nowrap' }}>
+                        <TableSortLabel
+                          active={ordersSortBy === 'created_at'}
+                          direction={ordersSortBy === 'created_at' ? ordersSortDir : 'desc'}
+                          onClick={() => handleSortOrders('created_at')}
+                        >
+                          ORDER / TIME
+                        </TableSortLabel>
+                      </TableCell>
+                      <TableCell
+                        sx={{
+                          fontWeight: 700,
+                          minWidth: 92,
+                          position: 'sticky',
+                          left: 0,
+                          zIndex: 2,
+                          bgcolor: 'background.paper',
+                          borderRight: '1px solid',
+                          borderColor: 'divider',
+                        }}
+                      >
+                        <TableSortLabel
+                          active={ordersSortBy === 'symbol'}
+                          direction={ordersSortBy === 'symbol' ? ordersSortDir : 'asc'}
+                          onClick={() => handleSortOrders('symbol')}
+                        >
+                          SYMBOL
+                        </TableSortLabel>
+                      </TableCell>
+                      <TableCell sx={{ fontWeight: 700, textAlign: 'right', minWidth: 88, whiteSpace: 'nowrap' }}>
+                        <TableSortLabel
+                          active={ordersSortBy === 'quantity'}
+                          direction={ordersSortBy === 'quantity' ? ordersSortDir : 'desc'}
+                          onClick={() => handleSortOrders('quantity')}
+                        >
+                          SIDE / QTY
+                        </TableSortLabel>
+                      </TableCell>
+                      <TableCell sx={{ fontWeight: 700, textAlign: 'right', minWidth: 124, whiteSpace: 'nowrap' }}>
+                        <TableSortLabel
+                          active={ordersSortBy === 'price'}
+                          direction={ordersSortBy === 'price' ? ordersSortDir : 'desc'}
+                          onClick={() => handleSortOrders('price')}
+                        >
+                          ORDER / EXEC
+                        </TableSortLabel>
+                      </TableCell>
+                      <TableCell sx={{ fontWeight: 700, textAlign: 'right', minWidth: 88, whiteSpace: 'nowrap' }}>
+                        <TableSortLabel
+                          active={ordersSortBy === 'pnl'}
+                          direction={ordersSortBy === 'pnl' ? ordersSortDir : 'desc'}
+                          onClick={() => handleSortOrders('pnl')}
+                        >
+                          P/L &amp; HOLD
+                        </TableSortLabel>
+                      </TableCell>
+                      <TableCell sx={{ fontWeight: 700, textAlign: 'right', minWidth: 82, whiteSpace: 'nowrap' }}>SL / TP</TableCell>
+                      <TableCell sx={{ fontWeight: 700, minWidth: 118, maxWidth: 145 }}>REASON / THESIS</TableCell>
+                      <TableCell sx={{ fontWeight: 700, minWidth: 118, maxWidth: 150, whiteSpace: 'nowrap' }}>
+                        <TableSortLabel
+                          active={ordersSortBy === 'status'}
+                          direction={ordersSortBy === 'status' ? ordersSortDir : 'asc'}
+                          onClick={() => handleSortOrders('status')}
+                        >
+                          STATUS / SOURCE
+                        </TableSortLabel>
+                      </TableCell>
+                      <TableCell
+                        sx={{
+                          fontWeight: 700,
+                          textAlign: 'center',
+                          minWidth: 62,
+                          whiteSpace: 'nowrap',
+                          position: 'sticky',
+                          right: 0,
+                          zIndex: 2,
+                          bgcolor: 'background.paper',
+                          borderLeft: '1px solid',
+                          borderColor: 'divider',
+                        }}
+                      >
+                        ACTION
+                      </TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -1982,188 +2444,292 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                         ord.status === 'SUBMITTED' ||
                         ord.status === 'PENDING' ||
                         ord.status === 'SUBMITTED_PAPER_SIM';
-                      const isSell = (ord.order_side || ord.side) === 'SELL';
-                      const hasPnl = Boolean(ord.cost_price) && ord.realized_pnl_usd !== null && ord.realized_pnl_usd !== undefined;
-                      const isGain = hasPnl && Number(ord.realized_pnl_usd) >= 0;
+                      const sideUpper = String(ord.order_side || ord.side || 'BUY').toUpperCase();
+                      const isSell = sideUpper === 'SELL';
+                      const hasGrossPnl = ord.realized_pnl_usd !== null && ord.realized_pnl_usd !== undefined;
+                      const hasNetPnl = ord.net_realized_pnl_usd !== null && ord.net_realized_pnl_usd !== undefined;
+                      const hasPnl = Boolean(ord.is_closed_roundtrip) && ord.cost_price != null && hasGrossPnl;
+                      const displayPnlVal = hasNetPnl ? Number(ord.net_realized_pnl_usd) : Number(ord.realized_pnl_usd || 0);
+                      const displayPnlPct = hasNetPnl ? Number(ord.net_realized_pnl_pct || 0) : Number(ord.realized_pnl_pct || 0);
+                      const pnlTone = getPnlTone(hasPnl ? displayPnlVal : null);
+                      const relTime = formatRelativeOrderTime(ord.created_at);
+                      const sourceMeta = formatShortSource(ord.source);
+                      const refList = splitOrderRefs(ord.buy_order_ref);
+                      const targetRefSide = resolveRefTargetSide(sideUpper);
+                      const modeLabel = String(ord.trading_mode || 'DAY').toUpperCase();
+                      const rawLimitPriceVal = Number(ord.entry_price || ord.price || 0);
+                      const dealtAvgVal = Number(ord.dealt_avg_price || 0);
+                      const orderPriceVal = rawLimitPriceVal > 0 ? rawLimitPriceVal : dealtAvgVal;
+                      const notionalVal = ord.notional_usd != null
+                        ? Number(ord.notional_usd)
+                        : ((dealtAvgVal > 0 ? dealtAvgVal : orderPriceVal) * Number(ord.quantity || 0));
+                      const tifLabel = String(ord.time_in_force || '').toUpperCase();
+                      const orderKindLabel = dealtAvgVal > 0 && rawLimitPriceVal <= 0 ? 'MKT' : (tifLabel && tifLabel !== 'DAY' ? `LMT ${tifLabel}` : 'LMT');
+                      const hideSlTp = isSell || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-');
+                      const hasSl = !hideSlTp && Number(ord.stop_loss_price || 0) > 0;
+                      const hasTp = !hideSlTp && Number(ord.take_profit_price || 0) > 0;
 
                       return (
-                        <TableRow key={ord.client_order_id || ord.id || oIdx} hover>
-                          <TableCell sx={{ fontWeight: 600, fontFamily: 'monospace' }}>
-                            {ord.order_id || ord.client_order_id?.substring(0, 8)}
-                          </TableCell>
-                          <TableCell sx={{ fontWeight: 700 }}>
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                              <span>{ord.symbol}</span>
-                              <Tooltip title={`Open K-Line Chart for ${ord.symbol}`}>
-                                <IconButton
-                                  size="small"
-                                  onClick={() => handleOpenChart(ord.symbol, ord.entry_price || ord.price)}
-                                  sx={{ p: 0.25, color: 'primary.main', opacity: 0.7, '&:hover': { opacity: 1 } }}
-                                >
-                                  <ShowChartIcon sx={{ fontSize: 16 }} />
-                                </IconButton>
-                              </Tooltip>
-                            </Box>
-                          </TableCell>
-                          <TableCell sx={{ minWidth: 280, width: 320, maxWidth: 320, whiteSpace: 'normal', wordBreak: 'break-word' }}>
-                            {(() => {
-                              const orderSource = (ord.source || 'AGENT_PIPELINE').toUpperCase();
-                              const isBroker = orderSource === 'BROKER_IMPORT';
-                              const isAgent = orderSource === 'AGENT_PIPELINE';
-                              return (
-                                <Chip
-                                  label={orderSource}
-                                  size="small"
-                                  data-testid={`order-source-badge-${orderSource}`}
-                                  sx={{
-                                    height: 'auto',
-                                    maxWidth: '100%',
-                                    py: 0.35,
-                                    fontWeight: 700,
-                                    fontSize: '0.68rem',
-                                    borderRadius: 1.5,
-                                    '& .MuiChip-label': {
-                                      display: 'block',
-                                      whiteSpace: 'normal',
-                                      overflowWrap: 'anywhere',
-                                      wordBreak: 'break-word',
-                                      lineHeight: 1.3,
-                                      textAlign: 'left',
-                                    },
-                                    bgcolor: isAgent
-                                      ? sneatTokens.primary.soft
-                                      : isBroker
-                                      ? sneatTokens.warning.soft
-                                      : sneatTokens.secondary.soft,
-                                    color: isAgent
-                                      ? sneatTokens.primary.main
-                                      : isBroker
-                                      ? sneatTokens.warning.main
-                                      : sneatTokens.secondary.main,
-                                  }}
-                                />
-                              );
-                            })()}
-                          </TableCell>
-                          <TableCell>
-                            <Chip
-                              label={ord.order_side || ord.side || 'BUY'}
-                              size="small"
-                              sx={{
-                                fontWeight: 700,
-                                bgcolor: isSell ? sneatTokens.error.soft : sneatTokens.success.soft,
-                                color: isSell ? sneatTokens.error.main : sneatTokens.success.main,
-                              }}
-                            />
-                          </TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>
-                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
-                              <span>{ord.quantity} shares</span>
-                              {Number(ord.dealt_qty || 0) > 0 && (
-                                <Typography
-                                  variant="caption"
-                                  data-testid="order-dealt-qty"
-                                  sx={{ fontSize: '0.7rem', color: 'success.main', fontWeight: 600 }}
-                                >
-                                  Filled: {ord.dealt_qty} / {ord.quantity}
+                        <TableRow
+                          key={ord.client_order_id || ord.id || oIdx}
+                          hover
+                          onClick={() => setThesisModalOrder(ord)}
+                          sx={{ cursor: 'pointer' }}
+                        >
+                          {/* 1. ORDER / TIME */}
+                          <TableCell sx={{ fontSize: '0.75rem', whiteSpace: 'nowrap' }}>
+                            <Tooltip title={relTime.full} placement="top">
+                              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.2 }}>
+                                <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.primary', fontSize: '0.74rem' }}>
+                                  {relTime.relative}
                                 </Typography>
-                              )}
+                                <Typography variant="caption" sx={{ fontFamily: 'monospace', color: 'text.secondary', fontSize: '0.68rem' }}>
+                                  {ord.order_id || ord.client_order_id?.substring(0, 8)}
+                                </Typography>
+                              </Box>
+                            </Tooltip>
+                          </TableCell>
+
+                          {/* 2. SYMBOL (Sticky Left) */}
+                          <TableCell
+                            sx={{
+                              fontWeight: 700,
+                              position: 'sticky',
+                              left: 0,
+                              zIndex: 1,
+                              bgcolor: 'background.paper',
+                              borderRight: '1px solid',
+                              borderColor: 'divider',
+                            }}
+                          >
+                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.35 }}>
+                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4 }}>
+                                <span>{ord.symbol}</span>
+                                <Tooltip title={`Open K-Line Chart for ${ord.symbol}`}>
+                                  <IconButton
+                                    size="small"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenChart(ord.symbol, ord.entry_price || ord.price);
+                                    }}
+                                    sx={{ p: 0.2, color: 'primary.main', opacity: 0.75, '&:hover': { opacity: 1 } }}
+                                  >
+                                    <ShowChartIcon sx={{ fontSize: 15 }} />
+                                  </IconButton>
+                                </Tooltip>
+                              </Box>
+                              <Chip
+                                label={modeLabel}
+                                size="small"
+                                variant="outlined"
+                                sx={{
+                                  height: 17,
+                                  fontSize: '0.62rem',
+                                  fontWeight: 700,
+                                  alignSelf: 'flex-start',
+                                  color: modeLabel === 'SWING' ? sneatTokens.info.main : sneatTokens.primary.main,
+                                  borderColor: modeLabel === 'SWING' ? sneatTokens.info.main : sneatTokens.primary.main,
+                                }}
+                              />
                             </Box>
                           </TableCell>
-                          {/* ORDER PRICE (with Cost Price & Buy Ref for SELL orders) */}
-                          <TableCell sx={{ minWidth: 150 }}>
-                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+
+                          {/* 3. SIDE / QTY */}
+                          <TableCell sx={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.3 }}>
                               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                                 <Chip
-                                  label={`${isSell ? 'SELL LIMIT' : 'BUY LIMIT'}: $${Number(ord.entry_price || ord.dealt_avg_price || ord.price || 0).toFixed(2)}`}
+                                  label={sideUpper}
                                   size="small"
-                                  variant="outlined"
                                   sx={{
+                                    height: 20,
+                                    fontSize: '0.68rem',
                                     fontWeight: 700,
-                                    fontSize: '0.72rem',
-                                    borderColor: isSell ? sneatTokens.error.main : sneatTokens.success.main,
+                                    bgcolor: isSell ? sneatTokens.error.soft : sneatTokens.success.soft,
                                     color: isSell ? sneatTokens.error.main : sneatTokens.success.main,
                                   }}
                                 />
+                                <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>
+                                  {ord.quantity} sh
+                                </Typography>
                               </Box>
-                              {Number(ord.dealt_avg_price || 0) > 0 && (
+                              <Typography variant="caption" sx={{ fontSize: '0.68rem', color: 'text.secondary' }}>
+                                {notionalVal > 0 ? `$${notionalVal.toFixed(2)}` : '-'}
+                                {Number(ord.dealt_qty || 0) > 0 && Number(ord.dealt_qty) < Number(ord.quantity || 0) && (
+                                  <Box component="span" data-testid="order-dealt-qty" sx={{ ml: 0.5, color: 'warning.main', fontWeight: 600 }}>
+                                    ({ord.dealt_qty}/{ord.quantity})
+                                  </Box>
+                                )}
+                                {Number(ord.dealt_qty || 0) > 0 && Number(ord.dealt_qty) >= Number(ord.quantity || 0) && (
+                                  <Box component="span" data-testid="order-dealt-qty" sx={{ ml: 0.5, color: 'success.main', fontWeight: 600 }}>
+                                    (Filled)
+                                  </Box>
+                                )}
+                              </Typography>
+                            </Box>
+                          </TableCell>
+
+                          {/* 4. ORDER / EXEC PRICE (with Cost & split Ref for BOTH LONG sell and SHORT cover) */}
+                          <TableCell sx={{ textAlign: 'right', minWidth: 124 }}>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.3 }}>
+                              <Chip
+                                label={`${orderKindLabel}: $${orderPriceVal.toFixed(2)}`}
+                                size="small"
+                                variant="outlined"
+                                sx={{
+                                  height: 21,
+                                  fontWeight: 700,
+                                  fontSize: '0.7rem',
+                                  borderColor: isSell ? sneatTokens.error.main : sneatTokens.success.main,
+                                  color: isSell ? sneatTokens.error.main : sneatTokens.success.main,
+                                }}
+                              />
+                              {dealtAvgVal > 0 && (
                                 <Typography
                                   variant="caption"
                                   data-testid="order-exec-price"
-                                  sx={{ fontSize: '0.72rem', color: 'text.secondary', fontWeight: 600 }}
+                                  sx={{ fontSize: '0.7rem', color: 'text.secondary', fontWeight: 600 }}
                                 >
-                                  Exec: ${Number(ord.dealt_avg_price).toFixed(2)}
+                                  Exec: ${dealtAvgVal.toFixed(2)}
+                                  {ord.slippage_pct !== null && ord.slippage_pct !== undefined && Math.abs(Number(ord.slippage_pct)) > 0 && (
+                                    <Box
+                                      component="span"
+                                      sx={{
+                                        ml: 0.5,
+                                        color: Math.abs(Number(ord.slippage_pct)) >= 0.5 ? 'warning.main' : 'text.secondary',
+                                      }}
+                                    >
+                                      ({Number(ord.slippage_pct) > 0 ? '+' : ''}{Number(ord.slippage_pct).toFixed(2)}%)
+                                    </Box>
+                                  )}
                                 </Typography>
                               )}
-                              {isSell && (
-                                <Box sx={{ fontSize: '0.72rem', color: 'text.secondary', display: 'flex', flexDirection: 'column', gap: 0.25 }}>
-                                  <span>Cost: {ord.cost_price ? `$${Number(ord.cost_price).toFixed(2)}` : 'N/A'}</span>
-                                  {ord.buy_order_ref && (
-                                    <Tooltip title={`Click to filter and view linked buy order #${ord.buy_order_ref}`}>
-                                      <Box
-                                        component="span"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleFilterByOrderRef(ord.buy_order_ref, 'BUY');
-                                        }}
-                                        sx={{
-                                          fontSize: '0.68rem',
-                                          color: 'primary.main',
-                                          cursor: 'pointer',
-                                          textDecoration: 'underline',
-                                          fontWeight: 600,
-                                          display: 'inline-flex',
-                                          alignItems: 'center',
-                                          gap: 0.25,
-                                          '&:hover': { color: 'primary.dark' },
-                                        }}
-                                      >
-                                        Ref: {ord.buy_order_ref}
-                                      </Box>
-                                    </Tooltip>
+                              {(isSell || ord.cost_price || refList.length > 0) && (
+                                <Box sx={{ fontSize: '0.68rem', color: 'text.secondary', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.2 }}>
+                                  {(isSell || ord.cost_price != null) && (
+                                    <span>Cost: {ord.cost_price != null ? `$${Number(ord.cost_price).toFixed(2)}` : 'N/A'}</span>
+                                  )}
+                                  {refList.length > 0 && (
+                                    <Box sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 0.5 }}>
+                                      <span>Ref:</span>
+                                      {refList.map((refId) => (
+                                        <Tooltip key={refId} title={`Filter ${targetRefSide} order #${refId}`}>
+                                          <Box
+                                            component="span"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleFilterByOrderRef(refId, targetRefSide);
+                                            }}
+                                            sx={{
+                                              color: 'primary.main',
+                                              cursor: 'pointer',
+                                              textDecoration: 'underline',
+                                              fontFamily: 'monospace',
+                                              fontWeight: 600,
+                                              '&:hover': { color: 'primary.dark' },
+                                            }}
+                                          >
+                                            {refId}
+                                          </Box>
+                                        </Tooltip>
+                                      ))}
+                                    </Box>
                                   )}
                                 </Box>
                               )}
                             </Box>
                           </TableCell>
-                          {/* Dedicated P/L Column (AC 7) */}
-                          <TableCell sx={{ minWidth: 120 }}>
+
+                          {/* 5. P/L & HOLD (Net P/L + Gross/Fee Tooltip + neutral $0.00) */}
+                          <TableCell sx={{ textAlign: 'right', minWidth: 88 }}>
                             {hasPnl ? (
-                              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
-                                <Chip
-                                  label={`${isGain ? '+' : ''}$${Number(ord.realized_pnl_usd).toFixed(2)}`}
-                                  size="small"
-                                  sx={{
-                                    fontWeight: 700,
-                                    fontSize: '0.75rem',
-                                    bgcolor: isGain ? sneatTokens.success.soft : sneatTokens.error.soft,
-                                    color: isGain ? sneatTokens.success.main : sneatTokens.error.main,
-                                    alignSelf: 'flex-start',
-                                  }}
-                                />
-                                <Typography variant="caption" sx={{ fontSize: '0.7rem', fontWeight: 600, color: isGain ? 'success.main' : 'error.main' }}>
-                                  {isGain ? '+' : ''}{Number(ord.realized_pnl_pct || 0).toFixed(2)}%
-                                </Typography>
-                              </Box>
+                              <Tooltip
+                                title={
+                                  hasNetPnl
+                                    ? `Gross: ${Number(ord.realized_pnl_usd) < 0 ? '-' : Number(ord.realized_pnl_usd) > 0 ? '+' : ''}$${Math.abs(Number(ord.realized_pnl_usd)).toFixed(2)} | Fee: -$${Math.abs(Number(ord.fees_usd || 0)).toFixed(2)} | Net: ${displayPnlVal < 0 ? '-' : displayPnlVal > 0 ? '+' : ''}$${Math.abs(displayPnlVal).toFixed(2)}`
+                                    : `Gross P/L (unfilled / no fee applied)`
+                                }
+                              >
+                                <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.2 }}>
+                                  <Chip
+                                    label={`${displayPnlVal < 0 ? '-' : displayPnlVal > 0 ? '+' : ''}$${Math.abs(displayPnlVal).toFixed(2)}`}
+                                    size="small"
+                                    sx={{
+                                      height: 21,
+                                      fontWeight: 700,
+                                      fontSize: '0.72rem',
+                                      bgcolor:
+                                        pnlTone === 'gain'
+                                          ? sneatTokens.success.soft
+                                          : pnlTone === 'loss'
+                                          ? sneatTokens.error.soft
+                                          : 'action.selected',
+                                      color:
+                                        pnlTone === 'gain'
+                                          ? sneatTokens.success.main
+                                          : pnlTone === 'loss'
+                                          ? sneatTokens.error.main
+                                          : 'text.secondary',
+                                    }}
+                                  />
+                                  <Typography
+                                    variant="caption"
+                                    sx={{
+                                      fontSize: '0.68rem',
+                                      fontWeight: 600,
+                                      color:
+                                        pnlTone === 'gain'
+                                          ? 'success.main'
+                                          : pnlTone === 'loss'
+                                          ? 'error.main'
+                                          : 'text.secondary',
+                                    }}
+                                  >
+                                    {displayPnlPct > 0 ? '+' : ''}{displayPnlPct.toFixed(2)}%{hasNetPnl ? ' net' : ''}
+                                  </Typography>
+                                  {ord.hold_duration && ord.hold_duration !== 'N/A' && (
+                                    <Typography variant="caption" sx={{ fontSize: '0.65rem', color: 'text.secondary' }}>
+                                      Hold: {ord.hold_duration}
+                                    </Typography>
+                                  )}
+                                </Box>
+                              </Tooltip>
                             ) : (
                               <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500 }}>
-                                {isSell ? '$0.00 (0.00%)' : '-'}
+                                {isSell ? '—' : '-'}
                               </Typography>
                             )}
                           </TableCell>
-                          {/* REASON / THESIS */}
-                          <TableCell sx={{ maxWidth: 220 }}>
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+
+                          {/* 6. SL / TP (Combined) */}
+                          <TableCell sx={{ textAlign: 'right', whiteSpace: 'nowrap', fontSize: '0.72rem' }}>
+                            {hasSl || hasTp ? (
+                              <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.15 }}>
+                                <Typography variant="caption" sx={{ fontWeight: 600, color: hasSl ? 'error.main' : 'text.secondary', fontSize: '0.71rem' }}>
+                                  SL: {hasSl ? `$${Number(ord.stop_loss_price).toFixed(2)}` : '—'}
+                                </Typography>
+                                <Typography variant="caption" sx={{ fontWeight: 600, color: hasTp ? 'success.main' : 'text.secondary', fontSize: '0.71rem' }}>
+                                  TP: {hasTp ? `$${Number(ord.take_profit_price).toFixed(2)}` : '—'}
+                                </Typography>
+                              </Box>
+                            ) : (
+                              <Typography variant="caption" sx={{ color: 'text.secondary' }}>—</Typography>
+                            )}
+                          </TableCell>
+
+                          {/* 7. REASON / THESIS */}
+                          <TableCell sx={{ maxWidth: 145 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4 }}>
                               <Tooltip title={ord.thesis || ord.message || 'Audit record'}>
                                 <Typography
                                   variant="body2"
                                   sx={{
-                                    fontSize: '0.75rem',
+                                    fontSize: '0.74rem',
                                     fontWeight: 500,
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
                                     whiteSpace: 'nowrap',
-                                    maxWidth: 180,
+                                    maxWidth: 112,
                                     color: 'text.primary',
                                   }}
                                 >
@@ -2173,44 +2739,88 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                               <Tooltip title="View full deliberation & thesis breakdown">
                                 <IconButton
                                   size="small"
-                                  onClick={() => setThesisModalOrder(ord)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setThesisModalOrder(ord);
+                                  }}
                                   sx={{ p: 0.25, color: sneatTokens.primary.main }}
                                 >
-                                  <InfoOutlinedIcon sx={{ fontSize: 16 }} />
+                                  <InfoOutlinedIcon sx={{ fontSize: 15 }} />
                                 </IconButton>
                               </Tooltip>
                             </Box>
                           </TableCell>
-                          <TableCell sx={{ color: (ord.order_side === 'SELL' || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-') || Number(ord.stop_loss_price || 0) <= 0) ? 'text.secondary' : 'error.main', fontWeight: 600 }}>
-                            {(ord.order_side === 'SELL' || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-') || Number(ord.stop_loss_price || 0) <= 0)
-                              ? '—'
-                              : `$${Number(ord.stop_loss_price).toFixed(2)}`}
+
+                          {/* 8. STATUS / SOURCE (Compact wrapping chip + tooltip) */}
+                          <TableCell sx={{ minWidth: 120, maxWidth: 145, whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.35 }}>
+                              <Chip
+                                label={ord.status || 'SUBMITTED'}
+                                size="small"
+                                color={
+                                  ord.status?.includes('REJECT')
+                                    ? 'error'
+                                    : ord.status === 'CANCELLED'
+                                    ? 'default'
+                                    : ord.status === 'FILLED'
+                                    ? 'success'
+                                    : 'warning'
+                                }
+                                sx={{ height: 20, fontSize: '0.67rem', fontWeight: 700 }}
+                              />
+                              <Tooltip title={`Source: ${sourceMeta.orderSource}${ord.exit_trigger ? ` • Trigger: ${ord.exit_trigger}` : ''}`}>
+                                <Chip
+                                  label={sourceMeta.shortLabel}
+                                  size="small"
+                                  data-testid={`order-source-badge-${sourceMeta.orderSource}`}
+                                  sx={{
+                                    height: 'auto',
+                                    maxWidth: 132,
+                                    py: 0.2,
+                                    fontWeight: 700,
+                                    fontSize: '0.64rem',
+                                    borderRadius: 1.5,
+                                    '& .MuiChip-label': {
+                                      display: 'block',
+                                      whiteSpace: 'normal',
+                                      overflowWrap: 'anywhere',
+                                      wordBreak: 'break-word',
+                                      lineHeight: 1.25,
+                                      textAlign: 'left',
+                                    },
+                                    bgcolor: sourceMeta.isAgent
+                                      ? sneatTokens.primary.soft
+                                      : sourceMeta.isBroker
+                                      ? sneatTokens.warning.soft
+                                      : sneatTokens.secondary.soft,
+                                    color: sourceMeta.isAgent
+                                      ? sneatTokens.primary.main
+                                      : sourceMeta.isBroker
+                                      ? sneatTokens.warning.main
+                                      : sneatTokens.secondary.main,
+                                  }}
+                                />
+                              </Tooltip>
+                              {ord.exit_trigger && (
+                                <Typography variant="caption" sx={{ fontSize: '0.62rem', color: 'text.secondary', fontWeight: 600 }}>
+                                  {ord.exit_trigger}
+                                </Typography>
+                              )}
+                            </Box>
                           </TableCell>
-                          <TableCell sx={{ color: (ord.order_side === 'SELL' || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-') || Number(ord.take_profit_price || 0) <= 0) ? 'text.secondary' : 'success.main', fontWeight: 600 }}>
-                            {(ord.order_side === 'SELL' || String(ord.source || '').startsWith('EXIT_') || String(ord.client_order_id || '').startsWith('EXIT-') || Number(ord.take_profit_price || 0) <= 0)
-                              ? '—'
-                              : `$${Number(ord.take_profit_price).toFixed(2)}`}
-                          </TableCell>
-                          <TableCell>
-                            <Chip
-                              label={ord.status || 'SUBMITTED'}
-                              size="small"
-                              color={
-                                ord.status?.includes('REJECT')
-                                  ? 'error'
-                                  : ord.status === 'CANCELLED'
-                                  ? 'default'
-                                  : ord.status === 'FILLED'
-                                  ? 'success'
-                                  : 'warning'
-                              }
-                              sx={{ fontWeight: 600 }}
-                            />
-                          </TableCell>
-                          <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary' }}>
-                            {formatOrderTimestamp(ord.created_at)}
-                          </TableCell>
-                          <TableCell sx={{ textAlign: 'center' }}>
+
+                          {/* 9. ACTION (Sticky Right) */}
+                          <TableCell
+                            sx={{
+                              textAlign: 'center',
+                              position: 'sticky',
+                              right: 0,
+                              zIndex: 1,
+                              bgcolor: 'background.paper',
+                              borderLeft: '1px solid',
+                              borderColor: 'divider',
+                            }}
+                          >
                             {isCancellable ? (
                               <Button
                                 size="small"
@@ -2218,12 +2828,15 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                                 color="error"
                                 id={`btn-cancel-order-${orderKey}`}
                                 disabled={cancellingOrder === orderKey}
-                                onClick={() => handleCancelOrder(orderKey)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCancelOrder(orderKey);
+                                }}
                                 sx={{
-                                  fontSize: '0.72rem',
-                                  py: 0.25,
-                                  px: 1,
-                                  minWidth: 64,
+                                  fontSize: '0.7rem',
+                                  py: 0.2,
+                                  px: 0.9,
+                                  minWidth: 58,
                                   borderRadius: 1.5,
                                   textTransform: 'none',
                                   fontWeight: 600,
@@ -2257,13 +2870,11 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                 showLastButton
                 onPageChange={(event, newPage) => {
                   setOrdersPage(newPage);
-                  fetchOrders(newPage, rowsPerPage, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
                 }}
                 onRowsPerPageChange={(event) => {
                   const newLimit = parseInt(event.target.value, 10);
                   setRowsPerPage(newLimit);
                   setOrdersPage(0);
-                  fetchOrders(0, newLimit, ordersFilter, ordersSearch, ordersSideFilter, ordersQtyFilter, ordersPnlFilter, ordersStatusFilter);
                 }}
                 labelRowsPerPage="Rows per page:"
                 labelDisplayedRows={({ from, to, count }) => `${from}–${to} of ${count !== -1 ? count : `more than ${to}`}`}
@@ -2376,26 +2987,45 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     )}
                   </Typography>
                 </div>
-                {thesisModalOrder.cost_price && (
+                {thesisModalOrder.cost_price != null && (
                   <div>
                     <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
-                      Cost Basis (Buy Ref)
+                      {resolveRefTargetSide(thesisModalOrder.order_side || thesisModalOrder.side) === 'SELL'
+                        ? 'Cost Basis (Short Entry Ref)'
+                        : 'Cost Basis (Buy Ref)'}
                     </Typography>
                     <Typography variant="body2" sx={{ fontWeight: 700 }}>
                       ${Number(thesisModalOrder.cost_price).toFixed(2)}
                     </Typography>
                   </div>
                 )}
-                {thesisModalOrder.cost_price && (
-                  <div>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
-                      Realized P&L
-                    </Typography>
-                    <Typography variant="body2" sx={{ fontWeight: 700, color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? sneatTokens.success.main : sneatTokens.error.main }}>
-                      {Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)
-                    </Typography>
-                  </div>
-                )}
+                {thesisModalOrder.cost_price != null && (() => {
+                  const hasModalNet = thesisModalOrder.net_realized_pnl_usd !== null && thesisModalOrder.net_realized_pnl_usd !== undefined;
+                  const mVal = hasModalNet ? Number(thesisModalOrder.net_realized_pnl_usd) : Number(thesisModalOrder.realized_pnl_usd || 0);
+                  const mPct = hasModalNet ? Number(thesisModalOrder.net_realized_pnl_pct || 0) : Number(thesisModalOrder.realized_pnl_pct || 0);
+                  const mTone = getPnlTone(mVal);
+                  return (
+                    <div>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', fontWeight: 600 }}>
+                        {hasModalNet ? 'Net P&L (After Fees)' : 'Realized P&L'}
+                      </Typography>
+                      <Typography
+                        variant="body2"
+                        sx={{
+                          fontWeight: 700,
+                          color: mTone === 'gain' ? sneatTokens.success.main : mTone === 'loss' ? sneatTokens.error.main : 'text.secondary',
+                        }}
+                      >
+                        {mVal < 0 ? '-' : mVal > 0 ? '+' : ''}${Math.abs(mVal).toFixed(2)} ({mPct > 0 ? '+' : ''}{mPct.toFixed(2)}%)
+                      </Typography>
+                      {hasModalNet && (
+                        <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.68rem' }}>
+                          Gross {Number(thesisModalOrder.realized_pnl_usd || 0) < 0 ? '-' : Number(thesisModalOrder.realized_pnl_usd || 0) > 0 ? '+' : ''}${Math.abs(Number(thesisModalOrder.realized_pnl_usd || 0)).toFixed(2)} · Fee -${Math.abs(Number(thesisModalOrder.fees_usd || 0)).toFixed(2)}
+                        </Typography>
+                      )}
+                    </div>
+                  );
+                })()}
               </Box>
 
               {/* Technical Diagnostics (Collapsible Accordion) */}
@@ -2511,34 +3141,54 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                         </Link>
                       </Tooltip>
                     </div>
-                    <div>Execution Status: <strong>{thesisModalOrder.status}</strong> @ <strong>${Number(thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}</strong> ({thesisModalOrder.quantity} shares)</div>
-                    {thesisModalOrder.cost_price && (
-                      <div>Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | Realized P&L: <strong style={{ color: Number(thesisModalOrder.realized_pnl_usd) >= 0 ? 'var(--mm-gain)' : 'var(--mm-loss)' }}>{Number(thesisModalOrder.realized_pnl_usd) >= 0 ? '+' : ''}${Number(thesisModalOrder.realized_pnl_usd).toFixed(2)} ({Number(thesisModalOrder.realized_pnl_pct || 0).toFixed(2)}%)</strong></div>
-                    )}
-                    {thesisModalOrder.buy_order_ref && (
-                      <div>
-                        Linked Buy Reference:{' '}
-                        <Tooltip title={`Click to filter table and show linked buy order #${thesisModalOrder.buy_order_ref}`}>
-                          <Link
-                            component="button"
-                            variant="body2"
-                            onClick={() => handleFilterByOrderRef(thesisModalOrder.buy_order_ref, 'BUY')}
-                            sx={{
-                              fontFamily: 'monospace',
-                              fontWeight: 700,
-                              fontSize: '0.75rem',
-                              color: 'primary.main',
-                              textDecoration: 'underline',
-                              cursor: 'pointer',
-                              verticalAlign: 'baseline',
-                              p: 0,
-                            }}
-                          >
-                            {thesisModalOrder.buy_order_ref}
-                          </Link>
-                        </Tooltip>
-                      </div>
-                    )}
+                    <div>Execution Status: <strong>{thesisModalOrder.status}</strong> @ <strong>${Number(thesisModalOrder.executed_price || thesisModalOrder.dealt_avg_price || thesisModalOrder.entry_price || thesisModalOrder.price || 0).toFixed(2)}</strong> ({thesisModalOrder.quantity} shares)</div>
+                    {thesisModalOrder.cost_price != null && (() => {
+                      const hasModalNet = thesisModalOrder.net_realized_pnl_usd !== null && thesisModalOrder.net_realized_pnl_usd !== undefined;
+                      const mPnlVal = hasModalNet ? Number(thesisModalOrder.net_realized_pnl_usd) : Number(thesisModalOrder.realized_pnl_usd || 0);
+                      const mPnlPct = hasModalNet ? Number(thesisModalOrder.net_realized_pnl_pct || 0) : Number(thesisModalOrder.realized_pnl_pct || 0);
+                      const mTone = getPnlTone(mPnlVal);
+                      const mColor = mTone === 'gain' ? 'var(--mm-gain)' : mTone === 'loss' ? 'var(--mm-loss)' : 'inherit';
+                      return (
+                        <div>
+                          Cost Basis: <strong>${Number(thesisModalOrder.cost_price).toFixed(2)}</strong> | {hasModalNet ? 'Net P&L' : 'Realized P&L'}:{' '}
+                          <strong style={{ color: mColor }}>
+                            {mPnlVal < 0 ? '-' : mPnlVal > 0 ? '+' : ''}${Math.abs(mPnlVal).toFixed(2)} ({mPnlPct > 0 ? '+' : ''}{mPnlPct.toFixed(2)}%)
+                          </strong>
+                          {hasModalNet && (
+                            <span> (Gross: {Number(thesisModalOrder.realized_pnl_usd || 0) < 0 ? '-' : Number(thesisModalOrder.realized_pnl_usd || 0) > 0 ? '+' : ''}${Math.abs(Number(thesisModalOrder.realized_pnl_usd || 0)).toFixed(2)}, Fees: -${Math.abs(Number(thesisModalOrder.fees_usd || 0)).toFixed(2)})</span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    {splitOrderRefs(thesisModalOrder.buy_order_ref).length > 0 && (() => {
+                      const modalTargetSide = resolveRefTargetSide(thesisModalOrder.order_side || thesisModalOrder.side);
+                      return (
+                        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
+                          <span>Linked {modalTargetSide === 'SELL' ? 'Short Entry' : 'Buy'} Reference:</span>
+                          {splitOrderRefs(thesisModalOrder.buy_order_ref).map((refId) => (
+                            <Tooltip key={refId} title={`Click to filter table and show linked ${modalTargetSide} order #${refId}`}>
+                              <Link
+                                component="button"
+                                variant="body2"
+                                onClick={() => handleFilterByOrderRef(refId, modalTargetSide)}
+                                sx={{
+                                  fontFamily: 'monospace',
+                                  fontWeight: 700,
+                                  fontSize: '0.75rem',
+                                  color: 'primary.main',
+                                  textDecoration: 'underline',
+                                  cursor: 'pointer',
+                                  verticalAlign: 'baseline',
+                                  p: 0,
+                                }}
+                              >
+                                {refId}
+                              </Link>
+                            </Tooltip>
+                          ))}
+                        </Box>
+                      );
+                    })()}
                     {thesisModalOrder.hold_duration && thesisModalOrder.hold_duration !== 'N/A' && (
                       <div>Holding Duration: <strong>{thesisModalOrder.hold_duration}</strong></div>
                     )}
