@@ -280,11 +280,10 @@ def trigger_kill_switch(caller: str = Depends(authenticate_request)):
     return result
 
 
-@router.get("/positions")
-def get_positions(caller: str = Depends(authenticate_request)):
+def _build_positions_response(caller: str, force_refresh: bool = False):
     """Returns open positions with honest gateway connection status and transaction attribution."""
     client = get_moomoo_client()
-    raw_positions = client.query_positions()
+    raw_positions = client.query_positions(force_refresh=force_refresh)
     opend_status = client.get_connection_status()
     pos_meta = client.get_positions_meta() if hasattr(client, "get_positions_meta") else {}
 
@@ -327,6 +326,12 @@ def get_positions(caller: str = Depends(authenticate_request)):
         "last_good_at": pos_meta.get("last_good_at"),
         "positions": enriched_positions
     }
+
+
+@router.get("/positions")
+def get_positions(caller: str = Depends(authenticate_request)):
+    """Returns open positions with honest gateway connection status and transaction attribution."""
+    return _build_positions_response(caller=caller, force_refresh=False)
 
 
 @router.get("/accounts")
