@@ -961,4 +961,30 @@ TRADING_MODE=DAY      # Options: DAY (Default Intraday) | SWING (Multi-Day Swing
 3. **Isolated Mock / Sandbox Broker Execution:**
    - Any `BUY` or `SELL` order testing in Beta MUST execute against an isolated in-process mock/sandbox broker (`MockMoomooClient` / `BETA_ISOLATED_BROKER=1`) or a dedicated isolated test container, completely separated from Production `SIMULATE` and `REAL` accounts.
 
+---
+
+## 10. Moomoo OpenD Single Source of Truth Mandate (Guardrails & Live State)
+
+**Mandate Authority:** Requester Directive (Jefri, 2026-12-25)  
+**Governance Scope:** All trading guardrails, position sizing, duplicate-order prevention, and `MAX_CONCURRENT_POSITIONS` enforcement across L2 (Haziq), L3 (Danial), and L4 (Submit / Execution).
+
+### 10.1 Core Rule
+- **Moomoo OpenD is the ONLY source of truth for live account state:**
+  - Open positions MUST come from `MoomooClient.query_positions(force_refresh=True)` (enforced in Danial L3 and Submit L4).
+  - Pending / active BUY orders MUST come from `MoomooClient.query_orders(raise_on_error=True)` (enforced in Haziq L2, Danial L3, and Submit L4).
+  - Always query `query_orders(raise_on_error=True)` **before** `query_positions(force_refresh=True)` so an in-flight fill cannot drop a symbol between calls.
+- **SQLite (`paper_orders`) is historical audit/metadata ONLY:**
+  - Guardrails MUST NEVER count SQLite `paper_orders` rows (`PENDING`, `SUBMITTED`, `PARTIAL`, `WAITING_SUBMIT`, `SUBMITTED_PAPER_SIM`) as active orders or open positions.
+  - Stale rows in SQLite must never block or inflate `MAX_CONCURRENT_POSITIONS`, duplicate-order checks, or pending BUY exposure.
+  - SQLite `paper_orders` may be queried ONLY to enrich metadata that Moomoo OpenD does not store (such as `stop_loss_price` matched strictly by a live Moomoo `order_id`, or `FILLED` exit/SL lookups).
+- **Fail-Closed with Max 3× Retry on OpenD Failure or Malformed Rows:**
+  - Always retry the `query_orders(raise_on_error=True)` → `query_positions(force_refresh=True)` pair up to **3 attempts** on OpenD errors, disconnects, stale flags, or malformed rows.
+  - If all 3 attempts still fail (including corrupted `code` or non-numeric/`bool`/`NaN`/`inf` `qty`), guardrails MUST fail closed with `MAX_CONCURRENT_POSITIONS_UNAVAILABLE` — **never BUY**.
+  - Never silently fall back to SQLite or skip malformed position/order rows inside a guardrail check.
+- **Exact Side & Status Filtering:**
+  - Only exact `trd_side == "BUY"` rows in non-terminal statuses (`WAITING_SUBMIT`, `SUBMITTING`, `SUBMITTED`, `FILLED_PART`, `UNKNOWN`) count as live pending BUY orders.
+  - `UNKNOWN` status MUST be treated as pending (fail-closed) with a warning log.
+  - Terminal statuses (`FILLED_ALL`, `CANCELLED_*`, `FAILED`, `DELETED`, `DISABLED`, `EXPIRED`), `SELL`, and `BUY_BACK` orders MUST be ignored.
+
+
 

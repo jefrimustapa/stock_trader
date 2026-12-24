@@ -44,6 +44,9 @@ class _FakeMoomooClient:
     def query_positions(self):
         return []
 
+    def query_orders(self, raise_on_error: bool = False):
+        return []
+
     def submit_order(self, order_req_data):
         self.submitted.append(order_req_data)
         return {

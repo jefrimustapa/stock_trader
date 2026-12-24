@@ -2375,13 +2375,151 @@ class AgentPipeline:
     # =========================================================================
     # L2: Haziq (Portfolio & Strategy Lead)
     # =========================================================================
+    _LIVE_PENDING_ORDER_STATUSES = frozenset({
+        "WAITING_SUBMIT",
+        "SUBMITTING",
+        "SUBMITTED",
+        "FILLED_PART",
+        "UNKNOWN",
+    })
+
+    def _fetch_live_pending_buy_orders(self, client: Any) -> List[Dict[str, Any]]:
+        """Fetches active non-terminal BUY orders strictly from Moomoo OpenD (fail-closed)."""
+        if client is None or not hasattr(client, "query_orders"):
+            raise RuntimeError("broker query_orders unavailable")
+        try:
+            raw_orders = client.query_orders(raise_on_error=True)
+        except TypeError as exc:
+            if "raise_on_error" not in str(exc):
+                raise
+            raw_orders = client.query_orders()
+        if raw_orders is None:
+            raise RuntimeError("broker query_orders returned None")
+        pending_buy_orders: List[Dict[str, Any]] = []
+        for ord_row in raw_orders:
+            if not isinstance(ord_row, dict):
+                raise RuntimeError(f"malformed live order entry (expected dict): {ord_row!r}")
+            trd_side = str(ord_row.get("trd_side") or "").strip().upper()
+            if trd_side != "BUY":
+                continue
+            order_status = str(ord_row.get("order_status") or "").strip().upper()
+            if not order_status:
+                order_status = "UNKNOWN"
+            if order_status not in self._LIVE_PENDING_ORDER_STATUSES:
+                continue
+            if order_status == "UNKNOWN":
+                logger.warning(
+                    "Treating Moomoo order with UNKNOWN status as pending (fail-closed): order_id=%s code=%s",
+                    ord_row.get("order_id"),
+                    ord_row.get("code"),
+                )
+            code = str(ord_row.get("code") or ord_row.get("symbol") or "").strip().upper()
+            if not code:
+                raise RuntimeError(f"malformed live pending BUY order missing symbol/code: {ord_row!r}")
+            raw_qty = ord_row.get("qty", 0)
+            raw_dealt = ord_row.get("dealt_qty", 0)
+            raw_price = ord_row.get("price", 0.0)
+            if isinstance(raw_qty, bool) or isinstance(raw_dealt, bool) or isinstance(raw_price, bool):
+                raise RuntimeError(f"malformed live pending BUY order with bool numeric field: {ord_row!r}")
+            try:
+                qty = float(raw_qty or 0)
+                dealt_qty = float(raw_dealt or 0)
+                price = float(raw_price or 0.0)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(f"malformed live pending BUY order row: {ord_row!r}") from exc
+            if not (math.isfinite(qty) and math.isfinite(dealt_qty) and math.isfinite(price)):
+                raise RuntimeError(f"malformed live pending BUY order with non-finite numeric field: {ord_row!r}")
+            if qty <= 0 or dealt_qty < 0 or price < 0:
+                raise RuntimeError(f"malformed live pending BUY order with invalid qty/dealt_qty/price: {ord_row!r}")
+            remaining_qty = qty - dealt_qty
+            if remaining_qty < 0:
+                raise RuntimeError(f"malformed live pending BUY order with dealt_qty > qty: {ord_row!r}")
+            if remaining_qty == 0:
+                continue
+            pending_buy_orders.append({
+                "order_id": str(ord_row.get("order_id") or "").strip(),
+                "code": code,
+                "order_status": order_status,
+                "remaining_qty": remaining_qty,
+                "price": price,
+            })
+        return pending_buy_orders
+
+    def _fetch_live_positions(self, client: Any) -> List[Dict[str, Any]]:
+        """Fetches live positions strictly from Moomoo OpenD (fail-closed on malformed rows)."""
+        if client is None or not hasattr(client, "query_positions"):
+            raise RuntimeError("broker query_positions unavailable")
+        try:
+            raw_positions = client.query_positions(force_refresh=True)
+        except TypeError as exc:
+            if "force_refresh" not in str(exc):
+                raise
+            raw_positions = client.query_positions()
+        if raw_positions is None:
+            raise RuntimeError("broker query_positions returned None")
+        if getattr(client, "_positions_stale", False) is True:
+            raise RuntimeError("broker positions are stale (OpenD disconnected or query failed)")
+        validated: List[Dict[str, Any]] = []
+        for pos in raw_positions:
+            if not isinstance(pos, dict):
+                raise RuntimeError(f"malformed live position entry (expected dict): {pos!r}")
+            pos_code = str(pos.get("code") or pos.get("symbol") or "").strip().upper()
+            if not pos_code:
+                raise RuntimeError(f"malformed live position missing symbol/code: {pos!r}")
+            raw_qty = pos.get("qty")
+            if raw_qty is None or isinstance(raw_qty, bool):
+                raise RuntimeError(f"malformed live position with null/bool qty: {pos!r}")
+            try:
+                parsed_qty = float(raw_qty)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(f"malformed live position with non-numeric qty: {pos!r}") from exc
+            if not math.isfinite(parsed_qty):
+                raise RuntimeError(f"malformed live position with non-finite qty: {pos!r}")
+            norm_pos = dict(pos)
+            norm_pos["code"] = pos_code
+            norm_pos["qty"] = abs(parsed_qty)
+            validated.append(norm_pos)
+        return validated
+
+    def _fetch_live_broker_state(
+        self,
+        client: Any,
+        max_attempts: int = 3,
+        retry_delay_s: float = 0.05,
+    ) -> tuple:
+        """
+        Fetches live pending BUY orders FIRST, then live positions SECOND,
+        retrying up to max_attempts times on OpenD errors or malformed rows.
+        Raises last RuntimeError/Exception if all attempts fail (fail-closed).
+        """
+        attempts = max(1, int(max_attempts))
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, attempts + 1):
+            try:
+                live_pending_orders = self._fetch_live_pending_buy_orders(client)
+                live_positions = self._fetch_live_positions(client)
+                return live_pending_orders, live_positions
+            except Exception as exc:
+                last_exc = exc
+                logger.warning(
+                    "Moomoo live state fetch attempt %d/%d failed: %s",
+                    attempt,
+                    attempts,
+                    exc,
+                )
+                if attempt < attempts and retry_delay_s > 0:
+                    time_mod.sleep(retry_delay_s)
+        raise RuntimeError(f"Failed after {attempts} attempts: {last_exc}") from last_exc
+
     def _get_existing_symbol_exposure(
         self,
         symbol: str,
         candidate: Dict[str, Any],
         price: float,
+        client: Any = None,
+        live_pending_orders: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, float]:
-        """Computes existing held + pending BUY notional and risk for a symbol."""
+        """Computes existing held + Moomoo live pending BUY notional and risk for a symbol."""
         is_held = bool(candidate.get("is_held"))
         held_qty = abs(int(candidate.get("held_qty") or 0))
         if candidate.get("held_value") is not None:
@@ -2391,46 +2529,99 @@ class AgentPipeline:
         else:
             held_value = 0.0
 
-        pending_buy_value = float(candidate.get("pending_value") or 0.0)
-        pending_buy_risk = float(candidate.get("pending_risk") or 0.0)
+        # Moomoo OpenD is the sole source of truth for live pending BUY exposure
+        pending_buy_value = 0.0
+        pending_buy_risk = 0.0
         held_risk = float(candidate.get("held_risk")) if candidate.get("held_risk") is not None else 0.0
 
-        try:
-            with self._get_connection() as conn:
-                db_pending_value = 0.0
-                db_pending_risk = 0.0
-                pending_rows = conn.execute(
-                    """
-                    SELECT quantity, entry_price, stop_loss_price
-                    FROM paper_orders
-                    WHERE symbol = ? AND order_side = 'BUY' AND status IN ('PENDING', 'SUBMITTED', 'PARTIAL', 'WAITING_SUBMIT', 'SUBMITTED_PAPER_SIM')
-                    """,
-                    (symbol,),
-                ).fetchall()
-                for r in pending_rows:
-                    qty = abs(int(r["quantity"] or 0))
-                    ep = float(r["entry_price"] or 0.0)
-                    sl = float(r["stop_loss_price"] or 0.0)
-                    db_pending_value += qty * ep
-                    db_pending_risk += qty * max(0.0, ep - sl)
-                pending_buy_value = max(pending_buy_value, db_pending_value)
-                pending_buy_risk = max(pending_buy_risk, db_pending_risk)
+        if live_pending_orders is None:
+            resolved_client = client or self.moomoo_client or get_moomoo_client()
+            live_pending_orders, _ = self._fetch_live_broker_state(resolved_client, max_attempts=3)
 
-                if candidate.get("held_risk") is None and is_held and held_qty > 0:
+        norm_symbol = str(symbol or "").strip().upper()
+        broker_pending_value = 0.0
+        broker_pending_risk = 0.0
+        matching_orders = [
+            o for o in live_pending_orders
+            if str(o.get("code") or "").strip().upper() == norm_symbol
+        ]
+        order_ids = [o["order_id"] for o in matching_orders if o.get("order_id")]
+        sl_by_order_id: Dict[str, float] = {}
+        if order_ids:
+            try:
+                with self._get_connection() as conn:
+                    placeholders = ",".join("?" for _ in order_ids)
+                    meta_rows = conn.execute(
+                        f"""
+                        SELECT order_id, stop_loss_price
+                        FROM paper_orders
+                        WHERE order_id IN ({placeholders})
+                          AND UPPER(TRIM(symbol)) = ?
+                          AND order_side = 'BUY'
+                        ORDER BY id DESC
+                        """,
+                        tuple(order_ids) + (norm_symbol,),
+                    ).fetchall()
+                    for row in meta_rows:
+                        oid = str(row["order_id"] or "").strip()
+                        if not oid or oid in sl_by_order_id:
+                            continue
+                        raw_sl = row["stop_loss_price"]
+                        if isinstance(raw_sl, bool):
+                            continue
+                        try:
+                            sl_val = float(raw_sl or 0.0)
+                        except (TypeError, ValueError):
+                            logger.warning("Ignoring malformed SQLite stop_loss_price for order_id=%s: %r", oid, raw_sl)
+                            continue
+                        if math.isfinite(sl_val) and sl_val > 0:
+                            sl_by_order_id[oid] = sl_val
+            except Exception as e:
+                logger.warning("Error reading stop_loss metadata for live orders %s: %s", order_ids, e)
+
+        try:
+            fallback_px = float(price or 0.0)
+            if not math.isfinite(fallback_px) or fallback_px < 0:
+                fallback_px = 0.0
+        except (TypeError, ValueError):
+            fallback_px = 0.0
+
+        for ord_row in matching_orders:
+            rem_qty = float(ord_row.get("remaining_qty") or 0.0)
+            ord_px = float(ord_row.get("price") or 0.0)
+            eff_px = ord_px if (math.isfinite(ord_px) and ord_px > 0) else fallback_px
+            broker_pending_value += rem_qty * eff_px
+            sl_px = sl_by_order_id.get(str(ord_row.get("order_id") or "").strip(), 0.0)
+            if math.isfinite(sl_px) and eff_px > 0 and 0 < sl_px < eff_px:
+                broker_pending_risk += rem_qty * (eff_px - sl_px)
+            elif eff_px > 0:
+                logger.warning(
+                    "No valid SQLite stop_loss metadata (0 < sl < price) for live Moomoo pending BUY order_id=%s (%s); using 3%% conservative risk fallback",
+                    ord_row.get("order_id"),
+                    norm_symbol,
+                )
+                broker_pending_risk += rem_qty * (eff_px * 0.03)
+
+        pending_buy_value = round(broker_pending_value, 2)
+        pending_buy_risk = round(broker_pending_risk, 2)
+
+        try:
+            if candidate.get("held_risk") is None and is_held and held_qty > 0:
+                with self._get_connection() as conn:
                     filled_row = conn.execute(
                         """
                         SELECT stop_loss_price
                         FROM paper_orders
-                        WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
+                        WHERE UPPER(TRIM(symbol)) = ? AND order_side = 'BUY' AND status = 'FILLED'
                         ORDER BY id DESC LIMIT 1
                         """,
-                        (symbol,),
+                        (norm_symbol,),
                     ).fetchone()
                     if filled_row and filled_row["stop_loss_price"]:
                         sl = float(filled_row["stop_loss_price"])
                         held_risk = held_qty * max(0.0, price - sl)
         except Exception as e:
-            logger.warning("Error computing existing exposure for %s: %s", symbol, e)
+            logger.warning("Error computing existing held risk for %s: %s", symbol, e)
 
         return {
             "held_value": round(held_value, 2),
@@ -2565,10 +2756,27 @@ class AgentPipeline:
         if risk_per_share <= 0:
             risk_per_share = 0.05 if price >= 1.0 else min(price, 0.0005)
 
-        # Position Sizing (subtract existing held + pending exposure when scaling in)
+        # Position Sizing (subtract existing held + live Moomoo pending exposure when scaling in)
         is_held = bool(candidate.get("is_held"))
         allow_scale_in = bool(candidate.get("allow_scale_in"))
-        exposure = self._get_existing_symbol_exposure(symbol, candidate, price)
+        try:
+            exposure = self._get_existing_symbol_exposure(symbol, candidate, price)
+        except Exception as exc:
+            logger.warning("Haziq sizing failed closed for %s (Moomoo live orders unavailable): %s", symbol, exc)
+            return {
+                "symbol": symbol,
+                "agent": "Haziq",
+                "passed": False,
+                "action": "SKIP",
+                "allocated_shares": 0,
+                "quantity": 0,
+                "entry_price": price,
+                "stop_loss_price": stop_loss_price,
+                "take_profit_price": None,
+                "risk_amount": 0.0,
+                "position_value": 0.0,
+                "reason": f"MAX_CONCURRENT_POSITIONS_UNAVAILABLE: {exc}",
+            }
         existing_symbol_value = exposure["existing_symbol_value"]
         existing_symbol_risk = exposure["existing_symbol_risk"]
 
@@ -2889,7 +3097,7 @@ class AgentPipeline:
             rejection_reason = "Rule 7 Violation: Duplicate idempotency key"
 
         # Rule 8: Kill-Switch & OpenD Gateway Alive
-        client = get_moomoo_client()
+        client = self.moomoo_client or get_moomoo_client()
         opend_status = client.get_connection_status()
         r8_pass = client.is_connected() or force_simulation
         rule_checks.append({
@@ -2901,29 +3109,59 @@ class AgentPipeline:
             all_passed = False
             rejection_reason = f"Rule 8 Violation: Broker OpenD connection lost ({opend_status})"
 
-        # Active Position Control: Avoid duplicate buys for the same symbol
-        active_order_count = 0
-        active_order_status = None
-        try:
-            with self._get_connection() as conn:
-                row = conn.execute(
-                    "SELECT status FROM paper_orders WHERE symbol = ? AND status IN ('PENDING', 'SUBMITTED', 'PARTIAL', 'WAITING_SUBMIT', 'SUBMITTED_PAPER_SIM', 'FILLED') ORDER BY id DESC LIMIT 1",
-                    (symbol,)
-                ).fetchone()
-                if row:
-                    active_order_count = 1
-                    active_order_status = row["status"]
-        except Exception as e:
-            logger.warning("Error checking active orders for %s: %s", symbol, e)
+        # Combined Single-Counter Exposure & Aggregate Symbol Risk (auto-adjusted by total ceiling)
+        pos_limits = resolve_position_limits(total_ceiling)
+        max_concurrent_positions = int(pos_limits["max_concurrent_positions"])
+        max_pos_pct = float(pos_limits["max_position_equity_pct"])
+        max_pos_pct_label = f"{max_pos_pct * 100.0:.2f}".rstrip("0").rstrip(".")
 
+        # Fetch live Moomoo positions & pending BUY orders ONCE (sole source of truth, fail-closed)
+        open_audit_symbols = set()
+        audit_positions_error = None
+        audit_held_pos_qty = 0.0
+        audit_broker_held_val = 0.0
+        live_pending_orders: List[Dict[str, Any]] = []
+        active_order_status = None
+        norm_symbol = str(symbol or "").strip().upper()
+        # Query live pending BUY orders FIRST, then live positions SECOND with max 3x retry (fail-closed)
+        try:
+            live_pending_orders, live_positions = self._fetch_live_broker_state(client, max_attempts=3)
+            for ord_row in live_pending_orders:
+                p_sym = str(ord_row.get("code") or "").strip().upper()
+                if p_sym:
+                    open_audit_symbols.add(p_sym)
+                    if p_sym == norm_symbol and active_order_status is None:
+                        active_order_status = ord_row.get("order_status") or "PENDING"
+            for pos in live_positions:
+                pos_code = str(pos.get("code") or "").strip().upper()
+                pos_qty = float(pos.get("qty") or 0.0)
+                if pos_code and pos_qty > 0:
+                    if self._is_tradable_position(pos):
+                        open_audit_symbols.add(pos_code)
+                        if pos_code == norm_symbol and active_order_status is None:
+                            active_order_status = "HELD_POSITION"
+                    if pos_code == norm_symbol:
+                        audit_held_pos_qty += pos_qty
+                        audit_broker_held_val += round(pos_qty * price, 2)
+        except Exception as exc:
+            audit_positions_error = f"broker live state query failed: {exc}"
+            logger.warning("Error fetching Moomoo live state during Danial audit (fail-closed): %s", exc)
+
+        # Active Position Control: Avoid duplicate buys using Moomoo OpenD live state only
+        active_order_count = 1 if active_order_status is not None else 0
         allow_scale_in = bool(candidate.get("allow_scale_in"))
-        r_dedup_pass = (active_order_count == 0) or allow_scale_in
-        if allow_scale_in and active_order_count > 0:
+        if audit_positions_error:
+            r_dedup_pass = False
+            dedup_detail = f"MAX_CONCURRENT_POSITIONS_UNAVAILABLE: {audit_positions_error}"
+        elif allow_scale_in and active_order_count > 0:
+            r_dedup_pass = True
             dedup_detail = f"Position addition (scale-in) permitted for existing holding ({active_order_status})"
-        elif r_dedup_pass:
-            dedup_detail = "No active order / open position for this symbol"
+        elif active_order_count == 0:
+            r_dedup_pass = True
+            dedup_detail = "No active Moomoo order / open tradable position for this symbol"
         else:
-            dedup_detail = f"Existing order/position active ({active_order_status}). Repeat buy blocked."
+            r_dedup_pass = False
+            dedup_detail = f"Existing Moomoo order/position active ({active_order_status}). Repeat buy blocked."
 
         rule_checks.append({
             "rule": "Active Position Control (Avoid Duplicate Buys)",
@@ -2932,76 +3170,17 @@ class AgentPipeline:
         })
         if not r_dedup_pass and all_passed:
             all_passed = False
-            rejection_reason = f"Symbol {symbol} already has active order/open position ({active_order_status}). Repeat buy blocked."
+            rejection_reason = (
+                dedup_detail if audit_positions_error
+                else f"Symbol {symbol} already has active Moomoo order/open position ({active_order_status}). Repeat buy blocked."
+            )
 
-        # Combined Single-Counter Exposure & Aggregate Symbol Risk (auto-adjusted by total ceiling)
-        pos_limits = resolve_position_limits(total_ceiling)
-        max_concurrent_positions = int(pos_limits["max_concurrent_positions"])
-        max_pos_pct = float(pos_limits["max_position_equity_pct"])
-        max_pos_pct_label = f"{max_pos_pct * 100.0:.2f}".rstrip("0").rstrip(".")
-
-        # Check auto-adjusted max concurrent open/pending positions (fail-closed on query error)
-        open_audit_symbols = set()
-        audit_positions_error = None
-        audit_held_pos_qty = 0.0
-        audit_broker_held_val = 0.0
-        raw_held_syms = candidate.get("open_tradable_symbols")
-        if isinstance(raw_held_syms, (list, set, tuple)):
-            for s in raw_held_syms:
-                s_clean = str(s or "").strip()
-                if s_clean:
-                    open_audit_symbols.add(s_clean)
-        if hasattr(client, "query_positions"):
-            try:
-                try:
-                    raw_positions = client.query_positions(force_refresh=True) or []
-                except TypeError:
-                    raw_positions = client.query_positions() or []
-                if getattr(client, "_positions_stale", False) is True:
-                    raise RuntimeError("broker positions are stale (OpenD disconnected or query failed)")
-                for pos in raw_positions:
-                    if not isinstance(pos, dict):
-                        continue
-                    pos_code = str(pos.get("code") or pos.get("symbol") or "").strip()
-                    raw_qty = pos.get("qty", 0)
-                    if isinstance(raw_qty, bool):
-                        continue
-                    try:
-                        parsed_qty = float(raw_qty or 0)
-                    except (TypeError, ValueError):
-                        logger.warning("Skipping position with non-numeric qty in Danial audit: %r", raw_qty)
-                        continue
-                    if math.isfinite(parsed_qty) and abs(parsed_qty) > 0 and pos_code:
-                        pos_qty = abs(parsed_qty)
-                        if self._is_tradable_position(pos):
-                            open_audit_symbols.add(pos_code)
-                        if pos_code == symbol:
-                            audit_held_pos_qty += pos_qty
-                            audit_broker_held_val += round(pos_qty * price, 2)
-            except Exception as exc:
-                audit_positions_error = f"broker positions query failed: {exc}"
-                logger.warning("Error querying broker positions during Danial audit (fail-closed): %s", exc)
-        try:
-            with self._get_connection() as conn:
-                pending_rows = conn.execute(
-                    """
-                    SELECT DISTINCT symbol FROM paper_orders
-                    WHERE order_side = 'BUY' AND status IN ('PENDING', 'SUBMITTED', 'PARTIAL', 'WAITING_SUBMIT', 'SUBMITTED_PAPER_SIM')
-                    """
-                ).fetchall()
-                for row in pending_rows:
-                    p_sym = str(row["symbol"] or "").strip()
-                    if p_sym:
-                        open_audit_symbols.add(p_sym)
-        except Exception as exc:
-            audit_positions_error = audit_positions_error or f"pending BUY query failed: {exc}"
-            logger.warning("Error checking pending BUY orders during Danial audit (fail-closed): %s", exc)
         if audit_positions_error:
             r_concurrent_pass = False
-            concurrent_detail = f"MAX_CONCURRENT_POSITIONS check unavailable (fail-closed): {audit_positions_error}"
+            concurrent_detail = f"MAX_CONCURRENT_POSITIONS_UNAVAILABLE: {audit_positions_error}"
             concurrent_reject = concurrent_detail
         else:
-            r_concurrent_pass = (symbol in open_audit_symbols) or (len(open_audit_symbols) < max_concurrent_positions)
+            r_concurrent_pass = (norm_symbol in open_audit_symbols) or (len(open_audit_symbols) < max_concurrent_positions)
             concurrent_detail = (
                 f"Open/pending tradable symbols ({len(open_audit_symbols)}) within ceiling limit ({max_concurrent_positions})"
                 if r_concurrent_pass
@@ -3019,7 +3198,9 @@ class AgentPipeline:
         if not r_concurrent_pass and all_passed:
             all_passed = False
             rejection_reason = concurrent_reject
-        exposure = self._get_existing_symbol_exposure(symbol, candidate, price)
+        exposure = self._get_existing_symbol_exposure(
+            symbol, candidate, price, client=client, live_pending_orders=live_pending_orders
+        )
         existing_symbol_value = exposure["existing_symbol_value"]
         existing_symbol_risk = exposure["existing_symbol_risk"]
         if audit_broker_held_val > float(exposure.get("held_value", 0.0)):
@@ -3034,10 +3215,10 @@ class AgentPipeline:
                         """
                         SELECT entry_price, stop_loss_price
                         FROM paper_orders
-                        WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
+                        WHERE UPPER(TRIM(symbol)) = ? AND order_side = 'BUY' AND status = 'FILLED'
                         ORDER BY id DESC LIMIT 1
                         """,
-                        (symbol,),
+                        (norm_symbol,),
                     ).fetchone()
                 if last_buy and float(last_buy["stop_loss_price"] or 0.0) > 0:
                     sl_px = float(last_buy["stop_loss_price"])
@@ -4165,87 +4346,83 @@ class AgentPipeline:
             max_pos_pct = float(pos_limits["max_position_equity_pct"])
             max_pos_pct_label = f"{max_pos_pct * 100.0:.2f}".rstrip("0").rstrip(".")
 
-            exposure = self._get_existing_symbol_exposure(symbol, candidate, order_req_obj.entry_price)
+            open_tradable_symbols = set()
+            submit_positions_error = None
+            broker_held_val = 0.0
+            live_pending_orders: List[Dict[str, Any]] = []
+            live_positions: List[Dict[str, Any]] = []
+            norm_symbol = str(symbol or "").strip().upper()
+            try:
+                live_pending_orders, live_positions = self._fetch_live_broker_state(client, max_attempts=3)
+                for ord_row in live_pending_orders:
+                    p_sym = str(ord_row.get("code") or "").strip().upper()
+                    if p_sym:
+                        open_tradable_symbols.add(p_sym)
+            except Exception as exc:
+                submit_positions_error = f"broker live state query failed: {exc}"
+                logger.warning("Error checking Moomoo live state for MAX_CONCURRENT_POSITIONS (fail-closed): %s", exc)
+            if submit_positions_error:
+                return _reject_guardrail(f"MAX_CONCURRENT_POSITIONS_UNAVAILABLE: {submit_positions_error}")
+
+            exposure = self._get_existing_symbol_exposure(
+                symbol,
+                candidate,
+                order_req_obj.entry_price,
+                client=client,
+                live_pending_orders=live_pending_orders,
+            )
             existing_val = float(exposure.get("existing_symbol_value", 0.0))
             existing_risk = float(exposure.get("existing_symbol_risk", 0.0))
             pending_val = float(exposure.get("pending_buy_value", 0.0))
             pending_risk_val = float(exposure.get("pending_buy_risk", 0.0))
             held_val_from_exposure = float(exposure.get("held_value", 0.0))
             held_risk_from_exposure = float(exposure.get("held_risk", 0.0))
-            open_tradable_symbols = set()
-            submit_positions_error = None
-            broker_held_val = 0.0
-            if hasattr(client, "query_positions"):
+            active_submit_status = None
+            for ord_row in live_pending_orders:
+                p_sym = str(ord_row.get("code") or "").strip().upper()
+                if p_sym == norm_symbol and active_submit_status is None:
+                    active_submit_status = ord_row.get("order_status") or "PENDING"
+            held_pos_qty = 0.0
+            for pos in live_positions:
+                pos_code = str(pos.get("code") or "").strip().upper()
+                pos_qty = float(pos.get("qty") or 0.0)
+                if pos_code and pos_qty > 0 and self._is_tradable_position(pos):
+                    open_tradable_symbols.add(pos_code)
+                    if pos_code == norm_symbol and active_submit_status is None:
+                        active_submit_status = "HELD_POSITION"
+                if pos_code == norm_symbol and pos_qty > 0:
+                    held_pos_qty += pos_qty
+                    broker_held_val += round(pos_qty * order_req_obj.entry_price, 2)
+            if broker_held_val > held_val_from_exposure:
+                existing_val = round(pending_val + broker_held_val, 2)
+            if held_pos_qty > 0 and (
+                held_risk_from_exposure <= 0.0
+                or broker_held_val > held_val_from_exposure
+            ):
                 try:
-                    try:
-                        raw_positions = client.query_positions(force_refresh=True) or []
-                    except TypeError:
-                        raw_positions = client.query_positions() or []
-                    if getattr(client, "_positions_stale", False) is True:
-                        raise RuntimeError("broker positions are stale (OpenD disconnected or query failed)")
-                    held_pos_qty = 0.0
-                    for pos in raw_positions:
-                        if not isinstance(pos, dict):
-                            continue
-                        pos_code = str(pos.get("code") or pos.get("symbol") or "").strip()
-                        raw_qty = pos.get("qty", 0)
-                        if isinstance(raw_qty, bool):
-                            continue
-                        try:
-                            parsed_qty = float(raw_qty or 0)
-                        except (TypeError, ValueError):
-                            logger.warning("Skipping position with non-numeric qty in guardrail check: %r", raw_qty)
-                            continue
-                        if not math.isfinite(parsed_qty):
-                            continue
-                        pos_qty = abs(parsed_qty)
-                        if pos_code and pos_qty > 0 and self._is_tradable_position(pos):
-                            open_tradable_symbols.add(pos_code)
-                        if pos_code == symbol and pos_qty > 0:
-                            held_pos_qty += pos_qty
-                            broker_held_val += round(pos_qty * order_req_obj.entry_price, 2)
-                    if broker_held_val > held_val_from_exposure:
-                        existing_val = round(pending_val + broker_held_val, 2)
-                    if held_pos_qty > 0 and (
-                        held_risk_from_exposure <= 0.0
-                        or broker_held_val > held_val_from_exposure
-                    ):
-                        with self._get_connection() as conn:
-                            last_buy = conn.execute(
-                                """
-                                SELECT entry_price, stop_loss_price
-                                FROM paper_orders
-                                WHERE symbol = ? AND order_side = 'BUY' AND status = 'FILLED'
-                                ORDER BY id DESC LIMIT 1
-                                """,
-                                (symbol,),
-                            ).fetchone()
-                        if last_buy and float(last_buy["stop_loss_price"] or 0.0) > 0:
-                            sl_px = float(last_buy["stop_loss_price"])
-                            ref_px = max(float(last_buy["entry_price"] or 0.0), order_req_obj.entry_price)
-                            broker_held_risk = round(max(0.0, ref_px - sl_px) * held_pos_qty, 2)
-                            existing_risk = round(pending_risk_val + broker_held_risk, 2)
+                    with self._get_connection() as conn:
+                        last_buy = conn.execute(
+                            """
+                            SELECT entry_price, stop_loss_price
+                            FROM paper_orders
+                            WHERE UPPER(TRIM(symbol)) = ? AND order_side = 'BUY' AND status = 'FILLED'
+                            ORDER BY id DESC LIMIT 1
+                            """,
+                            (norm_symbol,),
+                        ).fetchone()
+                    if last_buy and float(last_buy["stop_loss_price"] or 0.0) > 0:
+                        sl_px = float(last_buy["stop_loss_price"])
+                        ref_px = max(float(last_buy["entry_price"] or 0.0), order_req_obj.entry_price)
+                        broker_held_risk = round(max(0.0, ref_px - sl_px) * held_pos_qty, 2)
+                        existing_risk = round(pending_risk_val + broker_held_risk, 2)
                 except Exception as exc:
-                    submit_positions_error = f"broker positions query failed: {exc}"
-                    logger.warning("Error during combined scale-in broker position fallback for %s (fail-closed): %s", symbol, exc)
-            try:
-                with self._get_connection() as conn:
-                    pending_rows = conn.execute(
-                        """
-                        SELECT DISTINCT symbol FROM paper_orders
-                        WHERE order_side = 'BUY' AND status IN ('PENDING', 'SUBMITTED', 'PARTIAL', 'WAITING_SUBMIT', 'SUBMITTED_PAPER_SIM')
-                        """
-                    ).fetchall()
-                    for row in pending_rows:
-                        p_sym = str(row["symbol"] or "").strip()
-                        if p_sym:
-                            open_tradable_symbols.add(p_sym)
-            except Exception as exc:
-                submit_positions_error = submit_positions_error or f"pending BUY query failed: {exc}"
-                logger.warning("Error checking pending BUY orders for MAX_CONCURRENT_POSITIONS (fail-closed): %s", exc)
-            if submit_positions_error:
-                return _reject_guardrail(f"MAX_CONCURRENT_POSITIONS_UNAVAILABLE: {submit_positions_error}")
-            if symbol not in open_tradable_symbols and len(open_tradable_symbols) >= max_concurrent_positions:
+                    logger.warning("Error reading FILLED stop_loss metadata for %s: %s", norm_symbol, exc)
+            allow_scale_in_submit = bool(candidate.get("allow_scale_in"))
+            if not allow_scale_in_submit and active_submit_status is not None:
+                return _reject_guardrail(
+                    f"DUPLICATE_ACTIVE_ORDER: Symbol {symbol} already has active Moomoo order/open position ({active_submit_status})."
+                )
+            if norm_symbol not in open_tradable_symbols and len(open_tradable_symbols) >= max_concurrent_positions:
                 return _reject_guardrail(
                     f"MAX_CONCURRENT_POSITIONS: Open/pending tradable positions ({len(open_tradable_symbols)}) "
                     f"reached auto-adjusted ceiling limit ({max_concurrent_positions})."
