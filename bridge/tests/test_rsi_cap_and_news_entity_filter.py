@@ -35,8 +35,9 @@ class TestDayMaxRsiConfig(unittest.TestCase):
 class TestOverboughtRsiGuardrail(unittest.TestCase):
     def _make_pipeline(self) -> AgentPipeline:
         pipeline = AgentPipeline.__new__(AgentPipeline)
-        pipeline._tmpdir = tempfile.TemporaryDirectory()
-        pipeline.db_path = Path(pipeline._tmpdir.name) / "test.sqlite"
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        pipeline.db_path = Path(tmpdir.name) / "test.sqlite"
         pipeline._init_db()
         pipeline.moomoo_client = MagicMock()
         pipeline.moomoo_client.is_connected.return_value = True
@@ -117,9 +118,11 @@ class TestOverboughtRsiGuardrail(unittest.TestCase):
             res_nf = self._run_submit(mode="DAY", indicators={"rsi_14": nf, "volume_ratio_20": 1.2})
             self.assertIn("OVERBOUGHT_RSI", str(res_nf.get("message") or ""))
 
-        # Fallback from rsi_14=None to rsi=79.15 rejected
+        # Fallback from rsi_14=None or blank string to rsi=79.15 rejected
         res_fb = self._run_submit(mode="DAY", indicators={"rsi_14": None, "rsi": 79.15, "volume_ratio_20": 1.2})
         self.assertIn("OVERBOUGHT_RSI", str(res_fb.get("message") or ""))
+        res_blank = self._run_submit(mode="DAY", indicators={"rsi_14": "   ", "rsi": 79.15, "volume_ratio_20": 1.2})
+        self.assertIn("OVERBOUGHT_RSI", str(res_blank.get("message") or ""))
 
         # None / bool skipped (warn & continue, not OVERBOUGHT_RSI)
         for skip_val in (None, True, False):

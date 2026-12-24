@@ -2048,7 +2048,7 @@ class AgentPipeline:
         "ltd", "limited", "plc", "llc", "lp", "nv", "sa", "ag",
         "holdings", "holding", "group", "class", "common", "stock",
         "ordinary", "shares", "adr", "ads", "etf", "trust", "reit",
-        "the", "and", "of",
+        "the", "and", "of", "com", "org", "net",
     })
 
     @classmethod
@@ -2059,7 +2059,7 @@ class AgentPipeline:
         company_title: Optional[str],
     ) -> Tuple[List[Dict[str, Any]], int, bool]:
         """Filters non-SEC news headlines that do not match the target company name or explicit ticker tag."""
-        title_str = str(company_title or "").strip()
+        title_str = company_title.strip() if isinstance(company_title, str) else ""
         if not title_str:
             return list(items), 0, False
 
@@ -2327,11 +2327,12 @@ class AgentPipeline:
             merged_items = all_news.get("items") or []
             if merged_items:
                 news_items = merged_items
-                sources_present = [
-                    name for name, meta in (all_news.get("sources") or {}).items()
-                    if meta.get("count", 0) > 0
-                ]
-                news_source = "+".join(sources_present) if sources_present else (merged_items[0].get("source") or "MULTI_SOURCE")
+                sources_present = sorted({
+                    str(it.get("source") or "").strip().upper()
+                    for it in merged_items
+                    if str(it.get("source") or "").strip()
+                })
+                news_source = "+".join(sources_present) if sources_present else "MULTI_SOURCE"
         elif candidate.get("company_name"):
             news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
                 news_items, clean_ticker, candidate.get("company_name")
@@ -4445,15 +4446,17 @@ class AgentPipeline:
 
             max_rsi_14 = BridgeConfig.get_day_max_rsi_14()
             raw_rsi = None
+            def _is_missing_rsi(val: Any) -> bool:
+                return val is None or (isinstance(val, str) and not val.strip())
             if isinstance(tariq_analysis, dict) and isinstance(tariq_analysis.get("indicators"), dict):
                 raw_rsi = tariq_analysis["indicators"].get("rsi_14")
-                if raw_rsi is None:
+                if _is_missing_rsi(raw_rsi):
                     raw_rsi = tariq_analysis["indicators"].get("rsi")
-            if raw_rsi is None:
+            if _is_missing_rsi(raw_rsi):
                 raw_rsi = candidate.get("rsi_14")
-            if raw_rsi is None:
+            if _is_missing_rsi(raw_rsi):
                 raw_rsi = candidate.get("rsi")
-            if raw_rsi is None:
+            if _is_missing_rsi(raw_rsi):
                 logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
             elif isinstance(raw_rsi, bool):
                 logger.warning("Invalid bool rsi_14=%r for %s; skipping OVERBOUGHT_RSI check.", raw_rsi, symbol)
