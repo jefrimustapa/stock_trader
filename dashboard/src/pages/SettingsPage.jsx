@@ -1921,9 +1921,6 @@ export function SettingsPage({
                   </CardContent>
                 </Card>
 
-                {/* Finnhub News API Key Card */}
-                {renderFinnhubApiKeyCard()}
-
                 {/* Form Action Controls Card */}
                 <Card
                   id="card-capital-actions"
