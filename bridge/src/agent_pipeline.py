@@ -784,6 +784,33 @@ class AgentPipeline:
             if "phase" not in wm_cols:
                 conn.execute("ALTER TABLE exit_sentinel_watermarks ADD COLUMN phase TEXT NOT NULL DEFAULT 'POST_TP1'")
 
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS position_excursion_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    position_side TEXT NOT NULL,
+                    trading_mode TEXT,
+                    phase TEXT NOT NULL,
+                    high_water_mark REAL,
+                    low_water_mark REAL,
+                    entry_price REAL,
+                    sl_price REAL,
+                    tp1_price REAL,
+                    exit_price REAL,
+                    exit_reason TEXT NOT NULL,
+                    watermark_updated_at TEXT,
+                    archived_at TEXT NOT NULL
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_excursion_symbol_archived "
+                "ON position_excursion_history(symbol, archived_at)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_excursion_archived_at "
+                "ON position_excursion_history(archived_at)"
+            )
+
             # Indexes for efficient retention pruning and dashboard queries
             conn.execute("CREATE INDEX IF NOT EXISTS idx_delib_timestamp ON agent_deliberations(timestamp)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_delib_cycle_id ON agent_deliberations(cycle_id)")
@@ -5340,36 +5367,175 @@ class AgentPipeline:
             logger.warning("[Reconciliation] Cancelled %d legacy phantom FILLED row(s).", cur.rowcount)
         return cur.rowcount or 0
 
+    @staticmethod
+    def _coerce_optional_positive_float(val: Any) -> Optional[float]:
+        """Returns finite positive float or None (bool/None/0/negative/NaN/inf become None)."""
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            fval = float(val)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(fval) or fval <= 0.0:
+            return None
+        return fval
+
+    @staticmethod
+    def _should_clear_watermark_after_exit(res: Any, requested_qty: int) -> bool:
+        """Returns True only when execute_position_exit succeeded for the full requested quantity."""
+        if not isinstance(res, dict) or res.get("success") is not True or res.get("skipped"):
+            return False
+        if isinstance(requested_qty, bool):
+            return False
+        if isinstance(requested_qty, float) and (not math.isfinite(requested_qty) or not requested_qty.is_integer()):
+            return False
+        try:
+            req_qty = int(requested_qty)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if req_qty <= 0:
+            return False
+        raw_qty = res.get("quantity")
+        if raw_qty is None or isinstance(raw_qty, bool):
+            return False
+        if isinstance(raw_qty, float) and (not math.isfinite(raw_qty) or not raw_qty.is_integer()):
+            return False
+        try:
+            filled_or_submitted_qty = int(raw_qty)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return filled_or_submitted_qty >= req_qty
+
+    def _archive_watermark_row(
+        self,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        exit_reason: str,
+        *,
+        trading_mode: Optional[str] = None,
+        entry_price: Optional[float] = None,
+        sl_price: Optional[float] = None,
+        tp1_price: Optional[float] = None,
+        exit_price: Optional[float] = None,
+        include_exit_tick: bool = False,
+        archived_at: Optional[str] = None,
+    ) -> None:
+        """Archives an active exit_sentinel_watermarks row inside the caller's transaction."""
+        norm_mode = str(trading_mode).strip().upper() if trading_mode else None
+        if norm_mode == "":
+            norm_mode = None
+        norm_reason = str(exit_reason or "CLEARED").strip() or "CLEARED"
+        hwm = self._coerce_optional_positive_float(row["high_water_mark"])
+        lwm = self._coerce_optional_positive_float(row["low_water_mark"])
+        norm_exit_px = self._coerce_optional_positive_float(exit_price)
+        if include_exit_tick and norm_exit_px is not None:
+            hwm = max(hwm, norm_exit_px) if hwm is not None else norm_exit_px
+            lwm = min(lwm, norm_exit_px) if lwm is not None else norm_exit_px
+        conn.execute(
+            """
+            INSERT INTO position_excursion_history (
+                symbol, position_side, trading_mode, phase,
+                high_water_mark, low_water_mark,
+                entry_price, sl_price, tp1_price, exit_price,
+                exit_reason, watermark_updated_at, archived_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(row["symbol"]),
+                str(row["position_side"]),
+                norm_mode,
+                str(row["phase"] or "POST_TP1").strip().upper(),
+                hwm,
+                lwm,
+                self._coerce_optional_positive_float(entry_price),
+                self._coerce_optional_positive_float(sl_price),
+                self._coerce_optional_positive_float(tp1_price),
+                norm_exit_px,
+                norm_reason,
+                row["updated_at"],
+                archived_at or datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+
     def _update_chandelier_watermark(
         self,
         symbol: str,
         is_short: bool,
         current_price: float,
         phase: str = "POST_TP1",
+        *,
+        trading_mode: Optional[str] = None,
+        entry_price: Optional[float] = None,
+        sl_price: Optional[float] = None,
+        tp1_price: Optional[float] = None,
     ) -> Tuple[float, float]:
         """
         Persists and returns (high_water_mark, low_water_mark) per symbol.
-        Resets watermark on transition from PRE_TP1 -> POST_TP1 so pre-TP1 spikes
-        cannot prematurely trigger the post-TP1 Chandelier trailing exit.
+        Archives and resets watermark on side flip or phase transition (PRE_TP1 -> POST_TP1)
+        so pre-TP1 spikes cannot prematurely trigger the post-TP1 Chandelier trailing exit.
         """
+        valid_price = self._coerce_optional_positive_float(current_price)
         side = "SHORT" if is_short else "LONG"
-        norm_phase = "POST_TP1" if str(phase).upper() == "POST_TP1" else "PRE_TP1"
+        norm_phase = "POST_TP1" if str(phase or "").strip().upper() == "POST_TP1" else "PRE_TP1"
+        if valid_price is None:
+            logger.warning(
+                "[L4 Exit Sentinel] Ignoring invalid watermark price %r for %s (%s/%s).",
+                current_price, symbol, side, norm_phase,
+            )
+            with self._get_connection() as conn:
+                existing = conn.execute(
+                    """
+                    SELECT high_water_mark, low_water_mark
+                    FROM exit_sentinel_watermarks
+                    WHERE symbol = ? AND position_side = ? AND phase = ?
+                    """,
+                    (symbol, side, norm_phase),
+                ).fetchone()
+            if existing is not None:
+                ehwm = self._coerce_optional_positive_float(existing["high_water_mark"]) or 0.0
+                elwm = self._coerce_optional_positive_float(existing["low_water_mark"]) or 0.0
+                return ehwm, elwm
+            return 0.0, 0.0
+
         now_iso = datetime.now(timezone.utc).isoformat()
         with self._get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT position_side, high_water_mark, low_water_mark, phase FROM exit_sentinel_watermarks WHERE symbol = ?",
+                """
+                SELECT symbol, position_side, high_water_mark, low_water_mark, phase, updated_at
+                FROM exit_sentinel_watermarks
+                WHERE symbol = ?
+                """,
                 (symbol,),
             ).fetchone()
             same_side = bool(row and row["position_side"] == side)
-            prev_phase = str(row["phase"] or "POST_TP1").upper() if row else None
+            prev_phase = str(row["phase"] or "POST_TP1").strip().upper() if row else None
             if same_side and prev_phase == norm_phase:
-                prev_hwm = float(row["high_water_mark"]) if row["high_water_mark"] is not None else current_price
-                prev_lwm = float(row["low_water_mark"]) if row["low_water_mark"] is not None else current_price
-                hwm = max(prev_hwm, current_price)
-                lwm = min(prev_lwm, current_price)
+                prev_hwm = self._coerce_optional_positive_float(row["high_water_mark"])
+                prev_lwm = self._coerce_optional_positive_float(row["low_water_mark"])
+                hwm = max(prev_hwm, valid_price) if prev_hwm is not None else valid_price
+                lwm = min(prev_lwm, valid_price) if prev_lwm is not None else valid_price
             else:
-                hwm = current_price
-                lwm = current_price
+                if row is not None:
+                    if not same_side:
+                        archive_reason = "SIDE_FLIP"
+                    elif prev_phase == "PRE_TP1" and norm_phase == "POST_TP1":
+                        archive_reason = "PHASE_RESET_TO_POST_TP1"
+                    else:
+                        archive_reason = "PHASE_RESET"
+                    self._archive_watermark_row(
+                        conn,
+                        row,
+                        exit_reason=archive_reason,
+                        trading_mode=trading_mode,
+                        entry_price=entry_price,
+                        sl_price=sl_price,
+                        tp1_price=tp1_price,
+                        archived_at=now_iso,
+                    )
+                hwm = valid_price
+                lwm = valid_price
             conn.execute(
                 """
                 INSERT INTO exit_sentinel_watermarks (symbol, position_side, high_water_mark, low_water_mark, phase, updated_at)
@@ -5386,22 +5552,105 @@ class AgentPipeline:
             conn.commit()
         return hwm, lwm
 
-    def _clear_chandelier_watermark(self, symbol: str) -> None:
-        """Clears persisted Chandelier Trailing watermark after a full position exit."""
+    def _clear_chandelier_watermark(
+        self,
+        symbol: str,
+        *,
+        exit_reason: str = "CLEARED",
+        trading_mode: Optional[str] = None,
+        entry_price: Optional[float] = None,
+        sl_price: Optional[float] = None,
+        tp1_price: Optional[float] = None,
+        exit_price: Optional[float] = None,
+        include_exit_tick: bool = False,
+        expected_side: Optional[str] = None,
+    ) -> None:
+        """Archives MFE/MAE history and clears the active Chandelier watermark atomically."""
+        norm_expected_side = str(expected_side).strip().upper() if expected_side else None
+        if norm_expected_side not in ("LONG", "SHORT"):
+            norm_expected_side = None
         with self._get_connection() as conn:
-            conn.execute("DELETE FROM exit_sentinel_watermarks WHERE symbol = ?", (symbol,))
+            conn.execute("BEGIN IMMEDIATE")
+            if norm_expected_side:
+                row = conn.execute(
+                    """
+                    SELECT symbol, position_side, high_water_mark, low_water_mark, phase, updated_at
+                    FROM exit_sentinel_watermarks
+                    WHERE symbol = ? AND position_side = ?
+                    """,
+                    (symbol, norm_expected_side),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT symbol, position_side, high_water_mark, low_water_mark, phase, updated_at
+                    FROM exit_sentinel_watermarks
+                    WHERE symbol = ?
+                    """,
+                    (symbol,),
+                ).fetchone()
+            if row is not None:
+                self._archive_watermark_row(
+                    conn,
+                    row,
+                    exit_reason=exit_reason,
+                    trading_mode=trading_mode,
+                    entry_price=entry_price,
+                    sl_price=sl_price,
+                    tp1_price=tp1_price,
+                    exit_price=exit_price,
+                    include_exit_tick=include_exit_tick,
+                )
+                if norm_expected_side:
+                    conn.execute(
+                        "DELETE FROM exit_sentinel_watermarks WHERE symbol = ? AND position_side = ?",
+                        (symbol, norm_expected_side),
+                    )
+                else:
+                    conn.execute("DELETE FROM exit_sentinel_watermarks WHERE symbol = ?", (symbol,))
             conn.commit()
 
+    def _safe_clear_watermark(self, symbol: str, **kwargs: Any) -> None:
+        """Best-effort wrapper so SQLite lock contention never aborts exit monitoring for other positions."""
+        try:
+            self._clear_chandelier_watermark(symbol, **kwargs)
+        except sqlite3.Error as wm_err:
+            logger.error(
+                "[L4 Exit Sentinel] Failed to archive/clear watermark for %s (%s): %s",
+                symbol, kwargs.get("exit_reason"), wm_err,
+            )
+
     def _prune_stale_watermarks(self, active_symbols: set) -> int:
-        """Deletes watermark rows for symbols no longer present in active broker positions."""
+        """Archives and deletes watermark rows for symbols no longer in active broker positions."""
+        now_iso = datetime.now(timezone.utc).isoformat()
         with self._get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             if not active_symbols:
+                stale_rows = conn.execute(
+                    """
+                    SELECT symbol, position_side, high_water_mark, low_water_mark, phase, updated_at
+                    FROM exit_sentinel_watermarks
+                    """
+                ).fetchall()
+                for row in stale_rows:
+                    self._archive_watermark_row(conn, row, exit_reason="STALE_PRUNE", archived_at=now_iso)
                 cur = conn.execute("DELETE FROM exit_sentinel_watermarks")
             else:
                 placeholders = ",".join("?" for _ in active_symbols)
+                params = tuple(sorted(active_symbols))
+                stale_rows = conn.execute(
+                    f"""
+                    SELECT symbol, position_side, high_water_mark, low_water_mark, phase, updated_at
+                    FROM exit_sentinel_watermarks
+                    WHERE symbol NOT IN ({placeholders})
+                    """,
+                    params,
+                ).fetchall()
+                for row in stale_rows:
+                    self._archive_watermark_row(conn, row, exit_reason="STALE_PRUNE", archived_at=now_iso)
                 cur = conn.execute(
                     f"DELETE FROM exit_sentinel_watermarks WHERE symbol NOT IN ({placeholders})",
-                    tuple(sorted(active_symbols)),
+                    params,
                 )
             conn.commit()
             return int(cur.rowcount or 0)
@@ -5532,7 +5781,9 @@ class AgentPipeline:
             self.cancel_unfilled_day_orders(now_ny=current_ny, schedule=eod_schedule)
 
         client = self.moomoo_client or get_moomoo_client()
-        positions = client.query_positions() if (client and hasattr(client, "is_connected") and client.is_connected()) else []
+        client_connected = bool(client and hasattr(client, "is_connected") and client.is_connected())
+        positions = client.query_positions() if client_connected else []
+        broker_positions_stale = bool(client and getattr(client, "_positions_stale", False) is True)
         exits_executed = []
 
         if not positions:
@@ -5585,7 +5836,14 @@ class AgentPipeline:
                 continue
 
             if mock_market_prices and symbol in mock_market_prices:
-                current_price = float(mock_market_prices[symbol])
+                raw_mock_px = mock_market_prices[symbol]
+                if isinstance(raw_mock_px, bool):
+                    current_price = None
+                else:
+                    try:
+                        current_price = float(raw_mock_px)
+                    except (TypeError, ValueError, OverflowError):
+                        current_price = None
             elif client and hasattr(client, "is_connected") and client.is_connected():
                 try:
                     q = client.get_stock_quote(symbol)
@@ -5647,6 +5905,13 @@ class AgentPipeline:
                 if candidate_mode in ("DAY", "SWING"):
                     pos_mode = candidate_mode
 
+            if self._coerce_optional_positive_float(current_price) is None:
+                logger.warning(
+                    "[L4 Exit Sentinel] Skipping %s (%s): invalid market price %r.",
+                    symbol, "SHORT" if is_short else "LONG", current_price,
+                )
+                continue
+
             # 0. Hard DAY EOD Time-Exit (10 min before OpenD close). Never auto-flattens SWING positions or runs on weekends/holidays/after-hours.
             if pos_mode == "DAY" and in_day_eod_window:
                 if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
@@ -5662,7 +5927,20 @@ class AgentPipeline:
                     reason="EXIT_SENTINEL_DAY_TIME_EXIT",
                     exit_price=current_price
                 )
-                self._clear_chandelier_watermark(symbol)
+                if self._should_clear_watermark_after_exit(res, abs_qty):
+                    entry_sl = self._coerce_optional_positive_float(entry_row["stop_loss_price"]) if entry_row else None
+                    entry_tp1 = self._coerce_optional_positive_float(entry_row["take_profit_price"]) if entry_row else None
+                    self._safe_clear_watermark(
+                        symbol,
+                        exit_reason="EXIT_SENTINEL_DAY_TIME_EXIT",
+                        trading_mode=pos_mode,
+                        entry_price=cost_price,
+                        sl_price=entry_sl,
+                        tp1_price=entry_tp1,
+                        exit_price=current_price,
+                        include_exit_tick=True,
+                        expected_side="SHORT" if is_short else "LONG",
+                    )
                 exits_executed.append(res)
                 continue
 
@@ -5684,13 +5962,34 @@ class AgentPipeline:
 
             tp1_hit = (tp1_row is not None)
 
-            if not tp1_hit and current_price and current_price > 0:
+            if not tp1_hit:
                 # Track PRE_TP1 watermark for observability without affecting POST_TP1 Chandelier stop
-                self._update_chandelier_watermark(symbol, is_short, current_price, phase="PRE_TP1")
+                try:
+                    self._update_chandelier_watermark(
+                        symbol, is_short, current_price, phase="PRE_TP1",
+                        trading_mode=pos_mode, entry_price=cost_price,
+                        sl_price=sl_price, tp1_price=tp1_price,
+                    )
+                except sqlite3.Error as wm_err:
+                    logger.error(
+                        "[L4 Exit Sentinel] Failed to update PRE_TP1 watermark for %s (%s): %s",
+                        symbol, "SHORT" if is_short else "LONG", wm_err,
+                    )
 
             # 1. Chandelier Trailing Exit / Break-Even Defense (Post-TP1)
             if tp1_hit:
-                hwm, lwm = self._update_chandelier_watermark(symbol, is_short, current_price, phase="POST_TP1")
+                try:
+                    hwm, lwm = self._update_chandelier_watermark(
+                        symbol, is_short, current_price, phase="POST_TP1",
+                        trading_mode=pos_mode, entry_price=cost_price,
+                        sl_price=sl_price, tp1_price=tp1_price,
+                    )
+                except sqlite3.Error as wm_err:
+                    logger.error(
+                        "[L4 Exit Sentinel] Failed to update POST_TP1 watermark for %s (%s): %s. Skipping symbol this cycle.",
+                        symbol, "SHORT" if is_short else "LONG", wm_err,
+                    )
+                    continue
                 if is_short:
                     trailing_stop = min(cost_price, round(lwm + (2.0 * atr), 2))
                     trailing_triggered = current_price >= trailing_stop
@@ -5711,7 +6010,18 @@ class AgentPipeline:
                         reason="EXIT_SENTINEL_CHANDELIER_TRAILING",
                         exit_price=current_price
                     )
-                    self._clear_chandelier_watermark(symbol)
+                    if self._should_clear_watermark_after_exit(res, abs_qty):
+                        self._safe_clear_watermark(
+                            symbol,
+                            exit_reason="EXIT_SENTINEL_CHANDELIER_TRAILING",
+                            trading_mode=pos_mode,
+                            entry_price=cost_price,
+                            sl_price=sl_price,
+                            tp1_price=tp1_price,
+                            exit_price=current_price,
+                            include_exit_tick=True,
+                            expected_side="SHORT" if is_short else "LONG",
+                        )
                     exits_executed.append(res)
 
             # 2. Stop Loss Hit (Pre-TP1) -> 100% full exit
@@ -5728,7 +6038,18 @@ class AgentPipeline:
                     reason="EXIT_SENTINEL_STOP_LOSS",
                     exit_price=current_price
                 )
-                self._clear_chandelier_watermark(symbol)
+                if self._should_clear_watermark_after_exit(res, abs_qty):
+                    self._safe_clear_watermark(
+                        symbol,
+                        exit_reason="EXIT_SENTINEL_STOP_LOSS",
+                        trading_mode=pos_mode,
+                        entry_price=cost_price,
+                        sl_price=sl_price,
+                        tp1_price=tp1_price,
+                        exit_price=current_price,
+                        include_exit_tick=True,
+                        expected_side="SHORT" if is_short else "LONG",
+                    )
                 exits_executed.append(res)
 
             # 3. Take Profit TP1 Hit -> Hybrid Dynamic Mode A/B Fee-Aware Partial Exit (HOM-492)
@@ -5764,6 +6085,18 @@ class AgentPipeline:
                         reason="EXIT_SENTINEL_FULL_TARGET",
                         exit_price=current_price
                     )
+                    if self._should_clear_watermark_after_exit(res, abs_qty):
+                        self._safe_clear_watermark(
+                            symbol,
+                            exit_reason="EXIT_SENTINEL_FULL_TARGET",
+                            trading_mode=pos_mode,
+                            entry_price=cost_price,
+                            sl_price=sl_price,
+                            tp1_price=tp1_price,
+                            exit_price=current_price,
+                            include_exit_tick=True,
+                            expected_side="SHORT" if is_short else "LONG",
+                        )
                     exits_executed.append(res)
                     continue
 
@@ -5827,15 +6160,31 @@ class AgentPipeline:
                     reason="EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
                     exit_price=current_price
                 )
-                self._clear_chandelier_watermark(symbol)
+                if self._should_clear_watermark_after_exit(res, abs_qty):
+                    self._safe_clear_watermark(
+                        symbol,
+                        exit_reason="EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
+                        trading_mode=pos_mode,
+                        entry_price=cost_price,
+                        sl_price=sl_price,
+                        tp1_price=tp1_price,
+                        exit_price=current_price,
+                        include_exit_tick=True,
+                        expected_side="SHORT" if is_short else "LONG",
+                    )
                 exits_executed.append(res)
 
-        try:
-            pruned_wm = self._prune_stale_watermarks(active_open_symbols)
-            if pruned_wm > 0:
-                logger.info("[L4 Exit Sentinel] Pruned %d stale watermark row(s).", pruned_wm)
-        except Exception as wm_err:
-            logger.warning("[L4 Exit Sentinel] Failed to prune stale watermarks: %s", wm_err)
+        still_connected = bool(client and hasattr(client, "is_connected") and client.is_connected())
+        still_stale = bool(client and getattr(client, "_positions_stale", False) is True)
+        if client_connected and not broker_positions_stale and still_connected and not still_stale:
+            try:
+                pruned_wm = self._prune_stale_watermarks(active_open_symbols)
+                if pruned_wm > 0:
+                    logger.info("[L4 Exit Sentinel] Pruned %d stale watermark row(s).", pruned_wm)
+            except Exception as wm_err:
+                logger.warning("[L4 Exit Sentinel] Failed to prune stale watermarks: %s", wm_err)
+        else:
+            logger.info("[L4 Exit Sentinel] Skipping stale watermark prune (OpenD disconnected or positions stale).")
 
         return exits_executed
 
