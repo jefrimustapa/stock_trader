@@ -190,7 +190,8 @@ class HardRulesEngine:
                 existing_cb = 1 if int(row["circuit_breaker_active"] or 0) != 0 else 0
                 drawdown_pct = ((opening - float(current_equity)) / opening) * 100.0 if opening > 0 else 0.0
                 # Latch circuit breaker for the remainder of the trading day once breached.
-                cb = 1 if (existing_cb == 1 or drawdown_pct > 5.0) else 0
+                dd_limit = BridgeConfig.get_daily_drawdown_limit_pct()
+                cb = 1 if (existing_cb == 1 or drawdown_pct > dd_limit) else 0
                 conn.execute("""
                     UPDATE daily_baseline
                     SET current_equity = ?, circuit_breaker_active = ?
@@ -261,12 +262,13 @@ class HardRulesEngine:
                 raise HardRuleViolation("RULE_2", "Daily Circuit Breaker is ACTIVE. All new buy orders are prohibited.")
 
             drawdown_pct = ((opening - current_equity) / opening) * 100.0
-            if round(drawdown_pct, 4) > 5.0000:
+            dd_limit = BridgeConfig.get_daily_drawdown_limit_pct()
+            if round(drawdown_pct, 4) > round(dd_limit, 4):
                 conn.execute("UPDATE daily_baseline SET circuit_breaker_active = 1 WHERE trade_date = ?", (trade_date,))
                 conn.commit()
                 raise HardRuleViolation(
                     "RULE_2",
-                    f"Daily drawdown ({drawdown_pct:.2f}%) exceeded 5.00% limit. Circuit breaker triggered."
+                    f"Daily drawdown ({drawdown_pct:.2f}%) exceeded {dd_limit:.2f}% limit. Circuit breaker triggered."
                 )
 
     def validate_rule3_pdt(
@@ -366,10 +368,11 @@ class HardRulesEngine:
         Rule 4: Limit entry price must be >= $5.00 for long buys.
         Exits/sells are exempt to allow cutting losses on depreciated positions.
         """
-        if order.order_side == "BUY" and round(order.entry_price, 4) < 5.0000:
+        min_price = BridgeConfig.get_min_share_price_usd()
+        if order.order_side == "BUY" and round(order.entry_price, 4) < round(min_price, 4):
             raise HardRuleViolation(
                 "RULE_4",
-                f"Penny stock excluded: Entry price (${order.entry_price:.2f}) is below minimum $5.00."
+                f"Penny stock excluded: Entry price (${order.entry_price:.2f}) is below minimum ${min_price:.2f}."
             )
 
     def validate_rule5_liquidity_guard(self, order: OrderRequest, adv_20: Optional[float] = None) -> None:
@@ -378,11 +381,12 @@ class HardRulesEngine:
         """
         if adv_20 is None or adv_20 <= 0:
             raise HardRuleViolation("RULE_5", "ADV20 must be provided and > 0.")
-        max_quantity = adv_20 * 0.01
+        adv_pct = BridgeConfig.get_max_adv20_order_pct()
+        max_quantity = adv_20 * adv_pct
         if order.quantity > max_quantity:
             raise HardRuleViolation(
                 "RULE_5",
-                f"Order size ({order.quantity:,} shares) exceeds 1.0% ADV20 limit ({int(max_quantity):,} shares)."
+                f"Order size ({order.quantity:,} shares) exceeds {adv_pct * 100.0:.2f}% ADV20 limit ({int(max_quantity):,} shares)."
             )
 
     def validate_rule5_verified_liquidity(
@@ -417,11 +421,12 @@ class HardRulesEngine:
                 f"Market data for {order.symbol} contains invalid ADV20 ({verified_adv20}). Order rejected."
             )
 
-        max_quantity = verified_adv20 * 0.01
+        adv_pct = BridgeConfig.get_max_adv20_order_pct()
+        max_quantity = verified_adv20 * adv_pct
         if order.quantity > max_quantity:
             raise HardRuleViolation(
                 "RULE_5",
-                f"Order size ({order.quantity:,} shares) exceeds 1.0% of verified ADV20 ({int(max_quantity):,} shares)."
+                f"Order size ({order.quantity:,} shares) exceeds {adv_pct * 100.0:.2f}% of verified ADV20 ({int(max_quantity):,} shares)."
             )
         return verified_adv20
 

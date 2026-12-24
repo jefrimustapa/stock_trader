@@ -198,7 +198,10 @@ def _compact_sentiment_entry(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _build_danial_hard_rules_guide(buying_ceiling: Optional[float] = None) -> Dict[str, Any]:
+def _build_danial_hard_rules_guide(
+    buying_ceiling: Optional[float] = None,
+    scoring_rules: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Return concise Hard Rules reference and live dynamic limits for L2 Haziq & L3 Danial."""
     from ..config import BridgeConfig, resolve_position_limits
 
@@ -206,15 +209,52 @@ def _build_danial_hard_rules_guide(buying_ceiling: Optional[float] = None) -> Di
     max_pos_count = int(pos_limits["max_concurrent_positions"])
     max_pos_pct = float(pos_limits["max_position_equity_pct"])
     max_pos_pct_label = f"{max_pos_pct * 100.0:.2f}".rstrip("0").rstrip(".").replace(".", "_")
-    active_mode = BridgeConfig.get_trading_mode()
-    kline_interval = "15m" if active_mode == "DAY" else "day"
-    day_max_sl_pct = round(BridgeConfig.get_day_mode_max_sl_pct() * 100.0, 2)
+    required_keys = {
+        "trading_mode",
+        "kline_interval",
+        "max_adv20_order_pct",
+        "daily_drawdown_limit_pct",
+        "min_share_price_usd",
+        "earnings_gate_days",
+        "day_mode_max_sl_pct",
+        "max_single_trade_risk_pct",
+    }
+    def _is_valid_pos_num(v: Any) -> bool:
+        return (
+            not isinstance(v, bool)
+            and isinstance(v, (int, float))
+            and math.isfinite(float(v))
+            and float(v) > 0.0
+        )
+
+    if (
+        isinstance(scoring_rules, dict)
+        and required_keys.issubset(scoring_rules.keys())
+        and str(scoring_rules.get("trading_mode") or "").strip().upper() in ("DAY", "SWING")
+        and _is_valid_pos_num(scoring_rules.get("max_adv20_order_pct"))
+        and _is_valid_pos_num(scoring_rules.get("daily_drawdown_limit_pct"))
+        and _is_valid_pos_num(scoring_rules.get("min_share_price_usd"))
+    ):
+        resolved_rules = dict(scoring_rules)
+        resolved_rules["trading_mode"] = str(resolved_rules["trading_mode"]).strip().upper()
+    else:
+        resolved_rules = BridgeConfig.get_mode_scoring_rules()
+    active_mode = str(resolved_rules["trading_mode"])
+    adv_pct_label = f"{resolved_rules['max_adv20_order_pct']:.2f}".rstrip("0").rstrip(".").replace(".", "_")
+    dd_pct_label = f"{resolved_rules['daily_drawdown_limit_pct']:.2f}".rstrip("0").rstrip(".").replace(".", "_")
+    price_label = f"{resolved_rules['min_share_price_usd']:.2f}".rstrip("0").rstrip(".").replace(".", "_")
+    window_rule = (
+        "day_trading_window_0945_1445_ny"
+        if active_mode == "DAY"
+        else "swing_trading_window_0930_1600_ny"
+    )
     return {
         "rule_checks_item_schema": {"rule": "string", "passed": "boolean", "detail": "string"},
         "trading_mode": active_mode,
-        "kline_interval": kline_interval,
-        "day_mode_max_sl_pct": day_max_sl_pct,
-        "max_single_trade_risk_pct": round(BridgeConfig.get_max_single_trade_risk_pct() * 100.0, 2),
+        "kline_interval": resolved_rules["kline_interval"],
+        "scoring_rules": resolved_rules,
+        "day_mode_max_sl_pct": resolved_rules["day_mode_max_sl_pct"],
+        "max_single_trade_risk_pct": resolved_rules["max_single_trade_risk_pct"],
         "max_concurrent_positions": max_pos_count,
         "max_position_equity_pct": round(max_pos_pct * 100.0, 2),
         "fee_gate_min_notional": BridgeConfig.get_fee_gate_min_notional(),
@@ -223,14 +263,14 @@ def _build_danial_hard_rules_guide(buying_ceiling: Optional[float] = None) -> Di
             BridgeConfig.format_rule1_name(),
             f"2_max_position_size_le_{max_pos_pct_label}pct_equity",
             f"3_max_concurrent_positions_le_{max_pos_count}_tradable_only",
-            "4_min_share_price_ge_5_usd",
-            "5_min_adv20_ge_1m_shares",
+            f"4_min_share_price_ge_{price_label}_usd",
+            f"5_order_qty_le_{adv_pct_label}pct_adv20",
             "6_pdt_day_trades_lt_4_if_equity_lt_25k",
-            "7_no_earnings_within_5_days",
-            "8_daily_drawdown_lt_3pct",
+            f"7_no_earnings_within_{resolved_rules['earnings_gate_days']}_days",
+            f"8_daily_drawdown_le_{dd_pct_label}pct",
             "9_no_active_kill_switch_or_pause_buying",
             "10_stop_loss_valid_and_positive_rr",
-            "day_trading_window_0945_1445_ny",
+            window_rule,
             "fee_drag_and_min_notional_gate",
         ],
     }
@@ -283,11 +323,14 @@ def get_agent_cycle_context(
                 seen.add(sym)
                 symbols.append(sym)
 
+        from ..config import BridgeConfig
+        scoring_rules = BridgeConfig.get_mode_scoring_rules()
         bundle: Dict[str, Any] = {
             "cycle_id": cycle_id,
             "agent": role,
             "symbols": symbols,
             "candidates": candidates_resp,
+            "scoring_rules": scoring_rules,
         }
 
         if role in {"tariq", "haziq"}:
@@ -355,7 +398,10 @@ def get_agent_cycle_context(
                 buying_ceiling = pipeline.get_max_buying_power_limit()
             except Exception as exc:
                 logger.warning("Failed to resolve max_buying_power for hard_rules_guide: %s", exc)
-            bundle["hard_rules_guide"] = _build_danial_hard_rules_guide(buying_ceiling=buying_ceiling)
+            bundle["hard_rules_guide"] = _build_danial_hard_rules_guide(
+                buying_ceiling=buying_ceiling,
+                scoring_rules=scoring_rules,
+            )
 
         return bundle
     except HTTPException:

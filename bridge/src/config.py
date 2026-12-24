@@ -111,6 +111,118 @@ class BridgeConfig:
     MIN_VOLUME_RATIO_20: float = _parse_positive_env_float("MIN_VOLUME_RATIO_20", 0.5)
     SAME_DAY_EARNINGS_COOLDOWN_ENABLED: bool = os.getenv("SAME_DAY_EARNINGS_COOLDOWN_ENABLED", "true").lower() in ("true", "1", "yes")
 
+    # Canonical Trading Rule Constants (Single Source of Truth)
+    MIN_S_TOTAL: float = 65.0
+    MIN_S_TECH: float = 60.0
+    SL_ATR_MULTIPLIER: float = 1.5
+    TRAILING_ATR_MULTIPLIER: float = 2.0
+    SWING_VOL_SURGE_ATR_MULTIPLIER: float = 2.5
+    DAILY_DRAWDOWN_LIMIT_PCT: float = 5.0
+    MAX_ADV20_ORDER_PCT: float = 0.01
+    MIN_SHARE_PRICE_USD: float = 5.0
+    DAY_EOD_CUTOFF_NY: str = "15:50"
+
+    @classmethod
+    def _validated_positive_float(cls, attr_name: str, default: float, max_val: float) -> float:
+        raw = getattr(cls, attr_name, default)
+        if isinstance(raw, bool):
+            logger.warning("Invalid %s=%r; falling back to default %s", attr_name, raw, default)
+            return default
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid %s=%r; falling back to default %s", attr_name, raw, default)
+            return default
+        if not math.isfinite(val) or val <= 0.0 or val > max_val:
+            logger.warning("%s=%r out of safe range (0, %s]; falling back to default %s", attr_name, val, max_val, default)
+            return default
+        return val
+
+    @classmethod
+    def get_min_s_total(cls) -> float:
+        return cls._validated_positive_float("MIN_S_TOTAL", 65.0, 100.0)
+
+    @classmethod
+    def get_min_s_tech(cls) -> float:
+        return cls._validated_positive_float("MIN_S_TECH", 60.0, 100.0)
+
+    @classmethod
+    def get_daily_drawdown_limit_pct(cls) -> float:
+        return cls._validated_positive_float("DAILY_DRAWDOWN_LIMIT_PCT", 5.0, 50.0)
+
+    @classmethod
+    def get_max_adv20_order_pct(cls) -> float:
+        return cls._validated_positive_float("MAX_ADV20_ORDER_PCT", 0.01, 0.25)
+
+    @classmethod
+    def get_min_share_price_usd(cls) -> float:
+        return cls._validated_positive_float("MIN_SHARE_PRICE_USD", 5.0, 1000.0)
+
+    @classmethod
+    def get_min_volume_ratio_20(cls) -> float:
+        """Return validated minimum 20-bar volume ratio for DAY BUY entries."""
+        return cls._validated_positive_float("MIN_VOLUME_RATIO_20", 0.5, 10.0)
+
+    @classmethod
+    def get_mode_scoring_rules(cls, trading_mode: str | None = None) -> dict:
+        """Return authoritative scoring weights, entry gates, and mode rules (SSOT)."""
+        if trading_mode is None or isinstance(trading_mode, bool) or not str(trading_mode).strip():
+            mode = cls.get_trading_mode()
+        else:
+            candidate = str(trading_mode).strip().upper()
+            if candidate == "DAY":
+                mode = "DAY"
+            else:
+                if candidate != "SWING":
+                    logger.warning(
+                        "Unknown trading_mode=%r passed to get_mode_scoring_rules; failing closed to SWING gates.",
+                        trading_mode,
+                    )
+                mode = "SWING"
+
+        if mode == "SWING":
+            w_tech, w_sent = 0.65, 0.35
+            min_s_sent_norm = 80.0
+            tp1_rr_ratio = 3.0
+            kline_interval = "day"
+            earnings_gate_days = 14
+            entry_window_ny = "09:30 - 16:00 NY"
+            min_vr20 = None
+        else:
+            w_tech, w_sent = 0.80, 0.20
+            min_s_sent_norm = 50.0
+            tp1_rr_ratio = 2.0
+            kline_interval = "15m"
+            earnings_gate_days = 5
+            entry_window_ny = "09:45 - 14:45 NY"
+            min_vr20 = cls.get_min_volume_ratio_20()
+        min_s_sent_raw = (min_s_sent_norm * 2.0) - 100.0
+
+        return {
+            "trading_mode": mode,
+            "kline_interval": kline_interval,
+            "w_tech": w_tech,
+            "w_sent": w_sent,
+            "formula_label": f"{w_tech:.2f} * S_tech + {w_sent:.2f} * S_sent_norm",
+            "min_s_total": cls.get_min_s_total(),
+            "min_s_tech": cls.get_min_s_tech(),
+            "min_s_sent_norm": min_s_sent_norm,
+            "min_s_sent_raw": min_s_sent_raw,
+            "tp1_rr_ratio": tp1_rr_ratio,
+            "sl_atr_multiplier": cls._validated_positive_float("SL_ATR_MULTIPLIER", 1.5, 10.0),
+            "trailing_atr_multiplier": cls._validated_positive_float("TRAILING_ATR_MULTIPLIER", 2.0, 10.0),
+            "swing_vol_surge_atr_multiplier": cls._validated_positive_float("SWING_VOL_SURGE_ATR_MULTIPLIER", 2.5, 10.0),
+            "earnings_gate_days": earnings_gate_days,
+            "entry_window_ny": entry_window_ny,
+            "day_eod_cutoff_ny": cls.DAY_EOD_CUTOFF_NY if mode == "DAY" else None,
+            "min_volume_ratio_20": min_vr20,
+            "max_single_trade_risk_pct": round(cls.get_max_single_trade_risk_pct() * 100.0, 2),
+            "day_mode_max_sl_pct": round(cls.get_day_mode_max_sl_pct() * 100.0, 2),
+            "daily_drawdown_limit_pct": cls.get_daily_drawdown_limit_pct(),
+            "max_adv20_order_pct": cls.get_max_adv20_order_pct() * 100.0,
+            "min_share_price_usd": cls.get_min_share_price_usd(),
+        }
+
     @classmethod
     def get_max_single_trade_risk_pct(cls) -> float:
         """Return configured Rule 1 single-trade risk fraction (clamped/validated to (0, 0.05])."""
