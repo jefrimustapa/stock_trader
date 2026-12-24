@@ -187,23 +187,31 @@ class TestAuditRegressions(unittest.TestCase):
         self.engine.validate_rule1_max_risk(sell_order, account_equity=100_000.0)
 
     # ---------------------------------------------------------
-    # Issue #9: Rule 6 Boundary < 15:45:00 NY
+    # Issue #9: Rule 6 Boundary < 14:45:00 NY (updated for PR #142 DAY cutoff)
     # ---------------------------------------------------------
     def test_issue9_rule6_boundary_subsecond_precision(self):
         """
-        Defect: In commit 299e97d, 15:44:59.500 was rejected due to <= 15:44:59 comparison.
-        Fix: Uses < 15:45:00 comparison, accepting 15:44:59.999.
+        Verifies strict half-open < 14:45:00 NY DAY entry cutoff using verified OpenD schedule.
         """
-        dt_accept = datetime(2026, 11, 14, 15, 44, 59, 500000, tzinfo=NY_TZ)
-        dt_reject = datetime(2026, 11, 14, 15, 45, 0, 0, tzinfo=NY_TZ)
+        dt_accept = datetime(2026, 11, 14, 14, 44, 59, 500000, tzinfo=NY_TZ)
+        dt_reject = datetime(2026, 11, 14, 14, 45, 0, 0, tzinfo=NY_TZ)
+        sched = {
+            "date": "2026-11-14",
+            "is_trading_day": True,
+            "trade_date_type": "WHOLE",
+            "regular_open": "09:30:00",
+            "regular_close": "16:00:00",
+            "day_eod_cutoff": "15:50:00",
+            "source": "moomoo_opend",
+        }
 
-        # 15:44:59.500 MUST BE ACCEPTED
+        # 14:44:59.500 MUST BE ACCEPTED
         try:
-            self.engine.validate_rule6_trading_window(dt_accept)
+            self.engine.validate_rule6_trading_window(dt_accept, session_schedule=sched)
         except HardRuleViolation:
-            self.fail("15:44:59.500 NY was unexpectedly rejected under Rule 6!")
+            self.fail("14:44:59.500 NY was unexpectedly rejected under Rule 6!")
 
-        # 15:45:00.000 MUST BE REJECTED
+        # 14:45:00.000 MUST BE REJECTED
         with self.assertRaises(HardRuleViolation) as ctx:
-            self.engine.validate_rule6_trading_window(dt_reject)
+            self.engine.validate_rule6_trading_window(dt_reject, session_schedule=sched)
         self.assertEqual(ctx.exception.rule_code, "RULE_6")

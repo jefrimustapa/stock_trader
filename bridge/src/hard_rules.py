@@ -16,6 +16,231 @@ logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
 
 
+DEFAULT_REGULAR_OPEN = time(9, 30, 0)
+DEFAULT_REGULAR_CLOSE = time(16, 0, 0)
+DEFAULT_DAY_EOD_CUTOFF = time(15, 50, 0)
+DEFAULT_DAY_ENTRY_CUTOFF = time(14, 45, 0)
+
+
+def _parse_session_time(value: Any, field_name: str) -> Optional[time]:
+    """Parse a naive NY session bound from time or ISO string; reject tz-aware or invalid values."""
+    if value is None:
+        return None
+    if isinstance(value, time) and not isinstance(value, datetime):
+        if value.tzinfo is not None:
+            logger.warning("Rejecting tz-aware rule6 session_schedule.%s=%r", field_name, value)
+            return None
+        return value
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned:
+            try:
+                parsed = time.fromisoformat(cleaned)
+                if parsed.tzinfo is not None:
+                    logger.warning("Rejecting tz-aware rule6 session_schedule.%s=%r", field_name, value)
+                    return None
+                return parsed
+            except ValueError:
+                pass
+    logger.warning("Invalid rule6 session_schedule.%s=%r", field_name, value)
+    return None
+
+
+def _parse_is_trading_day(value: Any) -> Optional[bool]:
+    """Parse is_trading_day strictly: True=open, False=closed, None=invalid/missing."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        if math.isnan(value) or math.isinf(value):
+            return None
+        if value == 1:
+            return True
+        if value == 0:
+            return False
+        return None
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in ("true", "1", "yes"):
+            return True
+        if cleaned in ("false", "0", "no", "closed"):
+            return False
+    return None
+
+
+def _closed_window(reason: str) -> Dict[str, Any]:
+    clean = str(reason or "CLOSED").strip().upper() or "CLOSED"
+    label = "CLOSED" if clean == "CLOSED" else f"CLOSED ({clean})"
+    return {
+        "is_open": False,
+        "reason": clean,
+        "start": None,
+        "cutoff": None,
+        "label": label,
+    }
+
+
+def build_unavailable_schedule(target_date: date) -> Dict[str, Any]:
+    """Return canonical fail-closed schedule payload when OpenD schedule lookup fails."""
+    return {
+        "date": target_date.isoformat(),
+        "is_trading_day": False,
+        "trade_date_type": "SCHEDULE_UNAVAILABLE",
+        "source": "unavailable",
+    }
+
+
+def _sell_fallback_window(check_date: Optional[date]) -> Dict[str, Any]:
+    """Allow protective SELL exits during weekday regular hours when calendar RPC is unavailable."""
+    effective_date = check_date if check_date is not None else datetime.now(NY_TZ).date()
+    if effective_date.weekday() >= 5:
+        return _closed_window("WEEKEND")
+    return {
+        "is_open": True,
+        "reason": "SCHEDULE_UNAVAILABLE_SELL_FALLBACK",
+        "start": DEFAULT_REGULAR_OPEN,
+        "cutoff": DEFAULT_REGULAR_CLOSE,
+        "label": f"{DEFAULT_REGULAR_OPEN.strftime('%H:%M')} - {DEFAULT_REGULAR_CLOSE.strftime('%H:%M')} NY (SELL fallback)",
+    }
+
+
+def resolve_rule6_window(
+    session_schedule: Optional[Dict[str, Any]] = None,
+    trading_mode: str = "DAY",
+    is_sell: bool = False,
+    check_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """
+    Resolve Rule 6 trading window from verified OpenD session schedule (`source == "moomoo_opend"`).
+    - Full-day: DAY BUY [09:45:00 - 14:45:00), SWING BUY & SELL [09:30:00 - 16:00:00).
+    - Half-day (e.g. 13:00 close, 12:50 EOD): DAY BUY [09:45:00 - 11:50:00), SWING/SELL [09:30:00 - 13:00:00).
+    - Strictly fail-closed for BUY on `None`, non-dict payloads, non-`moomoo_opend` sources,
+      non-trading days, weekends, missing/invalid/stale dates, malformed/tz-aware/missing bounds,
+      inverted bounds, or short DAY windows.
+    - For protective SELL orders (`is_sell=True`), weekday regular session [09:30 - 16:00) NY
+      remains allowed when OpenD calendar is unavailable (`None` or unverified source).
+    """
+    mode = str(trading_mode or "DAY").strip().upper()
+    if session_schedule is None:
+        if is_sell:
+            logger.warning("Rule 6 session_schedule is None; allowing protective SELL weekday fallback")
+            return _sell_fallback_window(check_date)
+        logger.warning("Rule 6 session_schedule is None; failing closed for BUY")
+        return _closed_window("SCHEDULE_UNAVAILABLE")
+    if not isinstance(session_schedule, dict):
+        if is_sell:
+            logger.warning(
+                "Malformed non-dict rule6 session_schedule=%r; allowing protective SELL weekday fallback",
+                session_schedule,
+            )
+            return _sell_fallback_window(check_date)
+        logger.warning("Malformed non-dict rule6 session_schedule=%r; failing closed", session_schedule)
+        return _closed_window("INVALID_SCHEDULE")
+
+    raw_source = str(session_schedule.get("source") or "").strip().lower()
+    raw_type = str(session_schedule.get("trade_date_type") or "").strip().upper()
+    is_td = _parse_is_trading_day(session_schedule.get("is_trading_day"))
+
+    if is_td is False and raw_type == "WEEKEND":
+        return _closed_window("WEEKEND")
+
+    if raw_source != "moomoo_opend" or raw_type == "FALLBACK":
+        if is_sell:
+            logger.warning(
+                "Unverified rule6 session_schedule source=%r type=%r; allowing protective SELL weekday fallback",
+                raw_source,
+                raw_type,
+            )
+            return _sell_fallback_window(check_date)
+        logger.warning(
+            "Refusing unverified rule6 session_schedule source=%r type=%r; failing closed",
+            raw_source,
+            raw_type,
+        )
+        return _closed_window("SCHEDULE_UNAVAILABLE")
+
+    if is_td is None:
+        logger.warning(
+            "Invalid rule6 session_schedule.is_trading_day=%r; failing closed",
+            session_schedule.get("is_trading_day"),
+        )
+        return _closed_window("INVALID_SCHEDULE")
+    if is_td is False:
+        return _closed_window(raw_type or "CLOSED")
+
+    if check_date is not None:
+        raw_date = session_schedule.get("date")
+        if not isinstance(raw_date, str) or not raw_date.strip():
+            logger.warning("Missing rule6 session_schedule.date for check_date=%s; failing closed", check_date.isoformat())
+            return _closed_window("INVALID_SCHEDULE")
+        try:
+            parsed_date = date.fromisoformat(raw_date.strip())
+        except ValueError:
+            logger.warning("Invalid rule6 session_schedule.date=%r; failing closed", raw_date)
+            return _closed_window("INVALID_SCHEDULE")
+        if parsed_date != check_date:
+            logger.warning(
+                "Stale rule6 session_schedule date=%s does not match check_date=%s; failing closed",
+                parsed_date.isoformat(),
+                check_date.isoformat(),
+            )
+            return _closed_window("STALE_SCHEDULE")
+
+    raw_open = session_schedule.get("regular_open")
+    raw_close = session_schedule.get("regular_close")
+    raw_eod = session_schedule.get("day_eod_cutoff")
+
+    parsed_open = _parse_session_time(raw_open, "regular_open")
+    parsed_close = _parse_session_time(raw_close, "regular_close")
+    parsed_eod = _parse_session_time(raw_eod, "day_eod_cutoff")
+
+    if parsed_open is None or parsed_close is None or parsed_eod is None:
+        logger.warning("Missing/malformed rule6 session_schedule bounds %r; failing closed", session_schedule)
+        return _closed_window("INVALID_SCHEDULE")
+
+    regular_open = parsed_open
+    regular_close = parsed_close
+    day_eod_cutoff = parsed_eod
+    if not (regular_open < day_eod_cutoff < regular_close):
+        logger.warning(
+            "Invalid rule6 session_schedule ordering open=%s eod=%s close=%s; failing closed",
+            regular_open.strftime("%H:%M:%S"),
+            day_eod_cutoff.strftime("%H:%M:%S"),
+            regular_close.strftime("%H:%M:%S"),
+        )
+        return _closed_window("INVALID_SCHEDULE")
+
+    reason = raw_type or "WHOLE"
+
+    if is_sell or mode == "SWING":
+        start_time = regular_open
+        cutoff_time = regular_close
+    else:
+        anchor = date(2000, 1, 1)
+        start_dt = datetime.combine(anchor, regular_open) + timedelta(minutes=15)
+        start_time = start_dt.time() if start_dt.date() == anchor else time(23, 59, 59)
+
+        eod_dt = datetime.combine(anchor, day_eod_cutoff) - timedelta(minutes=60)
+        eod_minus_60 = eod_dt.time() if eod_dt.date() == anchor else time(0, 0, 0)
+        cutoff_time = min(DEFAULT_DAY_ENTRY_CUTOFF, eod_minus_60, regular_close)
+
+        if start_time >= cutoff_time:
+            return {
+                "is_open": False,
+                "reason": "WINDOW_TOO_SHORT",
+                "start": start_time,
+                "cutoff": cutoff_time,
+                "label": "CLOSED (WINDOW_TOO_SHORT)",
+            }
+
+    return {
+        "is_open": True,
+        "reason": reason,
+        "start": start_time,
+        "cutoff": cutoff_time,
+        "label": f"{start_time.strftime('%H:%M')} - {cutoff_time.strftime('%H:%M')} NY",
+    }
+
+
 def resolve_market_price(*values: Any) -> Optional[float]:
     """Return the first finite positive numeric price as float, or None."""
     for val in values:
@@ -434,37 +659,47 @@ class HardRulesEngine:
         self,
         check_time_ny: Optional[datetime] = None,
         trading_mode: str = "DAY",
-        order: Optional[OrderRequest] = None
+        order: Optional[OrderRequest] = None,
+        session_schedule: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
-        Rule 6: Trading Window Validation.
-        - DAY Mode: New entries allowed strictly between 09:45:00 and 14:44:59.999 America/New_York (< 14:45:00, 60m before EOD flatten).
-        - SWING Mode: Allows regular market session entries [09:30:00 - 16:00:00) NY without mandatory 15:45:00 force exit.
-        - Exit SELL orders allowed during full market session [09:30:00 - 16:00:00) to protect capital.
+        Rule 6: Trading Window Validation (synced with OpenD session_schedule when provided).
+        - DAY Mode: New entries allowed strictly in [regular_open + 15m, min(14:45:00, day_eod_cutoff - 60m)) NY.
+        - SWING Mode: Regular session entries [regular_open, regular_close) NY without mandatory EOD exit.
+        - Exit SELL orders allowed during full regular session [regular_open, regular_close) NY.
+        - Non-trading days (`is_trading_day=False`) are rejected with RULE_6.
         """
-        mode = order.trading_mode if order else trading_mode
+        mode = str((order.trading_mode if order else trading_mode) or "DAY").strip().upper()
         is_sell = order is not None and order.order_side == "SELL"
-        now_ny = check_time_ny or datetime.now(NY_TZ)
+        raw_now = check_time_ny or datetime.now(NY_TZ)
+        now_ny = raw_now.replace(tzinfo=NY_TZ) if raw_now.tzinfo is None else raw_now.astimezone(NY_TZ)
         current_time = now_ny.time()
 
-        if is_sell or mode == "SWING":
-            start_time = time(9, 30, 0)
-            cutoff_time = time(16, 0, 0)
-            if not (start_time <= current_time < cutoff_time):
-                session_label = "market session" if is_sell else "SWING market session"
-                raise HardRuleViolation(
-                    "RULE_6",
-                    f"Outside trading window: Current time {current_time.strftime('%H:%M:%S')} NY is outside {session_label} [09:30:00 - 16:00:00)."
-                )
-        else:
-            start_time = time(9, 45, 0)
-            cutoff_time = time(14, 45, 0)
+        window = resolve_rule6_window(
+            session_schedule=session_schedule,
+            trading_mode=mode,
+            is_sell=is_sell,
+            check_date=now_ny.date(),
+        )
+        if not window["is_open"]:
+            raise HardRuleViolation(
+                "RULE_6",
+                f"Outside trading window: Market is closed ({window['reason']}) on {now_ny.strftime('%Y-%m-%d')} NY."
+            )
 
-            if not (start_time <= current_time < cutoff_time):
-                raise HardRuleViolation(
-                    "RULE_6",
-                    f"Outside trading window: Current time {current_time.strftime('%H:%M:%S')} NY is outside allowed [09:45:00 - 14:45:00)."
-                )
+        start_time = window["start"]
+        cutoff_time = window["cutoff"]
+        if not (start_time <= current_time < cutoff_time):
+            if is_sell:
+                session_label = "market session"
+            elif mode == "SWING":
+                session_label = "SWING market session"
+            else:
+                session_label = "allowed"
+            raise HardRuleViolation(
+                "RULE_6",
+                f"Outside trading window: Current time {current_time.strftime('%H:%M:%S')} NY is outside {session_label} [{start_time.strftime('%H:%M:%S')} - {cutoff_time.strftime('%H:%M:%S')})."
+            )
 
     def validate_rule7_idempotency(self, client_order_id: str) -> None:
         """
@@ -542,7 +777,8 @@ class HardRulesEngine:
         current_equity: float,
         check_time_ny: Optional[datetime] = None,
         market_data_cache: Optional[Dict[str, Any]] = None,
-        allocated_equity: Optional[float] = None
+        allocated_equity: Optional[float] = None,
+        session_schedule: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Runs deterministic hard rule checks sequentially."""
         effective_equity = resolve_effective_equity(account_equity, allocated_equity)
@@ -550,13 +786,13 @@ class HardRulesEngine:
         if order.order_side == "BUY":
             self.validate_rule4_penny_stock(order)
             self.validate_rule5_verified_liquidity(order, market_data_cache)
-            self.validate_rule6_trading_window(check_time_ny, order=order)
+            self.validate_rule6_trading_window(check_time_ny, order=order, session_schedule=session_schedule)
             self.validate_rule1_max_risk(order, effective_equity)
             self.validate_rule2_daily_drawdown(trade_date, current_equity)
             self.validate_rule3_pdt(effective_equity, trade_date, order=order)
         else:
             # SELL orders (position exit, Stop Loss, Take Profit, liquidation)
-            self.validate_rule6_trading_window(check_time_ny, order=order)
+            self.validate_rule6_trading_window(check_time_ny, order=order, session_schedule=session_schedule)
             self.validate_rule3_pdt(effective_equity, trade_date, order=order)
 
         return {"valid": True, "client_order_id": order.client_order_id}

@@ -40,6 +40,8 @@ from .hard_rules import (
     HardRuleViolation,
     resolve_market_price as _resolve_market_price,
     resolve_effective_equity,
+    resolve_rule6_window,
+    build_unavailable_schedule,
 )
 from .moomoo_client import get_moomoo_client, _evaluate_security_tradability
 from .paperclip_dispatcher import (
@@ -2970,7 +2972,7 @@ class AgentPipeline:
         3. PDT guard (< $25k, max 3 day trades; SWING multi-day overnight holding exempt)
         4. Penny stock filter (Price >= $5.00)
         5. Order volume <= 1.0% ADV20
-        6. Market time window: DAY [09:45 - 14:45 NY] vs SWING [09:30 - 16:00 NY]
+        6. Market time window: OpenD session schedule (full-day DAY [09:45 - 14:45 NY], SWING [09:30 - 16:00 NY])
         7. Idempotency key (UUIDv4)
         8. Manual kill switch & OpenD alive
         """
@@ -3087,18 +3089,38 @@ class AgentPipeline:
             all_passed = False
             rejection_reason = "Rule 5 Violation: Order quantity exceeds 1.0% ADV20"
 
-        # Rule 6: Market Time Window (DAY: 09:45 - 14:45 NY, SWING: 09:30 - 16:00 NY)
+        # Rule 6: Market Time Window (synced with OpenD early-close/holiday session schedule; fail-closed for BUY on error)
         r6_pass = True
-        if not mock_market_window:
+        session_schedule = None
+        now_ny_local = now_ny.replace(tzinfo=NY_TZ) if now_ny.tzinfo is None else now_ny.astimezone(NY_TZ)
+        if mock_market_window:
+            window_label = "MOCKED"
+            r6_detail = f"Mocked trading window enabled ({now_ny_local.strftime('%H:%M:%S')} NY)"
+        else:
             try:
-                self.hard_rules_engine.validate_rule6_trading_window(now_ny, order=order)
-            except HardRuleViolation:
+                session_schedule = self.get_us_session_schedule(now_ny=now_ny_local)
+            except Exception as exc:
+                logger.warning("Could not resolve US session schedule for L3 Rule 6: %s", exc)
+                session_schedule = build_unavailable_schedule(now_ny_local.date())
+            window_meta = resolve_rule6_window(
+                session_schedule=session_schedule,
+                trading_mode=mode,
+                is_sell=(order.order_side == "SELL"),
+                check_date=now_ny_local.date(),
+            )
+            window_label = window_meta["label"]
+            if not window_meta["is_open"]:
                 r6_pass = False
-        window_label = "09:30 - 16:00 NY" if mode == "SWING" else "09:45 - 14:45 NY"
+                r6_detail = f"Market closed ({window_meta['reason']}) on {now_ny_local.strftime('%Y-%m-%d')} NY"
+            elif not (window_meta["start"] <= now_ny_local.time() < window_meta["cutoff"]):
+                r6_pass = False
+                r6_detail = f"Outside market trading window {now_ny_local.strftime('%H:%M:%S')}"
+            else:
+                r6_detail = f"NY time {now_ny_local.strftime('%H:%M:%S')} within trading window"
         rule_checks.append({
             "rule": f"Rule 6: Market Window {window_label}",
             "passed": r6_pass,
-            "detail": f"NY time {now_ny.strftime('%H:%M:%S')} within trading window" if r6_pass else f"Outside market trading window {now_ny.strftime('%H:%M:%S')}"
+            "detail": r6_detail
         })
         if not r6_pass and all_passed:
             all_passed = False
@@ -4211,7 +4233,7 @@ class AgentPipeline:
             return _reject_guardrail(f"INVALID_ORDER_REQUEST: {exc}")
 
         # Fail-closed backend guardrails for Paperclip-approved BUY orders (#122):
-        # 1) HardRulesEngine.validate_all() (incl. Rule 6 14:45 NY DAY cutoff, ADV20, price, risk, cap, PDT)
+        # 1) HardRulesEngine.validate_all() (incl. Rule 6 OpenD session cutoff, ADV20, price, risk, cap, PDT)
         now_ny = datetime.now(NY_TZ)
         if now_ny.tzinfo is None:
             now_ny = now_ny.replace(tzinfo=NY_TZ)
@@ -4269,6 +4291,19 @@ class AgentPipeline:
         current_equity = broker_equity if broker_equity is not None else account_equity
 
         try:
+            session_schedule = self.get_us_session_schedule(now_ny=now_ny)
+        except Exception as exc:
+            logger.warning("Could not resolve US session schedule for Rule 6 guardrail on %s: %s", symbol, exc)
+            session_schedule = build_unavailable_schedule(now_ny.date())
+
+        # Refresh clock immediately after blocking broker/schedule I/O to avoid TOCTOU cutoff bypass
+        check_now_ny = datetime.now(NY_TZ)
+        if check_now_ny.date() != now_ny.date():
+            session_schedule = build_unavailable_schedule(check_now_ny.date())
+        now_ny = check_now_ny
+        trade_date = now_ny.strftime("%Y-%m-%d")
+
+        try:
             self.hard_rules_engine.validate_all(
                 order=order_req_obj,
                 account_equity=account_equity,
@@ -4277,6 +4312,7 @@ class AgentPipeline:
                 check_time_ny=now_ny,
                 market_data_cache=market_data_cache,
                 allocated_equity=allocated_equity,
+                session_schedule=session_schedule,
             )
         except HardRuleViolation as hrv:
             return _reject_guardrail(f"{hrv.rule_code}: {hrv.message}")
