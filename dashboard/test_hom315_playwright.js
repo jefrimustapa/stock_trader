@@ -75,7 +75,7 @@ async function runSuite() {
     // 3. UAC 2 Verification: Verify L1->L4 deliberation and paper trading orders
     assertCheck('UAC 2: L1 Tariq & Nawwar analysis displayed', pageText.includes('Tariq') && pageText.includes('Nawwar'));
     assertCheck('UAC 2: L2 Haziq portfolio & position sizing displayed', pageText.includes('Haziq'));
-    assertCheck('UAC 2: L3 Danial 8 Hard Rules matrix displayed', pageText.includes('Danial') && pageText.includes('Semakan 8 Hard Rules'));
+    assertCheck('UAC 2: L3 Danial Risk Audit matrix displayed', pageText.includes('Danial') && pageText.includes('Danial Risk Audit Matrix'));
     assertCheck('UAC 2: Orders table displays SIMULATE status & columns', pageText.includes('SIMULATE') || pageText.includes('SUBMITTED') || pageText.includes('FILLED') || pageText.includes('PENDING'));
 
     // 4. UAC 3 Verification: Order cancellation button check

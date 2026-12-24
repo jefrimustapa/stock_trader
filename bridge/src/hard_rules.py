@@ -308,7 +308,7 @@ class HardRuleViolation(Exception):
 
 class HardRulesEngine:
     """
-    Deterministic implementation of the 8 safety hard rules.
+    Deterministic implementation of the Danial Risk Audit checks.
     100% Python-based verification before routing to broker gateway.
     """
 

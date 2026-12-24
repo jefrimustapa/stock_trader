@@ -86,16 +86,23 @@ export const getDanialDisplayState = (danial) => {
       modalStatus: 'MONITORING / SKIPPED',
       borderColor: 'info.main',
       notes: danial.notes || danial.rejection_reason || 'L3 Danial audit skipped for held position monitoring.',
-      emptyRowText: 'L3 8 Hard Rules audit skipped (held position monitoring only).',
+      emptyRowText: 'L3 Danial Risk Audit skipped (held position monitoring only).',
     };
   }
+  const checks = Array.isArray(danial.rule_checks) ? danial.rule_checks : [];
+  const totalCount = checks.length;
+  const passedCount = checks.filter((rc) => rc?.passed === true).length;
   if (danial.passed === true) {
+    const hasMismatch = totalCount > 0 && passedCount < totalCount;
+    const scoreBadge = totalCount > 0
+      ? (hasMismatch ? `${passedCount}/${totalCount} PARTIAL` : `${passedCount}/${totalCount} PASSED`)
+      : 'PASSED';
     return {
-      chipLabel: '8/8 PASSED',
-      chipColor: 'success',
-      modalStatus: 'PASSED ALL HARD RULES',
+      chipLabel: scoreBadge,
+      chipColor: hasMismatch ? 'warning' : 'success',
+      modalStatus: totalCount > 0 ? `PASSED ${passedCount}/${totalCount} CHECKS` : 'PASSED',
       borderColor: sneatTokens.warning.main,
-      notes: danial.notes || 'Passed all 8 Hard Rules.',
+      notes: danial.notes || (totalCount > 0 ? `Passed ${passedCount}/${totalCount} Danial Risk Audit checks.` : 'Passed Danial Risk Audit.'),
       emptyRowText: 'No individual rule check rows recorded.',
     };
   }
@@ -424,25 +431,37 @@ export const buildDeliberationSummary = (delib, mode = 'SWING', nawwarThreshold 
       color: !hasHaziq ? 'default' : haziqPassed ? 'success' : 'error',
       scoreText: totalScore !== null ? String(totalScore) : '-',
     },
-    {
-      key: 'l3_danial',
-      label: 'L3 Danial',
-      status: !hasDanial
-        ? 'SKIP'
-        : danialSkipped
-        ? 'SKIP'
-        : danial.passed === true
-        ? 'PASS'
-        : 'FAIL',
-      color: !hasDanial
-        ? 'default'
-        : danialSkipped
-        ? 'info'
-        : danial.passed === true
-        ? 'success'
-        : 'error',
-      scoreText: hasDanial && danial.passed === true ? '8/8' : '-',
-    },
+    (() => {
+      const danialChecks = hasDanial && Array.isArray(danial.rule_checks) ? danial.rule_checks : [];
+      const danialTotal = danialChecks.length;
+      const danialPassedCount = danialChecks.filter((rc) => rc?.passed === true).length;
+      const danialHasMismatch = hasDanial && !danialSkipped && danial.passed === true && danialTotal > 0 && danialPassedCount < danialTotal;
+      return {
+        key: 'l3_danial',
+        label: 'L3 Danial',
+        status: !hasDanial
+          ? 'SKIP'
+          : danialSkipped
+          ? 'SKIP'
+          : danialHasMismatch
+          ? 'PARTIAL'
+          : danial.passed === true
+          ? 'PASS'
+          : 'FAIL',
+        color: !hasDanial
+          ? 'default'
+          : danialSkipped
+          ? 'info'
+          : danialHasMismatch
+          ? 'warning'
+          : danial.passed === true
+          ? 'success'
+          : 'error',
+        scoreText: hasDanial && !danialSkipped && danial.passed === true
+          ? (danialTotal > 0 ? `${danialPassedCount}/${danialTotal}` : 'PASS')
+          : '-',
+      };
+    })(),
   ];
 
   const decision = formatDeliberationDecision(delib?.final_decision);
@@ -1597,7 +1616,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                   {
                     key: 'l3',
                     title: 'L3 RISK AUDIT',
-                    agent: 'Danial & 8 Hard Rules',
+                    agent: 'Danial Risk Audit',
                     agentBadges: [{ key: 'danial' }],
                     token: sneatTokens.warning,
                     outputCount: latestCycle?.passed_l3 ?? 0,
@@ -2295,7 +2314,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                       </Box>
 
                       <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, mb: 1, display: 'block' }}>
-                        8 Hard Rules Check (Risk Audit Matrix):
+                        Danial Risk Audit Matrix:
                       </Typography>
 
                       <TableContainer component={Paper} elevation={0} sx={{ bgcolor: 'action.hover', borderRadius: 1.5 }}>
@@ -2305,7 +2324,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                               ruleChecks.map((rc, rIdx) => (
                                 <TableRow key={rIdx}>
                                   <TableCell sx={{ py: 0.5, borderBottom: 'none', width: 24 }}>
-                                    {rc.passed ? (
+                                    {rc.passed === true ? (
                                       <CheckCircleIcon sx={{ color: sneatTokens.success.main, fontSize: 16 }} />
                                     ) : (
                                       <CancelIcon sx={{ color: sneatTokens.error.main, fontSize: 16 }} />
@@ -3464,7 +3483,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     return (
                       <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>
                         <Typography variant="subtitle2" sx={{ fontWeight: 700, color: sneatTokens.success.main, mb: 0.5 }}>
-                          L3 Danial Risk & Compliance (8 Hard Rules)
+                          L3 Danial Risk Audit
                         </Typography>
                         <Typography variant="body2" sx={{ fontSize: '0.82rem' }}>
                           Status: <strong>{modalDanialState.modalStatus}</strong>

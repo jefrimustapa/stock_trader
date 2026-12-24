@@ -5,7 +5,7 @@
  * 1. danial == null -> NO AUDIT DATA chip + empty-state table row + fallback notes
  * 2. danial.skipped == true -> MONITORING / SKIPPED chip + empty-state row + Thesis Modal status
  * 3. danial without rule_checks + rejection_reason ('QA_GATE') -> REJECTED + QA_GATE fallback
- * 4. danial passed == true with 8 rule_checks -> 8/8 PASSED + 8 rows
+ * 4. danial passed == true with 14 rule_checks -> 14/14 PASSED + 14 rows
  */
 
 const { chromium } = require('playwright');
@@ -116,7 +116,7 @@ async function runSuite() {
 
     const skippedText = await page.innerText('body');
     assertCheck('Skipped state shows MONITORING / SKIPPED badge', skippedText.includes('MONITORING / SKIPPED'));
-    assertCheck('Skipped state does NOT show REJECTED badge on Danial card', !skippedText.includes('8/8 PASSED') && skippedText.includes('L3 8 Hard Rules audit skipped'));
+    assertCheck('Skipped state does NOT show PASSED badge on Danial card', !skippedText.includes('PASSED') && skippedText.includes('L3 Danial Risk Audit skipped'));
     assertCheck('Skipped state shows descriptive notes', skippedText.includes('L3 Danial Audit skipped (Monitoring Only'));
 
     await page.screenshot({ path: `${SCREENSHOT_DIR}/hom481_danial_skipped.png`, fullPage: false });
@@ -186,20 +186,20 @@ async function runSuite() {
     await page.unroute('**/api/agents/activity*');
 
     // -------------------------------------------------------------------------
-    // Case 4: danial passed == true with 8 rule_checks
+    // Case 4: danial passed == true with 14 rule_checks (dynamic count)
     // -------------------------------------------------------------------------
-    console.log('--- Case 4: danial passed == true with 8 rule_checks ---');
+    console.log('--- Case 4: danial passed == true with 14 rule_checks ---');
     const passedDanial = {
       agent: 'Danial',
       role: 'L3 Risk & Compliance Officer',
       symbol: 'US.MSFT',
       passed: true,
-      rule_checks: Array.from({ length: 8 }, (_, idx) => ({
-        rule: `Rule ${idx + 1}`,
+      rule_checks: Array.from({ length: 14 }, (_, idx) => ({
+        rule: `Check ${idx + 1}`,
         passed: true,
         detail: 'OK',
       })),
-      notes: 'PASSED 8/8 risk rules & unique position guard.',
+      notes: 'Danial Risk Audit: PASSED 14/14 checks.',
     };
     await page.route('**/api/agents/activity*', async (route) => {
       await route.fulfill({
@@ -212,8 +212,34 @@ async function runSuite() {
     await page.reload({ waitUntil: 'networkidle', timeout: 30000 });
     await page.waitForSelector('text=Danial (L3 Risk & Compliance Officer)', { timeout: 15000 });
     const passedText = await page.innerText('body');
-    assertCheck('Passed state shows 8/8 PASSED badge', passedText.includes('8/8 PASSED'));
-    assertCheck('Passed state renders Rule 1..Rule 8', passedText.includes('Rule 1') && passedText.includes('Rule 8'));
+    assertCheck('Passed state shows 14/14 PASSED badge', passedText.includes('14/14 PASSED'));
+    assertCheck('Passed state renders Danial Risk Audit Matrix', passedText.includes('Danial Risk Audit Matrix'));
+    assertCheck('Passed state renders Check 1..Check 14', passedText.includes('Check 1') && passedText.includes('Check 14'));
+    await page.unroute('**/api/agents/activity*');
+
+    // -------------------------------------------------------------------------
+    // Case 5: danial passed == true with empty rule_checks -> PASSED (no 0/0 or 8/8)
+    // -------------------------------------------------------------------------
+    console.log('--- Case 5: danial passed == true with empty rule_checks ---');
+    const emptyPassedDanial = {
+      agent: 'Danial',
+      role: 'L3 Risk & Compliance Officer',
+      symbol: 'US.AAPL',
+      passed: true,
+      rule_checks: [],
+      notes: 'Passed Danial Risk Audit.',
+    };
+    await page.route('**/api/agents/activity*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(buildMockActivity([makeDelib('US.AAPL', emptyPassedDanial, 'L4_DISPATCH', 'APPROVED_FOR_EXECUTION')])),
+      });
+    });
+    await page.reload({ waitUntil: 'networkidle', timeout: 30000 });
+    await page.waitForSelector('text=Danial (L3 Risk & Compliance Officer)', { timeout: 15000 });
+    const emptyPassedText = await page.innerText('body');
+    assertCheck('Empty rule_checks shows PASSED without 0/0 or 8/8', emptyPassedText.includes('PASSED') && !emptyPassedText.includes('0/0') && !emptyPassedText.includes('8/8'));
 
     if (consoleErrors.length > 0) {
       console.log('  Console errors:', JSON.stringify(consoleErrors));

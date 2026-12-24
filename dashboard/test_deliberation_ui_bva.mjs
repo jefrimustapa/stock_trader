@@ -65,7 +65,60 @@ assert.equal(getDanialDisplayState(null).chipLabel, 'NO AUDIT DATA');
 assert.equal(getDanialDisplayState(undefined).chipLabel, 'NO AUDIT DATA');
 assert.equal(getDanialDisplayState({}).chipLabel, 'NO AUDIT DATA');
 assert.equal(getDanialDisplayState({ skipped: true }).chipLabel, 'MONITORING / SKIPPED');
-assert.equal(getDanialDisplayState({ passed: true }).chipLabel, '8/8 PASSED');
+assert.equal(getDanialDisplayState({ passed: true }).chipLabel, 'PASSED');
+assert.equal(getDanialDisplayState({ passed: true, rule_checks: [] }).chipLabel, 'PASSED');
+assert.equal(
+  getDanialDisplayState({
+    passed: true,
+    rule_checks: Array.from({ length: 14 }, (_, i) => ({ rule: `C${i + 1}`, passed: true })),
+  }).chipLabel,
+  '14/14 PASSED'
+);
+assert.equal(
+  getDanialDisplayState({
+    passed: true,
+    rule_checks: Array.from({ length: 16 }, (_, i) => ({ rule: `C${i + 1}`, passed: true })),
+  }).chipLabel,
+  '16/16 PASSED'
+);
+assert.equal(
+  getDanialDisplayState({
+    passed: true,
+    rule_checks: [
+      { rule: 'C1', passed: true },
+      { rule: 'C2', passed: false },
+    ],
+  }).chipLabel,
+  '1/2 PARTIAL'
+);
+assert.equal(
+  getDanialDisplayState({
+    passed: true,
+    rule_checks: [
+      { rule: 'C1', passed: true },
+      { rule: 'C2', passed: false },
+    ],
+  }).chipColor,
+  'warning'
+);
+assert.equal(
+  buildDeliberationSummary({ danial: { skipped: true, passed: true, rule_checks: [{ rule: 'C1', passed: true }] } }).stagePills.find((s) => s.key === 'l3_danial')?.scoreText,
+  '-'
+);
+{
+  const partialPill = buildDeliberationSummary({
+    danial: {
+      passed: true,
+      rule_checks: [
+        { rule: 'C1', passed: true },
+        { rule: 'C2', passed: false },
+      ],
+    },
+  }).stagePills.find((s) => s.key === 'l3_danial');
+  assert.equal(partialPill?.status, 'PARTIAL');
+  assert.equal(partialPill?.color, 'warning');
+  assert.equal(partialPill?.scoreText, '1/2');
+}
 assert.equal(getDanialDisplayState({ passed: false, rejection_reason: 'R1' }).chipLabel, 'REJECTED');
 assert.match(getDanialDisplayState({ passed: false, rejection_reason: 'R1' }).emptyRowText, /R1/);
 

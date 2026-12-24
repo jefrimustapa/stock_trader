@@ -71,7 +71,7 @@ export const DOC_TOPICS = [
             [
               'Bridge (L1–L4)',
               'Head Office & Rulebook',
-              'Runs the AI analysts, enforces all 8 safety rules, tracks fees, manages automated exits, and records every decision.',
+              'Runs the AI analysts, enforces Danial Risk Audit checks (14 mandatory + 2 conditional), tracks fees, manages automated exits, and records every decision.',
             ],
             [
               'OpenD',
@@ -146,11 +146,11 @@ export const DOC_TOPICS = [
             {
               badge: 'L3 Gate',
               color: 'warning',
-              label: 'Danial (8 Hard Rules)',
+              label: 'Danial Risk Audit',
               detail: 'Pure Python safety rules — blocks risky, duplicate, or out-of-window orders',
-              more: 'Checks Rule 1 (risk <= 1.0% DAY & SWING), Rule 2 (drawdown <= 5%), Rule 3 (PDT), Rule 4 (>= $5), Rule 5 (<= 1% ADV-20), Rule 6 (NY window), Rule 7 (UUIDv4), Rule 8 (Kill Switch), auto-adjusted position cap, and Fee-Drag Gate (min $100, <= 1.0%).',
+              more: 'Runs 14 mandatory + 2 conditional checks (up to 16 total): Risk <= 1.0%, Drawdown <= 5%, PDT, Price >= $5, <= 1% ADV-20, OpenD NY session window (early-close aware), UUIDv4 idempotency, OpenD/Kill Switch, duplicate buy control, max concurrent positions, single-counter cap, post-exit cooldown, Fee-Drag Gate, pause buying, plus conditional combined risk & buying ceiling.',
               targetTopic: 'trading-hard-rules',
-              targetLabel: 'Open 8 Hard Rules',
+              targetLabel: 'Open Danial Risk Audit',
             },
             {
               badge: 'L4 Execute',
@@ -178,7 +178,7 @@ export const DOC_TOPICS = [
             ['1. Scan', 'Screener (L0)', 'Filters US stocks (NYSE, NASDAQ, AMEX) into MOMENTUM and SETUP watchlists within your 30-day K-Line data allowance.'],
             ['2. Research', 'Bridge (L1)', 'Tariq checks price charts and Nawwar checks news, earnings, and buyout announcements.'],
             ['3. Decide & Size', 'Bridge (L2)', 'Haziq blends both scores, calculates share count, and includes estimated Moomoo fees before proposing a trade.'],
-            ['4. Safety Check', 'Bridge (L3)', 'Danial runs 8 strict Python rules (Hard Rules). If even one fails, the order is blocked automatically.'],
+            ['4. Safety Check', 'Bridge (L3)', 'Danial runs the Danial Risk Audit checks (14 mandatory + 2 conditional). If even one fails, the order is blocked automatically.'],
             ['5. Send Order', 'OpenD (L4)', 'Approved orders go through OpenD in simulation mode (MOOMOO_TRD_ENV=SIMULATE) once status reads OpenD: CONNECTED.'],
             ['6. Watch & Exit', 'Bridge (Exit Sentinel)', 'Watches every open trade for TP1 (50% partial exit + Break-Even + Chandelier Trailing), Mode B full-target exit, Stop Loss, or early risk exits. See Exit & Sell Types for the full TP1 walkthrough.'],
           ],
@@ -226,10 +226,10 @@ export const DOC_TOPICS = [
               badge: 'BUY FLOW',
               color: 'success',
               label: 'New Watchlist Idea',
-              detail: 'L0 Screener → L1 (Tariq & Nawwar) → L2 (Haziq sizing & fees) → L3 (Danial 8 Hard Rules + Unique Guard) → L4 BUY via OpenD',
+              detail: 'L0 Screener → L1 (Tariq & Nawwar) → L2 (Haziq sizing & fees) → L3 (Danial Risk Audit) → L4 BUY via OpenD',
               more: 'Only runs when pause_buying is OFF and trading_enabled is ON. Checks Moomoo OpenD live tradable positions and live pending BUY orders only (never stale SQLite paper_orders) to block duplicates unless allow_scale_in is enabled.',
               targetTopic: 'trading-hard-rules',
-              targetLabel: 'Open 8 Hard Rules',
+              targetLabel: 'Open Danial Risk Audit',
             },
             {
               badge: 'SELL / HOLD FLOW',
@@ -268,7 +268,7 @@ export const DOC_TOPICS = [
             [
               'L3',
               'Danial (Safety Officer)',
-              'Enforces all 8 deterministic Hard Rules in Python. AI agents cannot override or negotiate past Danial.',
+              'Enforces Danial Risk Audit checks (14 mandatory + 2 conditional) in Python. AI agents cannot override or negotiate past Danial.',
             ],
             [
               'L4',
@@ -369,7 +369,7 @@ export const DOC_TOPICS = [
             ['REJECTED_HAZIQ_SENTIMENT_THRESHOLD', 'Normalized sentiment score (S_sent_norm) was below Haziq’s mode bar (>= 80.0 SWING / >= 50.0 DAY).'],
             ['REJECTED_HAZIQ_ZERO_SHARES', 'Position sizing calculated 0 shares under current risk/capital limits.'],
             ['REJECTED_HAZIQ_FEE_DRAG', 'Round-trip Moomoo fee drag exceeded Haziq’s profitability gate.'],
-            ['REJECTED_DANIAL_HARD_RULES (...)', 'Safety officer (Danial) blocked the order under one of the 8 Hard Rules or the unique position guard.'],
+            ['REJECTED_DANIAL_HARD_RULES (...)', 'Safety officer (Danial) blocked the order under one of the Danial Risk Audit checks (14 mandatory + 2 conditional).'],
           ],
         },
       },
@@ -379,18 +379,18 @@ export const DOC_TOPICS = [
     id: 'trading-hard-rules',
     title: 'Trading & Hard Rules',
     shortTitle: 'Hard Rules',
-    subtitle: '8 Safety Gates & Guardrails',
+    subtitle: 'Danial Risk Audit & Guardrails (14 Mandatory + 2 Conditional)',
     badge: 'Safety',
     badgeColor: 'warning',
     summary:
-      'Think of HardRulesEngine (L3 Danial) as physical circuit breakers in a house. No matter how confident an AI analyst feels, these 8 pure-Python rules block risky orders automatically before they ever reach OpenD.',
+      'Think of Danial Risk Audit (L3 HardRulesEngine & agent pipeline) as physical circuit breakers in a house. No matter how confident an AI analyst feels, these pure-Python checks (14 mandatory + 2 conditional, up to 16 total) block risky orders automatically before they ever reach OpenD.',
     sections: [
       {
-        heading: '1. The 8 Deterministic Hard Rules (L3 Danial)',
+        heading: '1. Danial Risk Audit Checks (14 Mandatory + 2 Conditional)',
         description:
-          'Every OrderRequest is checked sequentially in bridge/src/hard_rules.py. Any failed check immediately rejects the trade with an HTTP 422 (or 409/503) error.',
+          'Every candidate order is evaluated sequentially across bridge/src/hard_rules.py and bridge/src/agent_pipeline.py. Any failed check immediately rejects the trade with an HTTP 422 (or 409/503) error.',
         table: {
-          headers: ['Rule', 'Guardrail Name', 'Exact Code Limit & Plain-English Meaning'],
+          headers: ['Check', 'Guardrail Name', 'Exact Code Limit & Plain-English Meaning'],
           rows: [
             [
               'Rule 1',
@@ -419,8 +419,8 @@ export const DOC_TOPICS = [
             ],
             [
               'Rule 6',
-              'Trading Window (NY Time)',
-              'DAY BUY: 09:45:00–14:44:59 America/New_York. SWING BUY & ALL SELLs: 09:30:00–15:59:59 ET. Keeps entries out of the chaotic opening/closing bell.',
+              'Trading Window (OpenD Schedule)',
+              'Synced with verified Moomoo OpenD US session schedule (handles holidays & early-close days; fails closed for BUY on error). Full-day regular sessions: DAY BUY 09:45:00–14:44:59 ET, SWING BUY & ALL SELLs 09:30:00–15:59:59 ET.',
             ],
             [
               'Rule 7',
@@ -429,13 +429,48 @@ export const DOC_TOPICS = [
             ],
             [
               'Rule 8',
-              'Emergency Kill Switch',
-              'execute_rule8_kill_switch cancels all open orders and liquidates positions in < 3.0 seconds. Honestly reports KILL_SWITCH_LOCAL_ONLY if OpenD is disconnected.',
+              'Emergency Kill Switch & OpenD Alive',
+              'execute_rule8_kill_switch cancels all open orders and liquidates positions in < 3.0 seconds. Honestly reports KILL_SWITCH_LOCAL_ONLY if OpenD is disconnected. Fails closed if broker gateway is offline.',
             ],
             [
-              'Fee-Drag Gate',
-              'Min Notional & Max Fee Drag %',
-              'Blocks micro-orders where notional < $100.00 (FEE_GATE_MIN_NOTIONAL) or round-trip Moomoo fees > 1.0% of notional (FEE_GATE_MAX_FEE_DRAG_PCT) or expected profit/fee < 2.0x.',
+              'Check 9',
+              'Active Position Control',
+              'Blocks duplicate BUY orders for symbols with an active Moomoo pending order or open tradable position (unless allow_scale_in is enabled).',
+            ],
+            [
+              'Check 10',
+              'Max Concurrent Positions',
+              'Limits open/pending tradable symbols to the auto-adjusted ceiling limit (see table 1b below).',
+            ],
+            [
+              'Check 11',
+              'Single-Counter Exposure Cap',
+              'Combined existing + new order exposure for one symbol must stay within the auto-adjusted single-position equity cap.',
+            ],
+            [
+              'Check 12',
+              'Post-Exit Cooldown',
+              'Prevents immediate re-entry after exiting a symbol (default 60 minutes cooldown_minutes).',
+            ],
+            [
+              'Check 13',
+              'Fee-Drag & Min Notional Gate',
+              'Blocks micro-orders where notional < $100.00 (FEE_GATE_MIN_NOTIONAL), round-trip Moomoo fees > 1.0% of notional (FEE_GATE_MAX_FEE_DRAG_PCT), or expected profit/fee < 2.0x.',
+            ],
+            [
+              'Check 14',
+              'Pause Mode Control',
+              'Blocks new BUY orders when pause_buying is enabled (Watch Mode: analysis & position monitoring only).',
+            ],
+            [
+              'Conditional 1',
+              'Combined Symbol Risk',
+              'Active only when allow_scale_in is ON or an existing position exists. Combined symbol risk must remain <= allowed risk %.',
+            ],
+            [
+              'Conditional 2',
+              'Dynamic Portfolio Buying Ceiling',
+              'Active only when new_stock_buying_limit is set. Order value must not exceed the remaining available buying limit.',
             ],
           ],
         },
@@ -457,7 +492,7 @@ export const DOC_TOPICS = [
       {
         heading: '2. Extra Safety Controls You Can Toggle',
         description:
-          'Beyond the 8 hard rules, operators have three dashboard switches stored in screener_config.sqlite.',
+          'Beyond the Danial Risk Audit checks, operators have three dashboard switches stored in screener_config.sqlite.',
         bullets: [
           {
             label: 'Master Trading Switch (trading_enabled)',
@@ -1046,7 +1081,7 @@ export const DOC_TOPICS = [
             ],
             [
               'Orders Blocked (HTTP 422 / 409 / 503)',
-              'One of Danial’s 8 Hard Rules stopped the order (e.g., outside NY hours, < $5 stock, > 5% daily loss, duplicate order ID, or unverified equity).',
+              'One of the Danial Risk Audit checks stopped the order (e.g., outside OpenD session hours, < $5 stock, > 5% daily loss, duplicate order ID, fee drag, or unverified equity).',
               'Check the Logs page or Agents page for the exact rule code (RULE_1 through RULE_8) explaining why the safety gate triggered.',
             ],
             [
