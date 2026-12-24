@@ -268,11 +268,9 @@ export const getNawwarDisplayState = (nawwar, mode = 'SWING') => {
 };
 
 export const formatScoreMargin = (score, threshold) => {
-  if (score === null || score === undefined || score === '' || typeof score === 'boolean') return '-';
-  if (threshold === null || threshold === undefined || threshold === '' || typeof threshold === 'boolean') return '-';
-  const num = Number(score);
-  const thr = Number(threshold);
-  if (!Number.isFinite(num) || !Number.isFinite(thr)) return '-';
+  const num = toFiniteScore(score);
+  const thr = toFiniteScore(threshold);
+  if (num === null || thr === null) return '-';
   const diff = num - thr;
   const rounded = Math.abs(diff) < 0.05 ? 0 : diff;
   return rounded > 0 ? `+${rounded.toFixed(1)}` : rounded.toFixed(1);
@@ -289,7 +287,7 @@ export const formatDeliberationDecision = (finalDecision) => {
   const detailMatch = raw.match(/^([A-Z0-9_]+)\s*\((.*)\)\s*$/);
   const code = detailMatch ? detailMatch[1] : raw;
   const detail = detailMatch ? detailMatch[2].trim() || null : null;
-  if (code.includes('APPROVED')) {
+  if (code === 'APPROVED' || code.startsWith('APPROVED_')) {
     return { label: 'Approved for Execution', color: 'success', raw, detail };
   }
   const labels = {
@@ -308,14 +306,15 @@ export const formatDeliberationDecision = (finalDecision) => {
     .replace(/\b\w/g, (c) => c.toUpperCase());
   return {
     label: humanized,
-    color: code.startsWith('REJECTED') || code.startsWith('BLOCKED') ? 'error' : 'default',
+    color: code.startsWith('REJECTED') || code.startsWith('BLOCKED') || code.startsWith('NOT_APPROVED') ? 'error' : 'default',
     raw,
     detail,
   };
 };
 
 const toFiniteScore = (val) => {
-  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+  if (val === null || val === undefined || typeof val === 'boolean') return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
   const n = Number(val);
   return Number.isFinite(n) ? n : null;
 };
@@ -387,13 +386,10 @@ export const detectScoreFormulaMismatch = (delib, mode = 'SWING') => {
 
 export const buildDeliberationSummary = (delib, mode = 'SWING', nawwarThreshold = null) => {
   const modeNorm = String(mode || 'SWING').toUpperCase() === 'DAY' ? 'DAY' : 'SWING';
-  const sentThreshold =
-    nawwarThreshold !== null && nawwarThreshold !== undefined && Number.isFinite(Number(nawwarThreshold))
-      ? Number(nawwarThreshold)
-      : modeNorm === 'DAY'
-      ? 50
-      : 80;
+  const sentThreshold = toFiniteScore(nawwarThreshold) ?? (modeNorm === 'DAY' ? 50 : 80);
 
+  const hasTariq = Boolean(delib?.tariq && typeof delib.tariq === 'object' && Object.keys(delib.tariq).length > 0);
+  const hasNawwar = Boolean(delib?.nawwar && typeof delib.nawwar === 'object' && Object.keys(delib.nawwar).length > 0);
   const techScore = toFiniteScore(delib?.tariq?.s_tech);
   const sentScore = toFiniteScore(delib?.nawwar?.s_sent_norm);
   const totalScore = toFiniteScore(delib?.haziq?.s_total);
@@ -401,7 +397,7 @@ export const buildDeliberationSummary = (delib, mode = 'SWING', nawwarThreshold 
   const nawwarPassed = Boolean(delib?.nawwar?.passed) && nawwarMeetsThr;
   const tariqPassed = Boolean(delib?.tariq?.passed);
   const haziqPassed = delib?.haziq?.passed === true;
-  const hasHaziq = Boolean(delib?.haziq && Object.keys(delib.haziq).length > 0);
+  const hasHaziq = Boolean(delib?.haziq && typeof delib.haziq === 'object' && Object.keys(delib.haziq).length > 0);
   const danial = delib?.danial;
   const hasDanial = Boolean(danial && typeof danial === 'object' && Object.keys(danial).length > 0);
   const danialSkipped = hasDanial && (Boolean(danial.skipped) || danial.status === 'MONITORING_ONLY');
@@ -410,15 +406,15 @@ export const buildDeliberationSummary = (delib, mode = 'SWING', nawwarThreshold 
     {
       key: 'l1_tech',
       label: 'L1 Tech',
-      status: !delib?.tariq ? 'N/A' : tariqPassed ? 'PASS' : 'FAIL',
-      color: !delib?.tariq ? 'default' : tariqPassed ? 'info' : 'error',
+      status: !hasTariq ? 'N/A' : tariqPassed ? 'PASS' : 'FAIL',
+      color: !hasTariq ? 'default' : tariqPassed ? 'info' : 'error',
       scoreText: techScore !== null ? String(techScore) : '-',
     },
     {
       key: 'l1_sent',
       label: 'L1 Sent',
-      status: !delib?.nawwar ? 'N/A' : nawwarPassed ? 'PASS' : 'FAIL',
-      color: !delib?.nawwar ? 'default' : nawwarPassed ? 'primary' : 'error',
+      status: !hasNawwar ? 'N/A' : nawwarPassed ? 'PASS' : 'FAIL',
+      color: !hasNawwar ? 'default' : nawwarPassed ? 'primary' : 'error',
       scoreText: sentScore !== null ? String(sentScore) : '-',
     },
     {
@@ -451,14 +447,21 @@ export const buildDeliberationSummary = (delib, mode = 'SWING', nawwarThreshold 
 
   const decision = formatDeliberationDecision(delib?.final_decision);
   const mismatch = detectScoreFormulaMismatch(delib, modeNorm);
+  const isApproved = decision.color === 'success';
 
   let headlineReason = decision.detail || decision.label;
-  if (delib?.final_decision && String(delib.final_decision).includes('APPROVED')) {
+  if (isApproved) {
     headlineReason = `Passed all gates in ${modeNorm} mode (S_total ${totalScore ?? '-'}/100).`;
-  } else if (!tariqPassed && delib?.tariq) {
-    headlineReason = `Stopped at L1 Tech: S_tech ${techScore ?? '-'} below required 60.0.`;
-  } else if (!nawwarPassed && delib?.nawwar) {
-    headlineReason = `Stopped at L1 Sent: S_sent_norm ${sentScore ?? '-'} below ${modeNorm} gate ${sentThreshold.toFixed(1)}.`;
+  } else if (hasTariq && !tariqPassed) {
+    headlineReason =
+      techScore !== null && techScore < 60.0
+        ? `Stopped at L1 Tech: S_tech ${techScore} below required 60.0.`
+        : 'Stopped at L1 Tech (rejected by agent — see notes below).';
+  } else if (hasNawwar && !nawwarPassed) {
+    headlineReason =
+      sentScore !== null && sentScore < sentThreshold
+        ? `Stopped at L1 Sent: S_sent_norm ${sentScore} below ${modeNorm} gate ${sentThreshold.toFixed(1)}.`
+        : 'Stopped at L1 Sent (rejected by agent — see notes below).';
   } else if (hasHaziq && !haziqPassed) {
     if (mismatch.gateDecisionConflict) {
       headlineReason = `Rejected at L2 Haziq despite displayed ${modeNorm} gates passing — see thesis & mismatch warning below.`;

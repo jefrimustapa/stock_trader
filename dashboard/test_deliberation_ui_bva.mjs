@@ -135,9 +135,37 @@ assert.equal(detectScoreFormulaMismatch(exactDay, 'DAY').hasMismatch, false);
 // Within rounding tolerance (<= 0.5)
 const roundedDay = { ...exactDay, haziq: { passed: true, s_total: 72.8 } };
 assert.equal(detectScoreFormulaMismatch(roundedDay, 'DAY').hasMismatch, false);
-// Null / boolean guards
+// Null / boolean / whitespace / non-finite guards
+assert.equal(formatScoreMargin('   ', 65), '-');
+assert.equal(formatScoreMargin(65, '   '), '-');
+assert.equal(formatScoreMargin(NaN, 65), '-');
+assert.equal(formatScoreMargin(Infinity, 65), '-');
+assert.equal(formatDeliberationDecision('NOT_APPROVED').color, 'error');
+assert.equal(formatDeliberationDecision('REJECTED_NOT_APPROVED').color, 'error');
 assert.equal(detectScoreFormulaMismatch({}, 'DAY').hasMismatch, false);
 assert.equal(detectScoreFormulaMismatch({ tariq: { s_tech: true }, nawwar: { s_sent_norm: 60 }, haziq: { s_total: 60 } }, 'DAY').formulaMismatch, false);
+assert.equal(detectScoreFormulaMismatch({ tariq: { s_tech: NaN }, nawwar: { s_sent_norm: 60 }, haziq: { s_total: 60 } }, 'DAY').formulaMismatch, false);
+assert.equal(detectScoreFormulaMismatch({ tariq: { s_tech: Infinity }, nawwar: { s_sent_norm: 60 }, haziq: { s_total: 60 } }, 'DAY').formulaMismatch, false);
+
+// Exact formula drift boundary (0.5 tolerance vs 0.6 drift)
+assert.equal(detectScoreFormulaMismatch({ ...exactDay, haziq: { passed: true, s_total: 72.9 } }, 'DAY').formulaMismatch, false);
+const drift06 = detectScoreFormulaMismatch({ ...exactDay, haziq: { passed: true, s_total: 73.0 } }, 'DAY');
+assert.equal(drift06.formulaMismatch, true);
+assert.equal(drift06.gateDecisionConflict, false);
+
+// Empty L1 objects ({}) and contradictory agent reject above threshold
+const emptyL1Summary = buildDeliberationSummary({ tariq: {}, nawwar: {}, haziq: {}, danial: {} }, 'DAY', '');
+assert.equal(emptyL1Summary.stagePills[0].status, 'N/A');
+assert.equal(emptyL1Summary.stagePills[1].status, 'N/A');
+assert.equal(emptyL1Summary.headlineReason, 'Pending / Unknown');
+
+const nawwarAgentRejectAboveGate = buildDeliberationSummary({
+  tariq: { passed: true, s_tech: 75 },
+  nawwar: { passed: false, s_sent_norm: 70 },
+  final_decision: 'REJECTED_NAWWAR_SENTIMENT_GATE',
+}, 'DAY', false);
+assert.match(nawwarAgentRejectAboveGate.headlineReason, /rejected by agent/i);
+assert.doesNotMatch(nawwarAgentRejectAboveGate.headlineReason, /below DAY gate/i);
 
 // --- buildDeliberationSummary branches ---
 const msgrSummary = buildDeliberationSummary(msgrDelib, 'DAY', 50);
