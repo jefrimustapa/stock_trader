@@ -15,6 +15,7 @@ import re
 import sqlite3
 import threading
 import time as time_mod
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -2049,6 +2050,8 @@ class AgentPipeline:
         "holdings", "holding", "group", "class", "common", "stock",
         "ordinary", "shares", "adr", "ads", "etf", "trust", "reit",
         "the", "and", "of", "com", "org", "net",
+        "on", "at", "us", "in", "to", "is", "be", "by", "or", "as",
+        "an", "it", "no", "if", "so", "up", "we", "do", "go", "ai",
     })
 
     _NEWS_GENERIC_DESCRIPTORS = frozenset({
@@ -2070,16 +2073,17 @@ class AgentPipeline:
     ) -> Tuple[List[Dict[str, Any]], int, bool]:
         """Filters non-SEC news headlines that do not match the target company name or explicit ticker tag."""
         title_str = company_title.strip() if isinstance(company_title, str) else ""
-        if not title_str:
-            return list(items), 0, False
+        if not title_str or not isinstance(items, (list, tuple)):
+            return (list(items) if isinstance(items, (list, tuple)) else []), 0, False
 
+        ascii_title = unicodedata.normalize("NFKD", title_str).encode("ascii", "ignore").decode("ascii")
         norm_ticker = str(clean_ticker or "").strip().upper().removeprefix("US.")
         raw_tokens = [
-            tok for tok in re.findall(r"[a-zA-Z0-9]+", title_str.lower())
+            tok for tok in re.findall(r"[a-zA-Z0-9]+", ascii_title.lower())
             if tok not in cls._NEWS_ENTITY_STOPWORDS
         ]
         # Prefer distinctive tokens (len >= 3, excluding generic sector descriptors);
-        # fall back to non-generic len >= 2 tokens (e.g. 3M, HP, F5, BP, JD, C3, AI),
+        # fall back to non-generic len >= 2 tokens (e.g. 3M, HP, F5, BP, JD, C3),
         # then any len >= 2 token (e.g. "United Airlines") so valid companies aren't emptied.
         name_tokens = [tok for tok in raw_tokens if len(tok) >= 3 and tok not in cls._NEWS_GENERIC_DESCRIPTORS]
         if not name_tokens:
@@ -2099,12 +2103,18 @@ class AgentPipeline:
         if not name_tokens and not ticker_patterns:
             return list(items), 0, False
 
-        name_patterns = [re.compile(rf"\b{re.escape(tok)}\b", re.IGNORECASE) for tok in name_tokens]
+        # Match 2-char tokens case-sensitively in uppercase (e.g. HP, BP, JD, 3M) to avoid English word collisions.
+        name_patterns = [
+            re.compile(rf"\b{re.escape(tok.upper())}\b") if len(tok) == 2
+            else re.compile(rf"\b{re.escape(tok)}\b", re.IGNORECASE)
+            for tok in name_tokens
+        ]
 
         kept: List[Dict[str, Any]] = []
         dropped_titles: List[str] = []
         for item in items:
             if not isinstance(item, dict):
+                logger.warning("[Nawwar] Entity filter skipped non-dict news item for %s: %r", norm_ticker or "UNKNOWN", item)
                 continue
             src = str(item.get("source") or "").strip().upper()
             if src == "SEC_EDGAR":
@@ -2365,13 +2375,17 @@ class AgentPipeline:
                 })
                 news_source = "+".join(sources_present) if sources_present else "MULTI_SOURCE"
         elif candidate.get("company_name"):
-            news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
-                news_items, clean_ticker, candidate.get("company_name")
-            )
+            if isinstance(news_items, (list, tuple)):
+                news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
+                    news_items, clean_ticker, candidate.get("company_name")
+                )
+            else:
+                logger.warning("[Nawwar] Non-list news_items payload for %s: %r", symbol, type(news_items).__name__)
+                news_items = []
             if not news_items and filtered_out_count > 0:
-                if news_source == "CANDIDATE_PAYLOAD":
-                    news_source = "HEURISTIC_FALLBACK"
+                news_source = "HEURISTIC_FALLBACK"
                 news_headline = f"Latest News & Market Sentiment {clean_ticker}"
+                news_url = None
 
         # Determine news confidence
         if not news_items or len(news_items) == 0:
@@ -4508,7 +4522,9 @@ class AgentPipeline:
                 break
 
             if rsi_val is None:
-                if not saw_invalid_non_missing:
+                if saw_invalid_non_missing:
+                    logger.warning("All provided RSI candidates were invalid for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
+                else:
                     logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
             elif not math.isfinite(rsi_val):
                 return _reject_guardrail(
@@ -4520,7 +4536,7 @@ class AgentPipeline:
                 )
             elif rsi_val > max_rsi_14:
                 return _reject_guardrail(
-                    f"OVERBOUGHT_RSI: rsi_14={rsi_val:.2f} exceeds DAY max {max_rsi_14:.2f}."
+                    f"OVERBOUGHT_RSI: {rsi_source}={rsi_val:.2f} exceeds DAY max {max_rsi_14:.2f}."
                 )
 
         if getattr(BridgeConfig, "SAME_DAY_EARNINGS_COOLDOWN_ENABLED", True):

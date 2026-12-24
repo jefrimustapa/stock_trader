@@ -1,7 +1,6 @@
 """Regression, BVA, and E2E tests for DAY max RSI_14 guardrail and Nawwar news entity filter."""
 from __future__ import annotations
 
-import math
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -215,6 +214,29 @@ class TestNewsEntityFilter(unittest.TestCase):
         self.assertEqual(len(kept_gen), 1)
         self.assertIn("QuantumX", kept_gen[0]["title"])
 
+        # Common 2-letter function words ("on", "at", "us") and accented names ("Estée")
+        kept_on, _, _ = AgentPipeline._filter_news_by_entity(
+            [{"title": "Markets rally on Fed news", "source": "YAHOO_RSS"}],
+            "ONON",
+            "On Holding AG",
+        )
+        self.assertEqual(kept_on, [])
+        kept_at, _, _ = AgentPipeline._filter_news_by_entity(
+            [{"title": "Buyout offer at $26.00 per share", "source": "YAHOO_RSS"}],
+            "T",
+            "AT&T Inc.",
+        )
+        self.assertEqual(kept_at, [])
+        kept_el, _, _ = AgentPipeline._filter_news_by_entity(
+            [
+                {"title": "Data release at 10:00 EST today", "source": "YAHOO_RSS"},
+                {"title": "Estee Lauder lifts full-year guidance", "source": "YAHOO_RSS"},
+            ],
+            "EL",
+            "Estée Lauder Companies Inc.",
+        )
+        self.assertEqual([x["title"] for x in kept_el], ["Estee Lauder lifts full-year guidance"])
+
     def test_nawwar_e2e_mixed_and_all_colliding_headlines(self) -> None:
         pipeline = AgentPipeline.__new__(AgentPipeline)
         pipeline.moomoo_client = None
@@ -242,13 +264,16 @@ class TestNewsEntityFilter(unittest.TestCase):
         self.assertEqual(res_mixed["news_count"], 1)
         self.assertIn("Maase Inc.", res_mixed["news_headline"])
 
-        # All-colliding headlines: zero_news_fallback=True, passed=False
+        # All-colliding headlines: zero_news_fallback=True, passed=False, stale url/source cleared
         res_all = pipeline.evaluate_nawwar_sentiment(
             {
                 "symbol": "US.MAAS",
                 "company_name": "Maase Inc.",
                 "price": 25.24,
                 "change_pct": 2.0,
+                "news_source": "YAHOO_RSS",
+                "news_url": "https://example.com/colliding-maas-group",
+                "news_headline": "Maas Group Committee Says Founder's Offer Undervalues Company",
                 "news_items": [
                     {"title": "Maas Group Committee Says Founder's Offer Undervalues Company", "source": "YAHOO_RSS"},
                 ],
@@ -260,6 +285,9 @@ class TestNewsEntityFilter(unittest.TestCase):
         self.assertEqual(res_all["news_count"], 0)
         self.assertTrue(res_all["zero_news_fallback"])
         self.assertFalse(res_all["passed"])
+        self.assertEqual(res_all["news_source"], "HEURISTIC_FALLBACK")
+        self.assertNotIn("colliding-maas-group", res_all["news_url"])
+        self.assertNotIn("Maas Group", res_all["news_headline"])
 
 
 if __name__ == "__main__":
