@@ -2051,6 +2051,16 @@ class AgentPipeline:
         "the", "and", "of", "com", "org", "net",
     })
 
+    _NEWS_GENERIC_DESCRIPTORS = frozenset({
+        "global", "international", "national", "american", "united", "first",
+        "capital", "financial", "bank", "bancorp", "energy", "technology",
+        "technologies", "systems", "solutions", "services", "partners",
+        "ventures", "therapeutics", "pharma", "health", "healthcare",
+        "medical", "solar", "auto", "motors", "airlines", "acquisition",
+        "resources", "industries", "industrial", "enterprises", "investments",
+        "digital", "media", "communications", "bio", "biosciences",
+    })
+
     @classmethod
     def _filter_news_by_entity(
         cls,
@@ -2064,11 +2074,19 @@ class AgentPipeline:
             return list(items), 0, False
 
         norm_ticker = str(clean_ticker or "").strip().upper().removeprefix("US.")
-        name_tokens = [
+        raw_tokens = [
             tok for tok in re.findall(r"[a-zA-Z0-9]+", title_str.lower())
-            if len(tok) >= 3 and tok not in cls._NEWS_ENTITY_STOPWORDS
+            if tok not in cls._NEWS_ENTITY_STOPWORDS
         ]
-        name_patterns = [re.compile(rf"\b{re.escape(tok)}\b", re.IGNORECASE) for tok in name_tokens]
+        # Prefer distinctive tokens (len >= 3, excluding generic sector descriptors);
+        # fall back to non-generic len >= 2 tokens (e.g. 3M, HP, F5, BP, JD, C3, AI),
+        # then any len >= 2 token (e.g. "United Airlines") so valid companies aren't emptied.
+        name_tokens = [tok for tok in raw_tokens if len(tok) >= 3 and tok not in cls._NEWS_GENERIC_DESCRIPTORS]
+        if not name_tokens:
+            name_tokens = [tok for tok in raw_tokens if len(tok) >= 2 and tok not in cls._NEWS_GENERIC_DESCRIPTORS]
+        if not name_tokens:
+            name_tokens = [tok for tok in raw_tokens if len(tok) >= 2]
+
         ticker_patterns: List[re.Pattern[str]] = []
         if norm_ticker:
             esc = re.escape(norm_ticker)
@@ -2078,9 +2096,16 @@ class AgentPipeline:
                 re.compile(rf"\b(?:NASDAQ|NYSE|AMEX)\s*:\s*{esc}\b", re.IGNORECASE),
             ]
 
+        if not name_tokens and not ticker_patterns:
+            return list(items), 0, False
+
+        name_patterns = [re.compile(rf"\b{re.escape(tok)}\b", re.IGNORECASE) for tok in name_tokens]
+
         kept: List[Dict[str, Any]] = []
         dropped_titles: List[str] = []
         for item in items:
+            if not isinstance(item, dict):
+                continue
             src = str(item.get("source") or "").strip().upper()
             if src == "SEC_EDGAR":
                 kept.append(item)
@@ -2132,10 +2157,16 @@ class AgentPipeline:
         merged, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
             merged, clean_ticker, company_title
         )
+        kept_counts_by_source: Dict[str, int] = {}
+        for it in merged:
+            src_key = str(it.get("source") or "").strip().upper()
+            if src_key:
+                kept_counts_by_source[src_key] = kept_counts_by_source.get(src_key, 0) + 1
         sources_meta = {
             name: {
                 "status": results[name][1],
-                "count": len(results[name][0]),
+                "count": kept_counts_by_source.get(name, 0),
+                "raw_count": len(results[name][0]),
                 "error": results[name][2],
             }
             for name in source_order
@@ -2337,6 +2368,10 @@ class AgentPipeline:
             news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
                 news_items, clean_ticker, candidate.get("company_name")
             )
+            if not news_items and filtered_out_count > 0:
+                if news_source == "CANDIDATE_PAYLOAD":
+                    news_source = "HEURISTIC_FALLBACK"
+                news_headline = f"Latest News & Market Sentiment {clean_ticker}"
 
         # Determine news confidence
         if not news_items or len(news_items) == 0:
@@ -4445,34 +4480,48 @@ class AgentPipeline:
                     logger.warning("Invalid volume_ratio_20=%r for %s: %s", raw_vr20, symbol, exc)
 
             max_rsi_14 = BridgeConfig.get_day_max_rsi_14()
-            raw_rsi = None
-            def _is_missing_rsi(val: Any) -> bool:
-                return val is None or (isinstance(val, str) and not val.strip())
+            rsi_candidates: List[Tuple[str, Any]] = []
             if isinstance(tariq_analysis, dict) and isinstance(tariq_analysis.get("indicators"), dict):
-                raw_rsi = tariq_analysis["indicators"].get("rsi_14")
-                if _is_missing_rsi(raw_rsi):
-                    raw_rsi = tariq_analysis["indicators"].get("rsi")
-            if _is_missing_rsi(raw_rsi):
-                raw_rsi = candidate.get("rsi_14")
-            if _is_missing_rsi(raw_rsi):
-                raw_rsi = candidate.get("rsi")
-            if _is_missing_rsi(raw_rsi):
-                logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
-            elif isinstance(raw_rsi, bool):
-                logger.warning("Invalid bool rsi_14=%r for %s; skipping OVERBOUGHT_RSI check.", raw_rsi, symbol)
-            else:
+                rsi_candidates.append(("tariq.indicators.rsi_14", tariq_analysis["indicators"].get("rsi_14")))
+                rsi_candidates.append(("tariq.indicators.rsi", tariq_analysis["indicators"].get("rsi")))
+            rsi_candidates.append(("candidate.rsi_14", candidate.get("rsi_14")))
+            rsi_candidates.append(("candidate.rsi", candidate.get("rsi")))
+
+            rsi_val: Optional[float] = None
+            rsi_source = ""
+            saw_invalid_non_missing = False
+            for src_label, cand_rsi in rsi_candidates:
+                if cand_rsi is None or (isinstance(cand_rsi, str) and not cand_rsi.strip()):
+                    continue
+                if isinstance(cand_rsi, bool):
+                    logger.warning("Invalid bool %s=%r for %s; continuing RSI fallback.", src_label, cand_rsi, symbol)
+                    saw_invalid_non_missing = True
+                    continue
                 try:
-                    rsi_val = float(raw_rsi)
-                    if not math.isfinite(rsi_val):
-                        return _reject_guardrail(
-                            f"OVERBOUGHT_RSI: rsi_14={rsi_val!r} is non-finite."
-                        )
-                    if rsi_val > max_rsi_14:
-                        return _reject_guardrail(
-                            f"OVERBOUGHT_RSI: rsi_14={rsi_val:.2f} exceeds DAY max {max_rsi_14:.2f}."
-                        )
+                    parsed_rsi = float(cand_rsi)
                 except (ValueError, TypeError) as exc:
-                    logger.warning("Invalid rsi_14=%r for %s: %s", raw_rsi, symbol, exc)
+                    logger.warning("Invalid %s=%r for %s: %s; continuing RSI fallback.", src_label, cand_rsi, symbol, exc)
+                    saw_invalid_non_missing = True
+                    continue
+                rsi_val = parsed_rsi
+                rsi_source = src_label
+                break
+
+            if rsi_val is None:
+                if not saw_invalid_non_missing:
+                    logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
+            elif not math.isfinite(rsi_val):
+                return _reject_guardrail(
+                    f"OVERBOUGHT_RSI: {rsi_source}={rsi_val!r} is non-finite."
+                )
+            elif rsi_val < 0.0:
+                return _reject_guardrail(
+                    f"OVERBOUGHT_RSI: {rsi_source}={rsi_val:.2f} is negative/invalid."
+                )
+            elif rsi_val > max_rsi_14:
+                return _reject_guardrail(
+                    f"OVERBOUGHT_RSI: rsi_14={rsi_val:.2f} exceeds DAY max {max_rsi_14:.2f}."
+                )
 
         if getattr(BridgeConfig, "SAME_DAY_EARNINGS_COOLDOWN_ENABLED", True):
             raw_nawwar_et = nawwar_analysis.get("earnings_today") if isinstance(nawwar_analysis, dict) else None

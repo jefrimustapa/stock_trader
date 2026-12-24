@@ -110,6 +110,12 @@ class BridgeConfig:
     MAX_SIGNAL_AGE_SECONDS: int = _parse_positive_env_int("MAX_SIGNAL_AGE_SECONDS", 180)
     MIN_VOLUME_RATIO_20: float = _parse_positive_env_float("MIN_VOLUME_RATIO_20", 0.5)
     DAY_MAX_RSI_14: float = _parse_positive_env_float("DAY_MAX_RSI_14", 75.0)
+    if DAY_MAX_RSI_14 <= 50.0 or DAY_MAX_RSI_14 > 100.0:
+        logger.warning(
+            "DAY_MAX_RSI_14=%r out of safe range (50.0, 100.0]; falling back to default 75.0",
+            DAY_MAX_RSI_14,
+        )
+        DAY_MAX_RSI_14 = 75.0
     SAME_DAY_EARNINGS_COOLDOWN_ENABLED: bool = os.getenv("SAME_DAY_EARNINGS_COOLDOWN_ENABLED", "true").lower() in ("true", "1", "yes")
 
     # Canonical Trading Rule Constants (Single Source of Truth)

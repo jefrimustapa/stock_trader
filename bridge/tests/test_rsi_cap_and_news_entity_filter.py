@@ -118,11 +118,22 @@ class TestOverboughtRsiGuardrail(unittest.TestCase):
             res_nf = self._run_submit(mode="DAY", indicators={"rsi_14": nf, "volume_ratio_20": 1.2})
             self.assertIn("OVERBOUGHT_RSI", str(res_nf.get("message") or ""))
 
-        # Fallback from rsi_14=None or blank string to rsi=79.15 rejected
-        res_fb = self._run_submit(mode="DAY", indicators={"rsi_14": None, "rsi": 79.15, "volume_ratio_20": 1.2})
-        self.assertIn("OVERBOUGHT_RSI", str(res_fb.get("message") or ""))
-        res_blank = self._run_submit(mode="DAY", indicators={"rsi_14": "   ", "rsi": 79.15, "volume_ratio_20": 1.2})
-        self.assertIn("OVERBOUGHT_RSI", str(res_blank.get("message") or ""))
+        # Fallback from rsi_14=None, blank string, bool, or unparseable string to rsi=79.15 rejected
+        for bad_primary in (None, "   ", "N/A", True):
+            res_fb = self._run_submit(mode="DAY", indicators={"rsi_14": bad_primary, "rsi": 79.15, "volume_ratio_20": 1.2})
+            self.assertIn("OVERBOUGHT_RSI", str(res_fb.get("message") or ""), msg=f"bad_primary={bad_primary!r}")
+
+        # Negative RSI rejected
+        res_neg = self._run_submit(mode="DAY", indicators={"rsi_14": -5.0, "volume_ratio_20": 1.2})
+        self.assertIn("OVERBOUGHT_RSI", str(res_neg.get("message") or ""))
+
+        # Fallback to candidate["rsi_14"] when indicators empty
+        res_cand = self._run_submit(
+            mode="DAY",
+            indicators={},
+            candidate_overrides={"rsi_14": 79.15},
+        )
+        self.assertIn("OVERBOUGHT_RSI", str(res_cand.get("message") or ""))
 
         # None / bool skipped (warn & continue, not OVERBOUGHT_RSI)
         for skip_val in (None, True, False):
@@ -175,6 +186,34 @@ class TestNewsEntityFilter(unittest.TestCase):
         self.assertTrue(applied_e)
         self.assertEqual(filtered_e, 1)
         self.assertEqual(kept_e, [])
+
+        # Short-name US equity (HP Inc.) retains legitimate headline mentioning HP
+        kept_hp, filtered_hp, applied_hp = AgentPipeline._filter_news_by_entity(
+            [
+                {"title": "HP announces new enterprise laptop lineup", "source": "YAHOO_RSS"},
+                {"title": "Unrelated macro market wrap", "source": "YAHOO_RSS"},
+            ],
+            "HPQ",
+            "HP Inc.",
+        )
+        self.assertTrue(applied_hp)
+        self.assertEqual(filtered_hp, 1)
+        self.assertEqual(len(kept_hp), 1)
+        self.assertIn("HP", kept_hp[0]["title"])
+
+        # Generic corporate descriptor ("Energy") must not allow unrelated headline
+        kept_gen, filtered_gen, applied_gen = AgentPipeline._filter_news_by_entity(
+            [
+                {"title": "Global energy prices jump today", "source": "YAHOO_RSS"},
+                {"title": "QuantumX Energy reports strong Q4", "source": "YAHOO_RSS"},
+            ],
+            "QXE",
+            "QuantumX Energy Holdings Inc.",
+        )
+        self.assertTrue(applied_gen)
+        self.assertEqual(filtered_gen, 1)
+        self.assertEqual(len(kept_gen), 1)
+        self.assertIn("QuantumX", kept_gen[0]["title"])
 
     def test_nawwar_e2e_mixed_and_all_colliding_headlines(self) -> None:
         pipeline = AgentPipeline.__new__(AgentPipeline)
