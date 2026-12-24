@@ -2082,8 +2082,15 @@ class AgentPipeline:
             return (list(items) if isinstance(items, (list, tuple)) else []), 0, False
 
         ascii_title = unicodedata.normalize("NFKD", title_str).encode("ascii", "ignore").decode("ascii")
-        # Strip SEC EDGAR jurisdiction/state tags such as \DE\, /DE/, /MD/, /NV/, /CA/
-        ascii_title = re.sub(r"\s*[\\/]+[A-Za-z0-9]{2,}[\\/]+\s*", " ", ascii_title).strip()
+        # Strip SEC EDGAR jurisdiction/state tags (e.g. \DE\, /MD/, (DE)) and trailing share-class qualifiers
+        ascii_title = re.sub(r"\s*[\\/]+[A-Za-z0-9]{2,}[\\/]+\s*", " ", ascii_title)
+        ascii_title = re.sub(r"\s*\(\s*[A-Z]{2}\s*\)\s*", " ", ascii_title)
+        ascii_title = re.sub(
+            r"(?:\s*[-–—]\s*|\s+)(?:class\s+[a-z0-9]+|common\s+stock|ordinary\s+shares?|adr|ads|new)\s*$",
+            "",
+            ascii_title,
+            flags=re.IGNORECASE,
+        ).strip()
         if not ascii_title:
             return list(items), 0, False
         norm_ticker = str(clean_ticker or "").strip().upper().removeprefix("US.")
@@ -2121,10 +2128,12 @@ class AgentPipeline:
         if norm_ticker:
             esc = re.escape(norm_ticker)
             ticker_patterns = [
-                re.compile(rf"\${esc}\b"),
-                re.compile(rf"\(\s*{esc}\s*\)"),
-                re.compile(rf"\b(?:NASDAQ|NYSE|AMEX)\s*:\s*{esc}\b", re.IGNORECASE),
+                re.compile(rf"\${esc}(?!\w|-)"),
+                re.compile(rf"\b(?:NASDAQ|NASDAQGS|NASDAQGM|NASDAQCM|NYSE|NYSEARCA|AMEX)\s*:\s*{esc}\b", re.IGNORECASE),
             ]
+            # Avoid bare single-letter parenthetical collisions like "Class (A)" or "Series (C)".
+            if len(norm_ticker) >= 2:
+                ticker_patterns.append(re.compile(rf"\(\s*{esc}\s*\)"))
 
         if not name_tokens and not phrase_patterns and not ticker_patterns:
             return list(items), 0, False
@@ -2147,7 +2156,8 @@ class AgentPipeline:
             if src == "SEC_EDGAR":
                 kept.append(item)
                 continue
-            text = f"{item.get('title') or ''} {item.get('summary') or ''}"
+            raw_text = f"{item.get('title') or ''} {item.get('summary') or ''}"
+            text = unicodedata.normalize("NFKD", raw_text).encode("ascii", "ignore").decode("ascii")
             matched = any(p.search(text) for p in name_patterns) or any(p.search(text) for p in ticker_patterns)
             if matched:
                 kept.append(item)
@@ -2196,6 +2206,8 @@ class AgentPipeline:
         )
         kept_counts_by_source: Dict[str, int] = {}
         for it in merged:
+            if not isinstance(it, dict):
+                continue
             src_key = str(it.get("source") or "").strip().upper()
             if src_key:
                 kept_counts_by_source[src_key] = kept_counts_by_source.get(src_key, 0) + 1
@@ -2398,10 +2410,10 @@ class AgentPipeline:
                 sources_present = sorted({
                     str(it.get("source") or "").strip().upper()
                     for it in merged_items
-                    if str(it.get("source") or "").strip()
+                    if isinstance(it, dict) and str(it.get("source") or "").strip()
                 })
                 news_source = "+".join(sources_present) if sources_present else "MULTI_SOURCE"
-        elif candidate.get("company_name"):
+        elif isinstance(candidate.get("company_name"), str) and candidate.get("company_name").strip():
             if isinstance(news_items, (list, tuple)):
                 news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
                     news_items, clean_ticker, candidate.get("company_name")
@@ -2412,8 +2424,8 @@ class AgentPipeline:
         elif news_items:
             logger.warning("[Nawwar] Payload news_items supplied for %s without company_name; entity filter skipped.", symbol)
 
-        # Clear stale pre-populated news metadata when filtering drops all headlines (or live fetch returned empty).
-        if not news_items and (filtered_out_count > 0 or candidate.get("news_items") is None):
+        # Clear stale pre-populated news metadata when no surviving headlines remain.
+        if not news_items:
             news_source = "HEURISTIC_FALLBACK"
             news_headline = f"Latest News & Market Sentiment {clean_ticker}"
             news_url = None
@@ -4534,29 +4546,24 @@ class AgentPipeline:
 
             rsi_val: Optional[float] = None
             rsi_source = ""
-            saw_invalid_non_missing = False
             for src_label, cand_rsi in rsi_candidates:
                 if cand_rsi is None or (isinstance(cand_rsi, str) and not cand_rsi.strip()):
                     continue
                 if isinstance(cand_rsi, bool):
-                    logger.warning("Invalid bool %s=%r for %s; continuing RSI fallback.", src_label, cand_rsi, symbol)
-                    saw_invalid_non_missing = True
-                    continue
+                    return _reject_guardrail(
+                        f"OVERBOUGHT_RSI: {src_label}={cand_rsi!r} is invalid/bool."
+                    )
                 try:
                     parsed_rsi = float(cand_rsi)
-                except (ValueError, TypeError) as exc:
-                    logger.warning("Invalid %s=%r for %s: %s; continuing RSI fallback.", src_label, cand_rsi, symbol, exc)
-                    saw_invalid_non_missing = True
-                    continue
+                except (ValueError, TypeError):
+                    return _reject_guardrail(
+                        f"OVERBOUGHT_RSI: {src_label}={cand_rsi!r} is invalid/unparseable."
+                    )
                 rsi_val = parsed_rsi
                 rsi_source = src_label
                 break
 
             if rsi_val is None:
-                if saw_invalid_non_missing:
-                    return _reject_guardrail(
-                        f"OVERBOUGHT_RSI: invalid/unparseable RSI value(s) provided for DAY BUY {symbol}."
-                    )
                 logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
             elif not math.isfinite(rsi_val):
                 return _reject_guardrail(

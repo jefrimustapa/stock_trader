@@ -117,10 +117,18 @@ class TestOverboughtRsiGuardrail(unittest.TestCase):
             res_nf = self._run_submit(mode="DAY", indicators={"rsi_14": nf, "volume_ratio_20": 1.2})
             self.assertIn("OVERBOUGHT_RSI", str(res_nf.get("message") or ""))
 
-        # Fallback from rsi_14=None, blank string, bool, or unparseable string to rsi=79.15 rejected
-        for bad_primary in (None, "   ", "N/A", True):
-            res_fb = self._run_submit(mode="DAY", indicators={"rsi_14": bad_primary, "rsi": 79.15, "volume_ratio_20": 1.2})
-            self.assertIn("OVERBOUGHT_RSI", str(res_fb.get("message") or ""), msg=f"bad_primary={bad_primary!r}")
+        # Fallback from missing rsi_14=None or blank string to rsi=79.15 rejected
+        for missing_primary in (None, "   "):
+            res_fb = self._run_submit(mode="DAY", indicators={"rsi_14": missing_primary, "rsi": 79.15, "volume_ratio_20": 1.2})
+            self.assertIn("OVERBOUGHT_RSI", str(res_fb.get("message") or ""), msg=f"missing_primary={missing_primary!r}")
+
+        # Malformed non-missing primary RSI fails closed even if a stale lower-precedence value exists
+        for bad_primary in ("N/A", "79.15%", True, False):
+            res_stale = self._run_submit(
+                mode="DAY",
+                indicators={"rsi_14": bad_primary, "rsi": 55.0, "volume_ratio_20": 1.2},
+            )
+            self.assertIn("OVERBOUGHT_RSI", str(res_stale.get("message") or ""), msg=f"bad_primary={bad_primary!r}")
 
         # Negative RSI rejected
         res_neg = self._run_submit(mode="DAY", indicators={"rsi_14": -5.0, "volume_ratio_20": 1.2})
@@ -261,12 +269,37 @@ class TestNewsEntityFilter(unittest.TestCase):
         kept_el, _, _ = AgentPipeline._filter_news_by_entity(
             [
                 {"title": "Data release at 10:00 EST today", "source": "YAHOO_RSS"},
-                {"title": "Estee Lauder lifts full-year guidance", "source": "YAHOO_RSS"},
+                {"title": "Estée Lauder lifts full-year guidance", "source": "YAHOO_RSS"},
+                {"title": "Estee Lauder opens flagship store", "source": "YAHOO_RSS"},
             ],
             "EL",
             "Estée Lauder Companies Inc.",
         )
-        self.assertEqual([x["title"] for x in kept_el], ["Estee Lauder lifts full-year guidance"])
+        self.assertEqual(
+            [x["title"] for x in kept_el],
+            ["Estée Lauder lifts full-year guidance", "Estee Lauder opens flagship store"],
+        )
+
+        # SEC qualifiers ((DE), - Class A) and $T-Mobile hyphen collision
+        kept_qual, _, _ = AgentPipeline._filter_news_by_entity(
+            [
+                {"title": "On Holding reports record Q4 sales", "source": "YAHOO_RSS"},
+                {"title": "Markets rally on Fed news", "source": "YAHOO_RSS"},
+            ],
+            "ONON",
+            "On Holding AG - Class A",
+        )
+        self.assertEqual([x["title"] for x in kept_qual], ["On Holding reports record Q4 sales"])
+        kept_tmob, _, _ = AgentPipeline._filter_news_by_entity(
+            [
+                {"title": "$T-Mobile expands 5G network", "source": "YAHOO_RSS"},
+                {"title": "Class (T) shares mentioned", "source": "YAHOO_RSS"},
+                {"title": "AT&T raises dividend", "source": "YAHOO_RSS"},
+            ],
+            "T",
+            "AT&T Inc. (DE)",
+        )
+        self.assertEqual([x["title"] for x in kept_tmob], ["AT&T raises dividend"])
 
     def test_nawwar_e2e_mixed_and_all_colliding_headlines(self) -> None:
         pipeline = AgentPipeline.__new__(AgentPipeline)
