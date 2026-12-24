@@ -235,51 +235,61 @@ class TestHardRulesTradingModeBVA(unittest.TestCase):
     def test_rule6_trading_window_day_vs_swing(self):
         """
         Rule 6 Trading Window:
-        - DAY: [09:45:00, 15:45:00) NY
-        - SWING: [09:30:00, 16:00:00) NY (no 15:45 force exit cutoff)
+        - DAY: [09:45:00, 14:45:00) NY
+        - SWING: [09:30:00, 16:00:00) NY (no mandatory DAY EOD exit cutoff)
         """
         # 09:29:59 NY -> Both fail
         t_092959 = datetime(2026, 11, 20, 9, 29, 59, tzinfo=NY_TZ)
+        sched = {
+            "date": "2026-11-20",
+            "is_trading_day": True,
+            "trade_date_type": "WHOLE",
+            "regular_open": "09:30:00",
+            "regular_close": "16:00:00",
+            "day_eod_cutoff": "15:50:00",
+            "source": "moomoo_opend",
+        }
+        with self.assertRaises(HardRuleViolation) as ctx_day_open:
+            self.engine.validate_rule6_trading_window(t_092959, trading_mode="DAY", session_schedule=sched)
+        self.assertIn("09:45:00", ctx_day_open.exception.message)
         with self.assertRaises(HardRuleViolation):
-            self.engine.validate_rule6_trading_window(t_092959, trading_mode="DAY")
-        with self.assertRaises(HardRuleViolation):
-            self.engine.validate_rule6_trading_window(t_092959, trading_mode="SWING")
+            self.engine.validate_rule6_trading_window(t_092959, trading_mode="SWING", session_schedule=sched)
 
         # 09:30:00 NY -> SWING passes, DAY fails
         t_093000 = datetime(2026, 11, 20, 9, 30, 0, tzinfo=NY_TZ)
         with self.assertRaises(HardRuleViolation):
-            self.engine.validate_rule6_trading_window(t_093000, trading_mode="DAY")
-        self.engine.validate_rule6_trading_window(t_093000, trading_mode="SWING")
+            self.engine.validate_rule6_trading_window(t_093000, trading_mode="DAY", session_schedule=sched)
+        self.engine.validate_rule6_trading_window(t_093000, trading_mode="SWING", session_schedule=sched)
 
         # 09:45:00 NY -> Both pass
         t_094500 = datetime(2026, 11, 20, 9, 45, 0, tzinfo=NY_TZ)
-        self.engine.validate_rule6_trading_window(t_094500, trading_mode="DAY")
-        self.engine.validate_rule6_trading_window(t_094500, trading_mode="SWING")
+        self.engine.validate_rule6_trading_window(t_094500, trading_mode="DAY", session_schedule=sched)
+        self.engine.validate_rule6_trading_window(t_094500, trading_mode="SWING", session_schedule=sched)
 
-        # 15:44:59 NY -> Both pass
-        t_154459 = datetime(2026, 11, 20, 15, 44, 59, tzinfo=NY_TZ)
-        self.engine.validate_rule6_trading_window(t_154459, trading_mode="DAY")
-        self.engine.validate_rule6_trading_window(t_154459, trading_mode="SWING")
+        # 14:44:59 NY -> Both pass (updated for PR #142 DAY cutoff)
+        t_144459 = datetime(2026, 11, 20, 14, 44, 59, tzinfo=NY_TZ)
+        self.engine.validate_rule6_trading_window(t_144459, trading_mode="DAY", session_schedule=sched)
+        self.engine.validate_rule6_trading_window(t_144459, trading_mode="SWING", session_schedule=sched)
 
-        # 15:45:00 NY -> DAY fails (force exit), SWING passes
-        t_154500 = datetime(2026, 11, 20, 15, 45, 0, tzinfo=NY_TZ)
+        # 14:45:00 NY -> DAY fails (60m before EOD flatten), SWING passes
+        t_144500 = datetime(2026, 11, 20, 14, 45, 0, tzinfo=NY_TZ)
         with self.assertRaises(HardRuleViolation) as ctx:
-            self.engine.validate_rule6_trading_window(t_154500, trading_mode="DAY")
+            self.engine.validate_rule6_trading_window(t_144500, trading_mode="DAY", session_schedule=sched)
         self.assertEqual(ctx.exception.rule_code, "RULE_6")
-        self.engine.validate_rule6_trading_window(t_154500, trading_mode="SWING")
+        self.engine.validate_rule6_trading_window(t_144500, trading_mode="SWING", session_schedule=sched)
 
         # 15:59:59 NY -> DAY fails, SWING passes
         t_155959 = datetime(2026, 11, 20, 15, 59, 59, tzinfo=NY_TZ)
         with self.assertRaises(HardRuleViolation):
-            self.engine.validate_rule6_trading_window(t_155959, trading_mode="DAY")
-        self.engine.validate_rule6_trading_window(t_155959, trading_mode="SWING")
+            self.engine.validate_rule6_trading_window(t_155959, trading_mode="DAY", session_schedule=sched)
+        self.engine.validate_rule6_trading_window(t_155959, trading_mode="SWING", session_schedule=sched)
 
         # 16:00:00 NY -> Both fail (market session closed)
         t_160000 = datetime(2026, 11, 20, 16, 0, 0, tzinfo=NY_TZ)
         with self.assertRaises(HardRuleViolation):
-            self.engine.validate_rule6_trading_window(t_160000, trading_mode="DAY")
+            self.engine.validate_rule6_trading_window(t_160000, trading_mode="DAY", session_schedule=sched)
         with self.assertRaises(HardRuleViolation):
-            self.engine.validate_rule6_trading_window(t_160000, trading_mode="SWING")
+            self.engine.validate_rule6_trading_window(t_160000, trading_mode="SWING", session_schedule=sched)
 
 
 class TestAgentPipelineTradingModeBVA(unittest.TestCase):
@@ -538,7 +548,16 @@ class TestSDLC3bMutationsAndPropertyParsing(unittest.TestCase):
         Test assertion: SWING trading at 15:45:00 NY must be valid.
         """
         t = datetime(2026, 11, 20, 15, 45, 0, tzinfo=NY_TZ)
-        self.engine.validate_rule6_trading_window(t, trading_mode="SWING")
+        sched = {
+            "date": "2026-11-20",
+            "is_trading_day": True,
+            "trade_date_type": "WHOLE",
+            "regular_open": "09:30:00",
+            "regular_close": "16:00:00",
+            "day_eod_cutoff": "15:50:00",
+            "source": "moomoo_opend",
+        }
+        self.engine.validate_rule6_trading_window(t, trading_mode="SWING", session_schedule=sched)
 
     def test_mutant_5_swing_tif_is_day(self):
         """

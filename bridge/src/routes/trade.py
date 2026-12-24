@@ -9,7 +9,14 @@ from pydantic import BaseModel, Field
 
 from ..config import BridgeConfig
 from ..security import authenticate_request
-from ..hard_rules import HardRulesEngine, OrderRequest, HardRuleViolation, resolve_market_price, resolve_effective_equity
+from ..hard_rules import (
+    HardRulesEngine,
+    OrderRequest,
+    HardRuleViolation,
+    resolve_market_price,
+    resolve_effective_equity,
+    build_unavailable_schedule,
+)
 from ..moomoo_client import get_moomoo_client
 from ..agent_pipeline import get_agent_pipeline
 
@@ -132,13 +139,35 @@ def submit_trade(
         )
     current_equity = account_equity
     allocated_equity: Optional[float] = None
+    session_schedule: Optional[dict] = None
+    pipeline = None
     try:
-        allocated_equity = get_agent_pipeline().get_max_buying_power_limit()
-    except Exception:
-        allocated_equity = None
+        pipeline = get_agent_pipeline()
+    except Exception as exc:
+        logger.warning("Could not obtain agent pipeline for %s: %s", order.symbol, exc)
+    if pipeline is not None:
+        try:
+            allocated_equity = pipeline.get_max_buying_power_limit()
+        except Exception as exc:
+            logger.warning("Could not resolve buying power limit for %s: %s", order.symbol, exc)
+            allocated_equity = None
+        try:
+            session_schedule = pipeline.get_us_session_schedule(now_ny=now_ny)
+        except Exception as exc:
+            logger.warning("Could not resolve US session schedule for %s: %s", order.symbol, exc)
+            session_schedule = build_unavailable_schedule(now_ny.date())
+    else:
+        session_schedule = build_unavailable_schedule(now_ny.date())
 
     # Load market data cache for Rule 5 ADV20 verification
     market_cache = _load_market_watchlist()
+
+    # Refresh clock immediately after blocking broker/schedule/watchlist I/O to prevent TOCTOU cutoff bypass
+    check_now_ny = datetime.now(NY_TZ)
+    if check_now_ny.date() != now_ny.date():
+        session_schedule = build_unavailable_schedule(check_now_ny.date())
+    now_ny = check_now_ny
+    trade_date = now_ny.strftime("%Y-%m-%d")
 
     try:
         engine.validate_all(
@@ -148,7 +177,8 @@ def submit_trade(
             current_equity=current_equity,
             check_time_ny=now_ny,
             market_data_cache=market_cache,
-            allocated_equity=allocated_equity
+            allocated_equity=allocated_equity,
+            session_schedule=session_schedule,
         )
     except HardRuleViolation as e:
         raise HTTPException(

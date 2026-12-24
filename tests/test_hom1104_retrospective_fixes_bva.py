@@ -228,24 +228,33 @@ class TestFix3DayModeCutoff1445NY(unittest.TestCase):
         )
 
     def test_day_buy_window_bva(self):
+        sched = {
+            "date": "2026-12-16",
+            "is_trading_day": True,
+            "trade_date_type": "WHOLE",
+            "regular_open": "09:30:00",
+            "regular_close": "16:00:00",
+            "day_eod_cutoff": "15:50:00",
+            "source": "moomoo_opend",
+        }
         # 14:44:59 NY -> PASS
         self.engine.validate_rule6_trading_window(
-            datetime(2026, 12, 16, 14, 44, 59, tzinfo=NY_TZ), order=self._order("BUY", "DAY")
+            datetime(2026, 12, 16, 14, 44, 59, tzinfo=NY_TZ), order=self._order("BUY", "DAY"), session_schedule=sched
         )
         # 14:45:00 NY -> REJECT
         with self.assertRaises(HardRuleViolation) as ctx:
             self.engine.validate_rule6_trading_window(
-                datetime(2026, 12, 16, 14, 45, 0, tzinfo=NY_TZ), order=self._order("BUY", "DAY")
+                datetime(2026, 12, 16, 14, 45, 0, tzinfo=NY_TZ), order=self._order("BUY", "DAY"), session_schedule=sched
             )
         self.assertEqual(ctx.exception.rule_code, "RULE_6")
 
         # DAY SELL at 15:50:00 NY -> PASS
         self.engine.validate_rule6_trading_window(
-            datetime(2026, 12, 16, 15, 50, 0, tzinfo=NY_TZ), order=self._order("SELL", "DAY")
+            datetime(2026, 12, 16, 15, 50, 0, tzinfo=NY_TZ), order=self._order("SELL", "DAY"), session_schedule=sched
         )
         # SWING BUY (GTC, mode=SWING) at 15:30:00 NY -> PASS
         self.engine.validate_rule6_trading_window(
-            datetime(2026, 12, 16, 15, 30, 0, tzinfo=NY_TZ), order=self._order("BUY", "GTC", "SWING")
+            datetime(2026, 12, 16, 15, 30, 0, tzinfo=NY_TZ), order=self._order("BUY", "GTC", "SWING"), session_schedule=sched
         )
 
 
@@ -366,6 +375,15 @@ class TestFix5AllocatedEquityPDTAndE2E(unittest.TestCase):
             time_in_force="DAY",
         )
         now_ny = datetime(2026, 12, 16, 11, 0, tzinfo=NY_TZ)
+        full_day_schedule = {
+            "date": "2026-12-16",
+            "is_trading_day": True,
+            "trade_date_type": "WHOLE",
+            "regular_open": "09:30:00",
+            "regular_close": "16:00:00",
+            "day_eod_cutoff": "15:50:00",
+            "source": "moomoo_opend",
+        }
 
         # With broker_equity=$1,001,000 and allocated_equity=$24,999.99 -> PDT enforced (RULE_3)
         with self.assertRaises(HardRuleViolation) as ctx:
@@ -377,6 +395,7 @@ class TestFix5AllocatedEquityPDTAndE2E(unittest.TestCase):
                 check_time_ny=now_ny,
                 market_data_cache={"US.CBLL": {"adv_20": 1_000_000}},
                 allocated_equity=24_999.99,
+                session_schedule=full_day_schedule,
             )
         self.assertEqual(ctx.exception.rule_code, "RULE_3")
 
@@ -389,6 +408,7 @@ class TestFix5AllocatedEquityPDTAndE2E(unittest.TestCase):
             check_time_ny=now_ny,
             market_data_cache={"US.CBLL": {"adv_20": 1_000_000}},
             allocated_equity=25_000.00,
+            session_schedule=full_day_schedule,
         )
         self.assertTrue(res["valid"])
 

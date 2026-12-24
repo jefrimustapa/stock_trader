@@ -16,7 +16,7 @@ class BVAValidator:
     - R4: $5.00 vs $4.99
     - R5: 1.00% vs 1.01% of ADV20
     - R6a: 09:44:59 vs 09:45:00 NY
-    - R6b: 14:44:59 vs 14:45:00 NY (DAY entry cutoff; 15:45 NY is mandatory time-exit)
+    - R6b: 14:44:59 vs 14:45:00 NY (full-day DAY entry cutoff; 60m before OpenD day_eod_cutoff, e.g. 15:50 NY full-day)
     - R7: New UUID vs duplicate
     - R8: Kill switch latency < 3.0s
     """
@@ -83,8 +83,18 @@ class BVAValidator:
             return False, str(e)
 
     def test_time_window_boundary(self, check_time: datetime) -> Tuple[bool, str]:
+        check_ny = check_time.replace(tzinfo=NY_TZ) if check_time.tzinfo is None else check_time.astimezone(NY_TZ)
+        full_day_schedule = {
+            "date": check_ny.date().isoformat(),
+            "is_trading_day": True,
+            "trade_date_type": "WHOLE",
+            "regular_open": "09:30:00",
+            "regular_close": "16:00:00",
+            "day_eod_cutoff": "15:50:00",
+            "source": "moomoo_opend",
+        }
         try:
-            self.engine.validate_rule6_trading_window(check_time)
+            self.engine.validate_rule6_trading_window(check_ny, session_schedule=full_day_schedule)
             return True, "PASSED"
         except HardRuleViolation as e:
             return False, str(e)

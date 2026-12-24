@@ -251,14 +251,23 @@ class TestHom740PipelineFixesBVA(unittest.TestCase):
             trading_mode="DAY",
         )
         # 09:30 and 15:45 reject DAY BUY, allow SWING BUY and SELL exit
+        sched = {
+            "date": t_0930.date().isoformat(),
+            "is_trading_day": True,
+            "trade_date_type": "WHOLE",
+            "regular_open": "09:30:00",
+            "regular_close": "16:00:00",
+            "day_eod_cutoff": "15:50:00",
+            "source": "moomoo_opend",
+        }
         with self.assertRaises(HardRuleViolation):
-            rules.validate_rule6_trading_window(t_0930, trading_mode="DAY")
+            rules.validate_rule6_trading_window(t_0930, trading_mode="DAY", session_schedule=sched)
         with self.assertRaises(HardRuleViolation):
-            rules.validate_rule6_trading_window(t_1545, trading_mode="DAY")
-        rules.validate_rule6_trading_window(t_0930, trading_mode="SWING")
-        rules.validate_rule6_trading_window(t_1545, trading_mode="SWING")
-        rules.validate_rule6_trading_window(t_0930, order=sell_order)
-        rules.validate_rule6_trading_window(t_1559, order=sell_order)
+            rules.validate_rule6_trading_window(t_1545, trading_mode="DAY", session_schedule=sched)
+        rules.validate_rule6_trading_window(t_0930, trading_mode="SWING", session_schedule=sched)
+        rules.validate_rule6_trading_window(t_1545, trading_mode="SWING", session_schedule=sched)
+        rules.validate_rule6_trading_window(t_0930, order=sell_order, session_schedule=sched)
+        rules.validate_rule6_trading_window(t_1559, order=sell_order, session_schedule=sched)
 
     def test_mixed_l2_task_spec_includes_buy_and_sell_instructions(self):
         """MIXED batch L2 task spec clearly instructs Haziq on both BUY and SELL schemas."""

@@ -570,7 +570,7 @@ class MoomooClient:
         self._market_status_cache_ts: float = 0.0
         self._market_status_cache_ttl: float = 10.0
         self._trading_days_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-        self._trading_days_cache_ttl: float = 3600.0
+        self._trading_days_cache_ttl: float = 300.0
         self._trading_days_neg_cache_ttl: float = 60.0
         self._trading_days_cache_max_entries: int = 32
         self.subscription_manager = SubscriptionManager(self)
