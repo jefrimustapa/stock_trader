@@ -2043,6 +2043,65 @@ class AgentPipeline:
                 merged.append(item)
         return merged
 
+    _NEWS_ENTITY_STOPWORDS = frozenset({
+        "inc", "incorporated", "corp", "corporation", "co", "company",
+        "ltd", "limited", "plc", "llc", "lp", "nv", "sa", "ag",
+        "holdings", "holding", "group", "class", "common", "stock",
+        "ordinary", "shares", "adr", "ads", "etf", "trust", "reit",
+        "the", "and", "of",
+    })
+
+    @classmethod
+    def _filter_news_by_entity(
+        cls,
+        items: List[Dict[str, Any]],
+        clean_ticker: str,
+        company_title: Optional[str],
+    ) -> Tuple[List[Dict[str, Any]], int, bool]:
+        """Filters non-SEC news headlines that do not match the target company name or explicit ticker tag."""
+        title_str = str(company_title or "").strip()
+        if not title_str:
+            return list(items), 0, False
+
+        norm_ticker = str(clean_ticker or "").strip().upper().removeprefix("US.")
+        name_tokens = [
+            tok for tok in re.findall(r"[a-zA-Z0-9]+", title_str.lower())
+            if len(tok) >= 3 and tok not in cls._NEWS_ENTITY_STOPWORDS
+        ]
+        name_patterns = [re.compile(rf"\b{re.escape(tok)}\b", re.IGNORECASE) for tok in name_tokens]
+        ticker_patterns: List[re.Pattern[str]] = []
+        if norm_ticker:
+            esc = re.escape(norm_ticker)
+            ticker_patterns = [
+                re.compile(rf"\${esc}\b"),
+                re.compile(rf"\(\s*{esc}\s*\)"),
+                re.compile(rf"\b(?:NASDAQ|NYSE|AMEX)\s*:\s*{esc}\b", re.IGNORECASE),
+            ]
+
+        kept: List[Dict[str, Any]] = []
+        dropped_titles: List[str] = []
+        for item in items:
+            src = str(item.get("source") or "").strip().upper()
+            if src == "SEC_EDGAR":
+                kept.append(item)
+                continue
+            text = f"{item.get('title') or ''} {item.get('summary') or ''}"
+            matched = any(p.search(text) for p in name_patterns) or any(p.search(text) for p in ticker_patterns)
+            if matched:
+                kept.append(item)
+            else:
+                dropped_titles.append(str(item.get("title") or "").strip())
+
+        if dropped_titles:
+            logger.info(
+                "[Nawwar] Entity filter dropped %d colliding/unrelated headline(s) for %s (%s); first=%r",
+                len(dropped_titles),
+                norm_ticker or "UNKNOWN",
+                title_str,
+                dropped_titles[0],
+            )
+        return kept, len(dropped_titles), True
+
     def fetch_all_news_sources(self, symbol: str, include_moomoo: bool = True) -> Dict[str, Any]:
         """Fetches and merges news from all 5 sources in parallel with per-source status."""
         clean_ticker = symbol.strip().upper().removeprefix("US.")
@@ -2070,6 +2129,9 @@ class AgentPipeline:
 
         ordered_lists = [results[name][0] for name in source_order if name in results]
         merged = self._merge_and_dedupe_news(ordered_lists)
+        merged, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
+            merged, clean_ticker, company_title
+        )
         sources_meta = {
             name: {
                 "status": results[name][1],
@@ -2084,6 +2146,8 @@ class AgentPipeline:
             "ticker": clean_ticker,
             "company_name": company_title,
             "total_count": len(merged),
+            "filtered_out_count": filtered_out_count,
+            "entity_filter_applied": entity_filter_applied,
             "items": merged,
             "sources": sources_meta,
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -2253,9 +2317,13 @@ class AgentPipeline:
         news_headline = candidate.get("news_headline")
         news_url = candidate.get("news_url")
         news_source = candidate.get("news_source") or ("CANDIDATE_PAYLOAD" if news_items else "NONE")
+        filtered_out_count = 0
+        entity_filter_applied = False
 
         if news_items is None:
             all_news = self.fetch_all_news_sources(symbol, include_moomoo=(self.moomoo_client is not None))
+            filtered_out_count = int(all_news.get("filtered_out_count") or 0)
+            entity_filter_applied = bool(all_news.get("entity_filter_applied", False))
             merged_items = all_news.get("items") or []
             if merged_items:
                 news_items = merged_items
@@ -2264,6 +2332,10 @@ class AgentPipeline:
                     if meta.get("count", 0) > 0
                 ]
                 news_source = "+".join(sources_present) if sources_present else (merged_items[0].get("source") or "MULTI_SOURCE")
+        elif candidate.get("company_name"):
+            news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
+                news_items, clean_ticker, candidate.get("company_name")
+            )
 
         # Determine news confidence
         if not news_items or len(news_items) == 0:
@@ -2379,6 +2451,9 @@ class AgentPipeline:
             "news_url": news_url,
             "news_headline": news_headline,
             "news_count": len(news_items) if news_items else 0,
+            "zero_news_fallback": zero_news_fallback,
+            "filtered_out_count": filtered_out_count,
+            "entity_filter_applied": entity_filter_applied,
             "news_source": news_source,
             "news_confidence": news_confidence,
             "buyout_screened": buyout_res.get("buyout_screened", True),
@@ -4367,6 +4442,34 @@ class AgentPipeline:
                         )
                 except (ValueError, TypeError) as exc:
                     logger.warning("Invalid volume_ratio_20=%r for %s: %s", raw_vr20, symbol, exc)
+
+            max_rsi_14 = BridgeConfig.get_day_max_rsi_14()
+            raw_rsi = None
+            if isinstance(tariq_analysis, dict) and isinstance(tariq_analysis.get("indicators"), dict):
+                raw_rsi = tariq_analysis["indicators"].get("rsi_14")
+                if raw_rsi is None:
+                    raw_rsi = tariq_analysis["indicators"].get("rsi")
+            if raw_rsi is None:
+                raw_rsi = candidate.get("rsi_14")
+            if raw_rsi is None:
+                raw_rsi = candidate.get("rsi")
+            if raw_rsi is None:
+                logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
+            elif isinstance(raw_rsi, bool):
+                logger.warning("Invalid bool rsi_14=%r for %s; skipping OVERBOUGHT_RSI check.", raw_rsi, symbol)
+            else:
+                try:
+                    rsi_val = float(raw_rsi)
+                    if not math.isfinite(rsi_val):
+                        return _reject_guardrail(
+                            f"OVERBOUGHT_RSI: rsi_14={rsi_val!r} is non-finite."
+                        )
+                    if rsi_val > max_rsi_14:
+                        return _reject_guardrail(
+                            f"OVERBOUGHT_RSI: rsi_14={rsi_val:.2f} exceeds DAY max {max_rsi_14:.2f}."
+                        )
+                except (ValueError, TypeError) as exc:
+                    logger.warning("Invalid rsi_14=%r for %s: %s", raw_rsi, symbol, exc)
 
         if getattr(BridgeConfig, "SAME_DAY_EARNINGS_COOLDOWN_ENABLED", True):
             raw_nawwar_et = nawwar_analysis.get("earnings_today") if isinstance(nawwar_analysis, dict) else None

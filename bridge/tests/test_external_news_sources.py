@@ -99,12 +99,12 @@ class TestExternalNewsSources(unittest.TestCase):
         pipeline.moomoo_client.is_connected.return_value = True
         pipeline.moomoo_client.get_news_for_symbol.return_value = {
             "status": "OK",
-            "items": [{"title": "Shared Headline", "url": "https://example.com/shared", "pub_date": "2026-12-19"}],
+            "items": [{"title": "NVIDIA Shared Headline", "url": "https://example.com/shared", "pub_date": "2026-12-19"}],
         }
 
         with (
             patch.object(pipeline, "_get_sec_company_info", return_value={"cik": "0001045810", "title": "NVIDIA CORP"}),
-            patch.object(pipeline, "_fetch_yahoo_rss_news", return_value=([{"title": "Shared Headline", "url": "https://example.com/shared", "pub_date": "2026-12-19", "source": "YAHOO_RSS"}], "ok", None)),
+            patch.object(pipeline, "_fetch_yahoo_rss_news", return_value=([{"title": "NVIDIA Shared Headline", "url": "https://example.com/shared", "pub_date": "2026-12-19", "source": "YAHOO_RSS"}], "ok", None)),
             patch.object(pipeline, "_fetch_sec_edgar_filings", return_value=([{"title": "SEC 8-K: NVIDIA CORP", "url": "https://www.sec.gov/Archives/edgar/data/1045810/x/y.htm", "pub_date": "2026-12-19", "source": "SEC_EDGAR"}], "ok", None)),
             patch.object(pipeline, "_fetch_google_news_rss", return_value=([], "error", "timeout")),
             patch.object(pipeline, "_fetch_finnhub_news", return_value=([], "not_configured", None)),
