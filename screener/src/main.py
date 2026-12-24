@@ -946,7 +946,7 @@ def main():
                 ScreenerConfig.CLOUD_MIN_MARKET_CAP,
                 ScreenerConfig.CLOUD_MIN_ADV20,
                 min_52w_label,
-                ScreenerConfig.MOM_MIN_RVOL,
+                ScreenerConfig.get_effective_mom_min_rvol(screener.trading_mode),
                 ScreenerConfig.MOM_MAX_RVOL,
                 ScreenerConfig.MAX_CANDIDATES_PER_LANE,
                 ScreenerConfig.MAX_CLOUD_RESULTS

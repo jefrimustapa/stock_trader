@@ -1,10 +1,54 @@
+import logging
+import math
 import os
 import sqlite3
-import logging
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_env_float(
+    name: str,
+    default: Optional[float],
+    allow_none: bool = False,
+    min_value: Optional[float] = None,
+) -> Optional[float]:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return None if allow_none else default
+    try:
+        val = float(str(raw).strip())
+        if math.isfinite(val) and (min_value is None or val >= min_value):
+            return val
+    except (TypeError, ValueError):
+        pass
+    logger.warning("Invalid %s=%r; falling back to default %r", name, raw, None if allow_none else default)
+    return None if allow_none else default
+
+
+def _safe_db_float(val) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        parsed = float(val)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_env_int(name: str, default: int, min_value: int = 1) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = int(str(raw).strip())
+        if val >= min_value:
+            return val
+    except (TypeError, ValueError):
+        pass
+    logger.warning("Invalid %s=%r; falling back to default %d", name, raw, default)
+    return default
 
 
 class ScreenerConfig:
@@ -18,7 +62,7 @@ class ScreenerConfig:
     QUOTA_DB_PATH: Path = SHARED_DATA_DIR / "quota_tracker.sqlite"
     CONFIG_DB_PATH: Path = SHARED_DATA_DIR / "screener_config.sqlite"
     EXCHANGE_CACHE_PATH: Path = SHARED_DATA_DIR / "exchange_cache.json"
-    DEFAULT_SCAN_INTERVAL_SECONDS: int = int(os.getenv("SCAN_INTERVAL_SECONDS", "300"))
+    DEFAULT_SCAN_INTERVAL_SECONDS: int = _parse_env_int("SCAN_INTERVAL_SECONDS", 300, min_value=60)
     SCAN_INTERVAL_SECONDS: int = DEFAULT_SCAN_INTERVAL_SECONDS
     MAX_KLINE_30D_SYMBOLS: int = int(os.getenv("MAX_KLINE_30D_SYMBOLS", "100"))
     MAX_REALTIME_SUBSCRIPTIONS: int = int(os.getenv("MAX_REALTIME_SUBSCRIPTIONS", "15"))
@@ -55,13 +99,14 @@ class ScreenerConfig:
     )
 
     # Default configuration values (fallback / env defaults)
-    DEFAULT_CLOUD_MIN_PRICE: float = float(os.getenv("CLOUD_MIN_PRICE", "10.0"))
-    DEFAULT_CLOUD_MIN_MARKET_CAP: float = float(os.getenv("CLOUD_MIN_MARKET_CAP", "1000000000.0"))  # $1B
-    DEFAULT_CLOUD_MIN_ADV20: float = float(os.getenv("CLOUD_MIN_ADV20", "1000000.0"))
-    DEFAULT_MOM_MIN_RVOL: float = float(os.getenv("MOM_MIN_RVOL", "1.30"))
-    DEFAULT_MOM_MAX_RVOL: float = float(os.getenv("MOM_MAX_RVOL", "20.00"))
+    DEFAULT_CLOUD_MIN_PRICE: float = float(_parse_env_float("CLOUD_MIN_PRICE", 10.0, min_value=0.0))
+    DEFAULT_CLOUD_MIN_MARKET_CAP: float = float(_parse_env_float("CLOUD_MIN_MARKET_CAP", 1000000000.0, min_value=0.0))  # $1B
+    DEFAULT_CLOUD_MIN_ADV20: float = float(_parse_env_float("CLOUD_MIN_ADV20", 1000000.0, min_value=0.0))
+    DEFAULT_MOM_MIN_RVOL: float = float(_parse_env_float("MOM_MIN_RVOL", 1.30, min_value=0.0))
+    DEFAULT_MOM_MAX_RVOL: float = float(_parse_env_float("MOM_MAX_RVOL", 20.00, min_value=0.0))
+    DEFAULT_SETUP_MIN_RVOL: float = float(_parse_env_float("SETUP_MIN_RVOL", 0.50, min_value=0.0))
     DEFAULT_MAX_CANDIDATES_PER_LANE: int = int(os.getenv("MAX_CANDIDATES_PER_LANE", "5"))
-    DEFAULT_MAX_BUYING_POWER: float = float(os.getenv("MAX_BUYING_POWER", "100000.0"))
+    DEFAULT_MAX_BUYING_POWER: float = float(_parse_env_float("MAX_BUYING_POWER", 100000.0, min_value=0.0))
 
     # Stage 0: Coarse Cloud Screening parameters
     CLOUD_MIN_PRICE: float = DEFAULT_CLOUD_MIN_PRICE
@@ -69,31 +114,33 @@ class ScreenerConfig:
     CLOUD_MIN_MARKET_CAP: float = DEFAULT_CLOUD_MIN_MARKET_CAP
     CLOUD_HARD_MIN_MARKET_CAP: float = 500_000_000.0  # $500M
     CLOUD_MIN_ADV20: float = DEFAULT_CLOUD_MIN_ADV20
-    CLOUD_MIN_PRICE_TO_52W_HIGH: float = float(os.getenv("CLOUD_MIN_PRICE_TO_52W_HIGH", "-0.25"))
+    CLOUD_MIN_PRICE_TO_52W_HIGH: float = float(_parse_env_float("CLOUD_MIN_PRICE_TO_52W_HIGH", -0.25))
 
     # Global Mode Presets (HOM-769 follow-up: DAY vs SWING)
     MODE_PRESETS: dict = {
         "SWING": {
-            "cloud_min_price_to_52w_high": float(os.getenv("SWING_CLOUD_MIN_PRICE_TO_52W_HIGH", "-0.25")),
-            "mom_min_rvol": float(os.getenv("SWING_MOM_MIN_RVOL", "1.30")),
-            "mom_max_change_pct": float(os.getenv("SWING_MOM_MAX_CHANGE_PCT", "15.0")),
-            "min_volatility_pct": float(os.getenv("SWING_MIN_VOLATILITY_PCT", "0.015")),
-            "max_volatility_pct": float(os.getenv("SWING_MAX_VOLATILITY_PCT", "0.05")),
+            "cloud_min_price_to_52w_high": float(
+                _parse_env_float("SWING_CLOUD_MIN_PRICE_TO_52W_HIGH", CLOUD_MIN_PRICE_TO_52W_HIGH)
+            ),
+            "mom_min_rvol": float(_parse_env_float("SWING_MOM_MIN_RVOL", 1.30, min_value=0.0)),
+            "mom_max_change_pct": float(_parse_env_float("SWING_MOM_MAX_CHANGE_PCT", 15.0, min_value=0.0)),
+            "min_volatility_pct": float(_parse_env_float("SWING_MIN_VOLATILITY_PCT", 0.015, min_value=0.0)),
+            "max_volatility_pct": float(_parse_env_float("SWING_MAX_VOLATILITY_PCT", 0.05, min_value=0.0)),
             "lane_priority": ("SETUP", "MOMENTUM"),
         },
         "DAY": {
-            "cloud_min_price_to_52w_high": (
-                float(os.environ["DAY_CLOUD_MIN_PRICE_TO_52W_HIGH"])
-                if os.getenv("DAY_CLOUD_MIN_PRICE_TO_52W_HIGH")
-                else None
+            "cloud_min_price_to_52w_high": _parse_env_float(
+                "DAY_CLOUD_MIN_PRICE_TO_52W_HIGH", None, allow_none=True
             ),
-            "mom_min_rvol": float(os.getenv("DAY_MOM_MIN_RVOL", "1.50")),
-            "mom_max_change_pct": float(os.getenv("DAY_MOM_MAX_CHANGE_PCT", "50.0")),
-            "min_volatility_pct": float(os.getenv("DAY_MIN_VOLATILITY_PCT", "0.03")),
+            "mom_min_rvol": float(_parse_env_float("DAY_MOM_MIN_RVOL", 1.50, min_value=0.0)),
+            "mom_max_change_pct": float(_parse_env_float("DAY_MOM_MAX_CHANGE_PCT", 50.0, min_value=0.0)),
+            "min_volatility_pct": float(_parse_env_float("DAY_MIN_VOLATILITY_PCT", 0.03, min_value=0.0)),
             "max_volatility_pct": None,
             "lane_priority": ("MOMENTUM", "SETUP"),
         },
     }
+
+    _min_rvol_db_override: bool = False
 
     @classmethod
     def get_mode_preset(cls, mode: str | None = None) -> dict:
@@ -102,6 +149,46 @@ class ScreenerConfig:
         if key not in cls.MODE_PRESETS:
             key = "DAY"
         return cls.MODE_PRESETS[key]
+
+    @classmethod
+    def get_effective_mom_min_rvol(cls, mode: str | None = None) -> float:
+        """Return active Momentum min RVOL: explicit user DB override wins over mode preset."""
+        if cls._min_rvol_db_override:
+            raw = cls.MOM_MIN_RVOL
+            if not isinstance(raw, bool):
+                try:
+                    val = float(raw)
+                    if math.isfinite(val) and val >= 0.0:
+                        return val
+                except (TypeError, ValueError):
+                    pass
+            logger.warning("Invalid MOM_MIN_RVOL override %r; falling back to mode preset.", raw)
+        preset = cls.get_mode_preset(mode)
+        preset_val = _safe_db_float(preset.get("mom_min_rvol"))
+        if preset_val is not None and preset_val >= 0.0:
+            return preset_val
+        key = str(mode or cls.TRADING_MODE or "DAY").strip().upper()
+        return 1.30 if key == "SWING" else 1.50
+
+    @classmethod
+    def get_setup_min_rvol(cls) -> float:
+        """Return validated SETUP lane minimum RVOL (decoupled from MOM_MIN_RVOL)."""
+        raw = cls.SETUP_MIN_RVOL
+        if not isinstance(raw, bool):
+            try:
+                val = float(raw)
+                if math.isfinite(val) and val >= 0.0:
+                    if val >= float(cls.SETUP_MAX_RVOL):
+                        logger.warning(
+                            "SETUP_MIN_RVOL=%.2f >= SETUP_MAX_RVOL=%.2f; SETUP lane will match no symbols.",
+                            val,
+                            float(cls.SETUP_MAX_RVOL),
+                        )
+                    return val
+            except (TypeError, ValueError):
+                pass
+        logger.warning("Invalid SETUP_MIN_RVOL=%r; falling back to default 0.50.", raw)
+        return 0.50
 
     # Lane 1: MOMENTUM (Breakout / Expansion)
     MOM_MIN_CHANGE_PCT: float = 1.50
@@ -114,6 +201,7 @@ class ScreenerConfig:
     SETUP_MIN_CHANGE_PCT: float = -1.50
     SETUP_MAX_CHANGE_PCT: float = 1.50
     SETUP_MIN_52W_DIST: float = -0.10  # within 10% of 52W high
+    SETUP_MIN_RVOL: float = DEFAULT_SETUP_MIN_RVOL
     SETUP_MAX_RVOL: float = 1.10
     SETUP_MAX_BBW: float = 0.100  # Bollinger Band Width <= 0.10
     SETUP_MAX_ATR_PCT: float = 0.030  # ATR(14) / Price <= 3.0%
@@ -140,6 +228,8 @@ class ScreenerConfig:
         cls.CLOUD_MIN_ADV20 = cls.DEFAULT_CLOUD_MIN_ADV20
         cls.MOM_MIN_RVOL = cls.DEFAULT_MOM_MIN_RVOL
         cls.MOM_MAX_RVOL = cls.DEFAULT_MOM_MAX_RVOL
+        cls.SETUP_MIN_RVOL = cls.DEFAULT_SETUP_MIN_RVOL
+        cls._min_rvol_db_override = False
         cls.MAX_CANDIDATES_PER_LANE = cls.DEFAULT_MAX_CANDIDATES_PER_LANE
         cls.MAX_CLOUD_RESULTS = cls.DEFAULT_MAX_CLOUD_RESULTS
         cls.MAX_BUYING_POWER = cls.DEFAULT_MAX_BUYING_POWER
@@ -165,7 +255,7 @@ class ScreenerConfig:
                 "min_price": cls.CLOUD_MIN_PRICE,
                 "min_market_cap": cls.CLOUD_MIN_MARKET_CAP,
                 "min_volume": cls.CLOUD_MIN_ADV20,
-                "min_rvol": cls.MOM_MIN_RVOL,
+                "min_rvol": cls.get_effective_mom_min_rvol(cls.TRADING_MODE),
                 "max_rvol": cls.MOM_MAX_RVOL,
                 "max_candidates_per_lane": cls.MAX_CANDIDATES_PER_LANE,
                 "max_cloud_results": cls.MAX_CLOUD_RESULTS,
@@ -176,6 +266,7 @@ class ScreenerConfig:
                 "scan_interval_seconds": cls.SCAN_INTERVAL_SECONDS,
             }
 
+        conn = None
         try:
             conn = sqlite3.connect(str(cls.CONFIG_DB_PATH), timeout=5.0)
             conn.row_factory = sqlite3.Row
@@ -184,26 +275,51 @@ class ScreenerConfig:
                 "SELECT * FROM screener_config WHERE id = 1"
             )
             row = cursor.fetchone()
+            cls._min_rvol_db_override = False
             if row:
-                min_p = float(row["min_price"])
-                min_cap = float(row["min_market_cap"])
-                min_vol = float(row["min_volume"])
-                min_rv = float(row["min_rvol"])
-                max_rv = float(row["max_rvol"])
+                min_p = _safe_db_float(row["min_price"])
+                min_cap = _safe_db_float(row["min_market_cap"])
+                min_vol = _safe_db_float(row["min_volume"])
+                min_rv = _safe_db_float(row["min_rvol"])
+                max_rv = _safe_db_float(row["max_rvol"])
 
                 # Enforce safety bounds
-                if min_p >= 1.0:
+                if min_p is not None and min_p >= 1.0:
                     cls.CLOUD_MIN_PRICE = min_p
                     cls.CLOUD_HARD_MIN_PRICE = min_p
-                if min_cap >= 10_000_000.0:
+                if min_cap is not None and min_cap >= 10_000_000.0:
                     cls.CLOUD_MIN_MARKET_CAP = min_cap
                     cls.CLOUD_HARD_MIN_MARKET_CAP = min_cap
-                if min_vol >= 50_000.0:
+                if min_vol is not None and min_vol >= 50_000.0:
                     cls.CLOUD_MIN_ADV20 = min_vol
-                if min_rv >= 0.0:
+                updated_by_val = (
+                    str(row["updated_by"]).strip().lower()
+                    if "updated_by" in row.keys() and row["updated_by"] is not None
+                    else ""
+                )
+                has_explicit_flag = "min_rvol_override" in row.keys()
+                min_rv_valid = min_rv is not None and min_rv >= 0.0
+                if min_rv_valid:
                     cls.MOM_MIN_RVOL = min_rv
-                if max_rv >= min_rv:
+                    if has_explicit_flag:
+                        try:
+                            raw_flag = row["min_rvol_override"]
+                            cls._min_rvol_db_override = (
+                                int(raw_flag or 0) != 0 if not isinstance(raw_flag, bool) else raw_flag
+                            )
+                        except (ValueError, TypeError) as e:
+                            logger.warning("Invalid min_rvol_override in db: %r (%s)", row["min_rvol_override"], e)
+                    elif updated_by_val and updated_by_val != "system" and abs(min_rv - 0.50) > 1e-6:
+                        # Legacy DBs share row-level updated_by across unrelated toggles
+                        # (trading_mode / pause_buying); ignore untouched 0.50 system seed.
+                        cls._min_rvol_db_override = True
+                else:
+                    logger.warning("Invalid min_rvol in db: %r, keeping %s", row["min_rvol"], cls.MOM_MIN_RVOL)
+                compare_min = min_rv if min_rv_valid else cls.get_effective_mom_min_rvol(cls.TRADING_MODE)
+                if max_rv is not None and max_rv >= compare_min:
                     cls.MOM_MAX_RVOL = max_rv
+                elif max_rv is None or max_rv < compare_min:
+                    logger.warning("Invalid max_rvol in db: %r (min=%.2f), keeping %s", row["max_rvol"], compare_min, cls.MOM_MAX_RVOL)
 
                 if "max_candidates_per_lane" in row.keys() and row["max_candidates_per_lane"] is not None:
                     try:
@@ -266,15 +382,17 @@ class ScreenerConfig:
             else:
                 cls.reset_to_defaults()
 
-            conn.close()
         except Exception as e:
             logger.warning("Could not read dynamic screener config from %s: %s", cls.CONFIG_DB_PATH, e)
+        finally:
+            if conn is not None:
+                conn.close()
 
         return {
             "min_price": cls.CLOUD_MIN_PRICE,
             "min_market_cap": cls.CLOUD_MIN_MARKET_CAP,
             "min_volume": cls.CLOUD_MIN_ADV20,
-            "min_rvol": cls.MOM_MIN_RVOL,
+            "min_rvol": cls.get_effective_mom_min_rvol(cls.TRADING_MODE),
             "max_rvol": cls.MOM_MAX_RVOL,
             "max_candidates_per_lane": cls.MAX_CANDIDATES_PER_LANE,
             "max_cloud_results": cls.MAX_CLOUD_RESULTS,
