@@ -49,6 +49,9 @@ const {
   resolveDelibMode,
   getNawwarDisplayState,
   formatScoreMargin,
+  formatDeliberationDecision,
+  detectScoreFormulaMismatch,
+  buildDeliberationSummary,
   formatScoreOutOf100,
   formatOptionalCurrency,
   formatPositiveEquity,
@@ -82,14 +85,117 @@ assert.equal(getNawwarDisplayState({ s_sent_norm: 49.9, passed: true }, 'DAY').c
 assert.equal(getNawwarDisplayState({ s_sent_norm: 50.0, passed: true }, 'DAY').chipLabel, 'PASS (>=50)');
 assert.equal(getNawwarDisplayState({ s_sent_norm: 85.0, passed: false }, 'SWING').chipLabel, 'REJECTED');
 
-// --- Margin & score/100 falsy-0 and null guards ---
+// --- Margin & score/100 falsy-0, signed +, and null guards ---
 assert.equal(formatScoreMargin(0, 60), '-60.0');
 assert.equal(formatScoreMargin(0, 80), '-80.0');
 assert.equal(formatScoreMargin(0, 65), '-65.0');
-assert.equal(formatScoreMargin(76.7, 65), '11.7');
+assert.equal(formatScoreMargin(65, 65), '0.0');
+assert.equal(formatScoreMargin(76.7, 65), '+11.7');
 assert.equal(formatScoreMargin(null, 65), '-');
 assert.equal(formatScoreMargin(undefined, 65), '-');
 assert.equal(formatScoreMargin('', 65), '-');
+assert.equal(formatScoreMargin(true, 65), '-');
+assert.equal(formatScoreMargin(65, null), '-');
+
+// --- formatDeliberationDecision BVA & branch coverage ---
+assert.equal(formatDeliberationDecision(null).label, 'Pending / Unknown');
+assert.equal(formatDeliberationDecision('').color, 'default');
+assert.equal(formatDeliberationDecision(true).raw, '-');
+assert.equal(formatDeliberationDecision('APPROVED_BUY').color, 'success');
+assert.equal(formatDeliberationDecision('REJECTED_HAZIQ_ZERO_SHARES').label, 'Rejected at L2 (Haziq — 0 Shares)');
+assert.equal(formatDeliberationDecision('REJECTED_NAWWAR_SENTIMENT_GATE').color, 'error');
+assert.equal(formatDeliberationDecision('REJECTED_TARIQ_TECHNICAL_SCORE').label, 'Rejected at L1 (Tariq — Technical)');
+const guardDec = formatDeliberationDecision('REJECTED_BACKEND_GUARDRAIL (MAX_CONCURRENT_POSITIONS: 5 >= 3)');
+assert.equal(guardDec.label, 'Blocked by Backend Guardrail');
+assert.equal(guardDec.detail, 'MAX_CONCURRENT_POSITIONS: 5 >= 3');
+assert.equal(formatDeliberationDecision('REJECTED_CUSTOM_RULE').color, 'error');
+
+// --- detectScoreFormulaMismatch BVA (including real US.MSGR conflict) ---
+const msgrDelib = {
+  symbol: 'US.MSGR',
+  final_decision: 'REJECTED_HAZIQ_ZERO_SHARES',
+  tariq: { passed: true, s_tech: 74.0, trading_mode: 'DAY' },
+  nawwar: { passed: true, s_sent_norm: 66.0, trading_mode: 'DAY' },
+  haziq: { passed: false, s_total: 71.2, trading_mode: 'DAY' },
+  danial: {},
+};
+const msgrMismatch = detectScoreFormulaMismatch(msgrDelib, 'DAY');
+assert.equal(msgrMismatch.hasMismatch, true);
+assert.equal(msgrMismatch.formulaMismatch, true);
+assert.equal(msgrMismatch.alternateModeMatch, true);
+assert.equal(msgrMismatch.gateDecisionConflict, true);
+assert.equal(msgrMismatch.expectedTotal, 72.4);
+
+const exactDay = {
+  tariq: { passed: true, s_tech: 74.0 },
+  nawwar: { passed: true, s_sent_norm: 66.0 },
+  haziq: { passed: true, s_total: 72.4 },
+};
+assert.equal(detectScoreFormulaMismatch(exactDay, 'DAY').hasMismatch, false);
+// Within rounding tolerance (<= 0.5)
+const roundedDay = { ...exactDay, haziq: { passed: true, s_total: 72.8 } };
+assert.equal(detectScoreFormulaMismatch(roundedDay, 'DAY').hasMismatch, false);
+// Null / boolean / whitespace / non-finite guards
+assert.equal(formatScoreMargin('   ', 65), '-');
+assert.equal(formatScoreMargin(65, '   '), '-');
+assert.equal(formatScoreMargin(NaN, 65), '-');
+assert.equal(formatScoreMargin(Infinity, 65), '-');
+assert.equal(formatDeliberationDecision('NOT_APPROVED').color, 'error');
+assert.equal(formatDeliberationDecision('REJECTED_NOT_APPROVED').color, 'error');
+assert.equal(detectScoreFormulaMismatch({}, 'DAY').hasMismatch, false);
+assert.equal(detectScoreFormulaMismatch({ tariq: { s_tech: true }, nawwar: { s_sent_norm: 60 }, haziq: { s_total: 60 } }, 'DAY').formulaMismatch, false);
+assert.equal(detectScoreFormulaMismatch({ tariq: { s_tech: NaN }, nawwar: { s_sent_norm: 60 }, haziq: { s_total: 60 } }, 'DAY').formulaMismatch, false);
+assert.equal(detectScoreFormulaMismatch({ tariq: { s_tech: Infinity }, nawwar: { s_sent_norm: 60 }, haziq: { s_total: 60 } }, 'DAY').formulaMismatch, false);
+
+// Exact formula drift boundary (0.5 tolerance vs 0.6 drift)
+assert.equal(detectScoreFormulaMismatch({ ...exactDay, haziq: { passed: true, s_total: 72.9 } }, 'DAY').formulaMismatch, false);
+const drift06 = detectScoreFormulaMismatch({ ...exactDay, haziq: { passed: true, s_total: 73.0 } }, 'DAY');
+assert.equal(drift06.formulaMismatch, true);
+assert.equal(drift06.gateDecisionConflict, false);
+
+// Empty L1 objects ({}) and contradictory agent reject above threshold
+const emptyL1Summary = buildDeliberationSummary({ tariq: {}, nawwar: {}, haziq: {}, danial: {} }, 'DAY', '');
+assert.equal(emptyL1Summary.stagePills[0].status, 'N/A');
+assert.equal(emptyL1Summary.stagePills[1].status, 'N/A');
+assert.equal(emptyL1Summary.headlineReason, 'Pending / Unknown');
+
+const nawwarAgentRejectAboveGate = buildDeliberationSummary({
+  tariq: { passed: true, s_tech: 75 },
+  nawwar: { passed: false, s_sent_norm: 70 },
+  final_decision: 'REJECTED_NAWWAR_SENTIMENT_GATE',
+}, 'DAY', false);
+assert.match(nawwarAgentRejectAboveGate.headlineReason, /rejected by agent/i);
+assert.doesNotMatch(nawwarAgentRejectAboveGate.headlineReason, /below DAY gate/i);
+
+// --- buildDeliberationSummary branches ---
+const msgrSummary = buildDeliberationSummary(msgrDelib, 'DAY', 50);
+assert.equal(msgrSummary.stagePills.length, 4);
+assert.equal(msgrSummary.stagePills[0].status, 'PASS');
+assert.equal(msgrSummary.stagePills[1].status, 'PASS');
+assert.equal(msgrSummary.stagePills[2].status, 'REJECT');
+assert.equal(msgrSummary.stagePills[3].status, 'SKIP');
+assert.match(msgrSummary.headlineReason, /mismatch warning/i);
+
+const techFailSummary = buildDeliberationSummary({
+  tariq: { passed: false, s_tech: 45 },
+  nawwar: { passed: true, s_sent_norm: 70 },
+  final_decision: 'REJECTED_TARIQ_TECHNICAL_SCORE',
+}, 'DAY', 50);
+assert.match(techFailSummary.headlineReason, /L1 Tech/);
+
+const approvedSummary = buildDeliberationSummary({
+  tariq: { passed: true, s_tech: 80 },
+  nawwar: { passed: true, s_sent_norm: 85 },
+  haziq: { passed: true, s_total: 81.8 },
+  danial: { passed: true },
+  final_decision: 'APPROVED',
+}, 'SWING', 80);
+assert.equal(approvedSummary.stagePills[3].status, 'PASS');
+assert.match(approvedSummary.headlineReason, /Passed all gates/);
+
+const emptySummary = buildDeliberationSummary({}, 'SWING', 80);
+assert.equal(emptySummary.stagePills[0].status, 'N/A');
+assert.equal(emptySummary.headlineReason, 'Pending / Unknown');
 
 assert.equal(formatScoreOutOf100(0), '0/100');
 assert.equal(formatScoreOutOf100(76), '76/100');

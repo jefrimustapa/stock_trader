@@ -268,10 +268,215 @@ export const getNawwarDisplayState = (nawwar, mode = 'SWING') => {
 };
 
 export const formatScoreMargin = (score, threshold) => {
-  if (score === null || score === undefined || score === '' || typeof score === 'boolean') return '-';
-  const num = Number(score);
-  if (!Number.isFinite(num)) return '-';
-  return (num - threshold).toFixed(1);
+  const num = toFiniteScore(score);
+  const thr = toFiniteScore(threshold);
+  if (num === null || thr === null) return '-';
+  const diff = num - thr;
+  const rounded = Math.abs(diff) < 0.05 ? 0 : diff;
+  return rounded > 0 ? `+${rounded.toFixed(1)}` : rounded.toFixed(1);
+};
+
+export const formatDeliberationDecision = (finalDecision) => {
+  if (finalDecision === null || finalDecision === undefined || typeof finalDecision === 'boolean') {
+    return { label: 'Pending / Unknown', color: 'default', raw: '-', detail: null };
+  }
+  const raw = String(finalDecision).trim();
+  if (!raw) {
+    return { label: 'Pending / Unknown', color: 'default', raw: '-', detail: null };
+  }
+  const detailMatch = raw.match(/^([A-Z0-9_]+)\s*\((.*)\)\s*$/);
+  const code = detailMatch ? detailMatch[1] : raw;
+  const detail = detailMatch ? detailMatch[2].trim() || null : null;
+  if (code === 'APPROVED' || code.startsWith('APPROVED_')) {
+    return { label: 'Approved for Execution', color: 'success', raw, detail };
+  }
+  const labels = {
+    REJECTED_HAZIQ_ZERO_SHARES: 'Rejected at L2 (Haziq — 0 Shares)',
+    REJECTED_NAWWAR_SENTIMENT_GATE: 'Rejected at L1 (Nawwar — Sentiment)',
+    REJECTED_TARIQ_TECHNICAL_SCORE: 'Rejected at L1 (Tariq — Technical)',
+    REJECTED_DANIAL_HARD_RULES: 'Rejected at L3 (Danial — Hard Rules)',
+    REJECTED_BACKEND_GUARDRAIL: 'Blocked by Backend Guardrail',
+  };
+  if (labels[code]) {
+    return { label: labels[code], color: 'error', raw, detail };
+  }
+  const humanized = code
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+  return {
+    label: humanized,
+    color: code.startsWith('REJECTED') || code.startsWith('BLOCKED') || code.startsWith('NOT_APPROVED') ? 'error' : 'default',
+    raw,
+    detail,
+  };
+};
+
+const toFiniteScore = (val) => {
+  if (val === null || val === undefined || typeof val === 'boolean') return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+};
+
+export const detectScoreFormulaMismatch = (delib, mode = 'SWING') => {
+  const modeNorm = String(mode || 'SWING').toUpperCase() === 'DAY' ? 'DAY' : 'SWING';
+  const altMode = modeNorm === 'DAY' ? 'SWING' : 'DAY';
+  const wTech = modeNorm === 'DAY' ? 0.8 : 0.65;
+  const wSent = modeNorm === 'DAY' ? 0.2 : 0.35;
+  const altWTech = altMode === 'DAY' ? 0.8 : 0.65;
+  const altWSent = altMode === 'DAY' ? 0.2 : 0.35;
+  const modeSentGate = modeNorm === 'DAY' ? 50.0 : 80.0;
+
+  const techScore = toFiniteScore(delib?.tariq?.s_tech);
+  const sentScore = toFiniteScore(delib?.nawwar?.s_sent_norm);
+  const reportedTotal = toFiniteScore(delib?.haziq?.s_total);
+  const expectedTotal =
+    techScore !== null && sentScore !== null
+      ? Number((wTech * techScore + wSent * sentScore).toFixed(1))
+      : null;
+  const altExpectedTotal =
+    techScore !== null && sentScore !== null
+      ? Number((altWTech * techScore + altWSent * sentScore).toFixed(1))
+      : null;
+
+  const formulaMismatch =
+    expectedTotal !== null &&
+    reportedTotal !== null &&
+    Math.abs(reportedTotal - expectedTotal) > 0.5;
+  const alternateModeMatch =
+    formulaMismatch &&
+    altExpectedTotal !== null &&
+    Math.abs(reportedTotal - altExpectedTotal) <= 0.5;
+
+  const displayedGatesPass =
+    techScore !== null &&
+    techScore >= 60.0 &&
+    sentScore !== null &&
+    sentScore >= modeSentGate &&
+    reportedTotal !== null &&
+    reportedTotal >= 65.0;
+  const gateDecisionConflict = delib?.haziq?.passed === false && displayedGatesPass;
+
+  const messages = [];
+  if (formulaMismatch) {
+    const formulaLabel = `${wTech.toFixed(2)}×${techScore} + ${wSent.toFixed(2)}×${sentScore} = ${expectedTotal.toFixed(1)}`;
+    const altNote = alternateModeMatch ? ` (matches ${altMode} weighting)` : '';
+    messages.push(
+      `Formula mismatch: ${modeNorm} expects ${formulaLabel}, but agent reported S_total = ${reportedTotal.toFixed(1)}${altNote}.`
+    );
+  }
+  if (gateDecisionConflict) {
+    messages.push(
+      `Gate conflict: all displayed ${modeNorm} sub-gates passed (S_tech ≥ 60, S_sent_norm ≥ ${modeSentGate}, S_total ≥ 65), yet Haziq rejected — check Haziq's thesis below for the stricter rule applied.`
+    );
+  }
+
+  return {
+    hasMismatch: formulaMismatch || gateDecisionConflict,
+    formulaMismatch,
+    gateDecisionConflict,
+    expectedTotal,
+    reportedTotal,
+    expectedMode: modeNorm,
+    alternateModeMatch,
+    messages,
+  };
+};
+
+export const buildDeliberationSummary = (delib, mode = 'SWING', nawwarThreshold = null) => {
+  const modeNorm = String(mode || 'SWING').toUpperCase() === 'DAY' ? 'DAY' : 'SWING';
+  const sentThreshold = toFiniteScore(nawwarThreshold) ?? (modeNorm === 'DAY' ? 50 : 80);
+
+  const hasTariq = Boolean(delib?.tariq && typeof delib.tariq === 'object' && Object.keys(delib.tariq).length > 0);
+  const hasNawwar = Boolean(delib?.nawwar && typeof delib.nawwar === 'object' && Object.keys(delib.nawwar).length > 0);
+  const techScore = toFiniteScore(delib?.tariq?.s_tech);
+  const sentScore = toFiniteScore(delib?.nawwar?.s_sent_norm);
+  const totalScore = toFiniteScore(delib?.haziq?.s_total);
+  const nawwarMeetsThr = sentScore === null ? true : sentScore >= sentThreshold;
+  const nawwarPassed = Boolean(delib?.nawwar?.passed) && nawwarMeetsThr;
+  const tariqPassed = Boolean(delib?.tariq?.passed);
+  const haziqPassed = delib?.haziq?.passed === true;
+  const hasHaziq = Boolean(delib?.haziq && typeof delib.haziq === 'object' && Object.keys(delib.haziq).length > 0);
+  const danial = delib?.danial;
+  const hasDanial = Boolean(danial && typeof danial === 'object' && Object.keys(danial).length > 0);
+  const danialSkipped = hasDanial && (Boolean(danial.skipped) || danial.status === 'MONITORING_ONLY');
+
+  const stagePills = [
+    {
+      key: 'l1_tech',
+      label: 'L1 Tech',
+      status: !hasTariq ? 'N/A' : tariqPassed ? 'PASS' : 'FAIL',
+      color: !hasTariq ? 'default' : tariqPassed ? 'info' : 'error',
+      scoreText: techScore !== null ? String(techScore) : '-',
+    },
+    {
+      key: 'l1_sent',
+      label: 'L1 Sent',
+      status: !hasNawwar ? 'N/A' : nawwarPassed ? 'PASS' : 'FAIL',
+      color: !hasNawwar ? 'default' : nawwarPassed ? 'primary' : 'error',
+      scoreText: sentScore !== null ? String(sentScore) : '-',
+    },
+    {
+      key: 'l2_haziq',
+      label: 'L2 Haziq',
+      status: !hasHaziq ? 'SKIP' : haziqPassed ? 'PASS' : 'REJECT',
+      color: !hasHaziq ? 'default' : haziqPassed ? 'success' : 'error',
+      scoreText: totalScore !== null ? String(totalScore) : '-',
+    },
+    {
+      key: 'l3_danial',
+      label: 'L3 Danial',
+      status: !hasDanial
+        ? 'SKIP'
+        : danialSkipped
+        ? 'SKIP'
+        : danial.passed === true
+        ? 'PASS'
+        : 'FAIL',
+      color: !hasDanial
+        ? 'default'
+        : danialSkipped
+        ? 'info'
+        : danial.passed === true
+        ? 'success'
+        : 'error',
+      scoreText: hasDanial && danial.passed === true ? '8/8' : '-',
+    },
+  ];
+
+  const decision = formatDeliberationDecision(delib?.final_decision);
+  const mismatch = detectScoreFormulaMismatch(delib, modeNorm);
+  const isApproved = decision.color === 'success';
+
+  let headlineReason = decision.detail || decision.label;
+  if (isApproved) {
+    headlineReason = `Passed all gates in ${modeNorm} mode (S_total ${totalScore ?? '-'}/100).`;
+  } else if (hasTariq && !tariqPassed) {
+    headlineReason =
+      techScore !== null && techScore < 60.0
+        ? `Stopped at L1 Tech: S_tech ${techScore} below required 60.0.`
+        : 'Stopped at L1 Tech (rejected by agent — see notes below).';
+  } else if (hasNawwar && !nawwarPassed) {
+    headlineReason =
+      sentScore !== null && sentScore < sentThreshold
+        ? `Stopped at L1 Sent: S_sent_norm ${sentScore} below ${modeNorm} gate ${sentThreshold.toFixed(1)}.`
+        : 'Stopped at L1 Sent (rejected by agent — see notes below).';
+  } else if (hasHaziq && !haziqPassed) {
+    if (mismatch.gateDecisionConflict) {
+      headlineReason = `Rejected at L2 Haziq despite displayed ${modeNorm} gates passing — see thesis & mismatch warning below.`;
+    } else if (totalScore !== null && totalScore < 65.0) {
+      headlineReason = `Rejected at L2 Haziq: S_total ${totalScore} below 65.0.`;
+    } else if (sentScore !== null && sentScore < sentThreshold) {
+      headlineReason = `Rejected at L2 Haziq: S_sent_norm ${sentScore} below ${modeNorm} gate ${sentThreshold.toFixed(1)}.`;
+    } else {
+      headlineReason = 'Rejected at L2 Haziq (0 shares allocated). See thesis below.';
+    }
+  } else if (decision.detail) {
+    headlineReason = decision.detail;
+  }
+
+  return { stagePills, headlineReason };
 };
 
 export const formatScoreOutOf100 = (score) => {
@@ -1622,22 +1827,146 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
           selectedDelib.haziq?.stop_loss_price,
           selectedDelib.haziq?.take_profit_price
         );
-        const sentNormNum = selectedDelib.nawwar?.s_sent_norm != null && selectedDelib.nawwar?.s_sent_norm !== ''
-          ? Number(selectedDelib.nawwar.s_sent_norm)
-          : null;
-        const sentGateFailed = sentNormNum !== null && Number.isFinite(sentNormNum) && sentNormNum < nawwarState.threshold;
+        const techNum = toFiniteScore(selectedDelib.tariq?.s_tech);
+        const sentNormNum = toFiniteScore(selectedDelib.nawwar?.s_sent_norm);
+        const totalNum = toFiniteScore(selectedDelib.haziq?.s_total);
+        const techGatePassed = techNum !== null && techNum >= 60.0;
+        const sentGatePassed = sentNormNum !== null && sentNormNum >= nawwarState.threshold;
+        const totalGatePassed = totalNum !== null && totalNum >= 65.0;
+        const sentGateFailed = sentNormNum !== null && !sentGatePassed;
+        const decisionInfo = formatDeliberationDecision(selectedDelib.final_decision);
+        const mismatchInfo = detectScoreFormulaMismatch(selectedDelib, delibMode);
+        const summaryInfo = buildDeliberationSummary(selectedDelib, delibMode, nawwarState.threshold);
+        const delibTime = formatRelativeOrderTime(selectedDelib.timestamp);
+
+        const renderThresholdBar = (scoreVal, thresholdVal, barColor) => (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
+            <Box sx={{ position: 'relative', flexGrow: 1 }}>
+              <LinearProgress
+                variant="determinate"
+                value={clampProgressScore(scoreVal)}
+                sx={{ height: 10, borderRadius: 5 }}
+                color={barColor}
+              />
+              <Tooltip title={`Threshold gate: ≥ ${thresholdVal}`}>
+                <Box
+                  sx={{
+                    position: 'absolute',
+                    left: `${clampProgressScore(thresholdVal)}%`,
+                    top: -3,
+                    bottom: -3,
+                    width: 2.5,
+                    bgcolor: 'text.primary',
+                    borderRadius: 1,
+                    transform: 'translateX(-50%)',
+                    boxShadow: '0 0 0 1px rgba(0,0,0,0.45)',
+                    zIndex: 1,
+                  }}
+                />
+              </Tooltip>
+            </Box>
+            <Typography variant="h6" sx={{ fontWeight: 700, minWidth: 68, textAlign: 'right' }}>
+              {formatScoreOutOf100(scoreVal)}
+            </Typography>
+          </Box>
+        );
+
         return (
         <Box sx={{ mb: 4 }}>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-            <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              Agent Deliberation for Stock: {selectedDelib.symbol}
-            </Typography>
-            <Chip
-              label={selectedDelib.final_decision}
-              color={selectedDelib.final_decision?.includes('APPROVED') ? 'success' : 'error'}
-              sx={{ fontWeight: 700 }}
-            />
+          {/* Header Row */}
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, mb: 1.5 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+              <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                Agent Deliberation: {selectedDelib.symbol}
+              </Typography>
+              <Chip
+                label={delibMode}
+                size="small"
+                color={delibMode === 'DAY' ? 'info' : 'secondary'}
+                variant="outlined"
+                sx={{ fontWeight: 700 }}
+              />
+              {selectedDelib.stage_reached && (
+                <Chip
+                  label={`Stage: ${selectedDelib.stage_reached}`}
+                  size="small"
+                  variant="outlined"
+                  sx={{ fontWeight: 600 }}
+                />
+              )}
+              {delibTime.relative !== '-' && (
+                <Tooltip title={delibTime.full}>
+                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                    {delibTime.relative} · {delibTime.myt}
+                  </Typography>
+                </Tooltip>
+              )}
+            </Box>
+            <Tooltip title={`Raw code: ${decisionInfo.raw}`}>
+              <Chip
+                label={decisionInfo.label}
+                color={decisionInfo.color}
+                sx={{ fontWeight: 700 }}
+              />
+            </Tooltip>
           </Box>
+
+          {/* Verdict & Stage Flow Banner */}
+          <Paper
+            variant="outlined"
+            sx={{
+              p: 1.5,
+              mb: 1.5,
+              borderRadius: 2,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 1.5,
+              borderLeft: '4px solid',
+              borderLeftColor:
+                decisionInfo.color === 'success'
+                  ? 'success.main'
+                  : decisionInfo.color === 'error'
+                  ? 'error.main'
+                  : 'divider',
+            }}
+          >
+            <Box sx={{ minWidth: 220, flex: 1 }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+                Verdict Summary
+              </Typography>
+              <Typography variant="body2" sx={{ fontWeight: 600, color: 'text.primary', mt: 0.25 }}>
+                {summaryInfo.headlineReason}
+              </Typography>
+            </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.75 }}>
+              {summaryInfo.stagePills.map((pill) => (
+                <Chip
+                  key={pill.key}
+                  size="small"
+                  color={pill.color}
+                  variant={pill.status === 'SKIP' || pill.status === 'N/A' ? 'outlined' : 'filled'}
+                  label={`${pill.label}: ${pill.status}${pill.scoreText !== '-' ? ` (${pill.scoreText})` : ''}`}
+                  sx={{ fontWeight: 700, fontSize: '0.7rem' }}
+                />
+              ))}
+            </Box>
+          </Paper>
+
+          {/* Formula / Gate Mismatch Callout */}
+          {mismatchInfo.hasMismatch && (
+            <Alert severity="warning" variant="outlined" sx={{ mb: 2, borderRadius: 2 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.25 }}>
+                Mode Rule vs. Agent Output Mismatch Detected
+              </Typography>
+              {mismatchInfo.messages.map((msg, idx) => (
+                <Typography key={idx} variant="body2" sx={{ fontSize: '0.82rem' }}>
+                  {msg}
+                </Typography>
+              ))}
+            </Alert>
+          )}
 
           <Grid container spacing={2.5}>
             {/* Card 1: Tariq (L1 Technical) */}
@@ -1666,25 +1995,15 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     />
                   </Box>
 
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5, flexWrap: 'wrap', gap: 0.5 }}>
                     <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
                       TECHNICAL SCORE (S_tech)
                     </Typography>
                     <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                      Threshold: ≥ 60.0 | Margin: {formatScoreMargin(selectedDelib.tariq?.s_tech, 60)}
+                      Target: ≥ 60.0 | Margin: {formatScoreMargin(selectedDelib.tariq?.s_tech, 60)}
                     </Typography>
                   </Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
-                    <LinearProgress
-                      variant="determinate"
-                      value={clampProgressScore(selectedDelib.tariq?.s_tech)}
-                      sx={{ flexGrow: 1, height: 8, borderRadius: 4 }}
-                      color={selectedDelib.tariq?.passed ? 'info' : 'error'}
-                    />
-                    <Typography variant="h6" sx={{ fontWeight: 700, minWidth: 50 }}>
-                      {formatScoreOutOf100(selectedDelib.tariq?.s_tech)}
-                    </Typography>
-                  </Box>
+                  {renderThresholdBar(selectedDelib.tariq?.s_tech, 60, selectedDelib.tariq?.passed ? 'info' : 'error')}
 
                   <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1, my: 1.5 }}>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
@@ -1705,9 +2024,13 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     </Box>
                   </Box>
 
-                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 1 }}>
-                    {selectedDelib.tariq?.notes}
-                  </Typography>
+                  {selectedDelib.tariq?.notes && (
+                    <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5, borderLeft: '3px solid', borderLeftColor: 'info.main' }}>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem', lineHeight: 1.55, color: 'text.primary' }}>
+                        {selectedDelib.tariq.notes}
+                      </Typography>
+                    </Box>
+                  )}
                 </CardContent>
               </Card>
             </Grid>
@@ -1738,25 +2061,15 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     />
                   </Box>
 
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5, flexWrap: 'wrap', gap: 0.5 }}>
                     <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
                       NORMALIZED SENTIMENT SCORE (S_sent_norm)
                     </Typography>
                     <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                      Threshold: ≥ {nawwarState.threshold.toFixed(1)} | Margin: {formatScoreMargin(selectedDelib.nawwar?.s_sent_norm, nawwarState.threshold)}
+                      Target: ≥ {nawwarState.threshold.toFixed(1)} | Margin: {formatScoreMargin(selectedDelib.nawwar?.s_sent_norm, nawwarState.threshold)}
                     </Typography>
                   </Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
-                    <LinearProgress
-                      variant="determinate"
-                      value={clampProgressScore(selectedDelib.nawwar?.s_sent_norm)}
-                      sx={{ flexGrow: 1, height: 8, borderRadius: 4 }}
-                      color={nawwarState.passed ? 'primary' : 'error'}
-                    />
-                    <Typography variant="h6" sx={{ fontWeight: 700, minWidth: 50 }}>
-                      {formatScoreOutOf100(selectedDelib.nawwar?.s_sent_norm)}
-                    </Typography>
-                  </Box>
+                  {renderThresholdBar(selectedDelib.nawwar?.s_sent_norm, nawwarState.threshold, nawwarState.passed ? 'primary' : 'error')}
 
                   <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1, my: 1.5 }}>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
@@ -1783,9 +2096,13 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     </Box>
                   </Box>
 
-                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 1 }}>
-                    {selectedDelib.nawwar?.notes}
-                  </Typography>
+                  {selectedDelib.nawwar?.notes && (
+                    <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5, borderLeft: '3px solid', borderLeftColor: 'primary.main' }}>
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem', lineHeight: 1.55, color: 'text.primary' }}>
+                        {selectedDelib.nawwar.notes}
+                      </Typography>
+                    </Box>
+                  )}
 
                   <Box sx={{ mt: 2, pt: 1.5, borderTop: '1px dashed', borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
                     <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
@@ -1839,36 +2156,42 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     />
                   </Box>
 
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5, flexWrap: 'wrap', gap: 0.5 }}>
                     <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
                       COMPOSITE SCORE (S_total = {compositeFormula})
                     </Typography>
                     <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                      Threshold: ≥ 65.0 | Margin: {formatScoreMargin(selectedDelib.haziq?.s_total, 65)}
+                      Target: ≥ 65.0 | Margin: {formatScoreMargin(selectedDelib.haziq?.s_total, 65)}
                     </Typography>
                   </Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, my: 1 }}>
-                    <LinearProgress
-                      variant="determinate"
-                      value={clampProgressScore(selectedDelib.haziq?.s_total)}
-                      sx={{ flexGrow: 1, height: 8, borderRadius: 4 }}
-                      color={selectedDelib.haziq?.passed ? 'success' : 'error'}
+                  {renderThresholdBar(selectedDelib.haziq?.s_total, 65, selectedDelib.haziq?.passed ? 'success' : 'error')}
+
+                  <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.75, mt: 1, mb: 1.5 }}>
+                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, mr: 0.25 }}>
+                      Sub-gates ({delibMode}):
+                    </Typography>
+                    <Chip
+                      size="small"
+                      label={`S_tech ≥ 60: ${techNum === null ? 'N/A' : `${techNum} ${techGatePassed ? 'PASS' : 'FAIL'}`}`}
+                      color={techNum === null ? 'default' : techGatePassed ? 'success' : 'error'}
+                      variant="outlined"
+                      sx={{ fontWeight: 700, fontSize: '0.68rem' }}
                     />
-                    <Typography variant="h6" sx={{ fontWeight: 700, minWidth: 50 }}>
-                      {formatScoreOutOf100(selectedDelib.haziq?.s_total)}
-                    </Typography>
+                    <Chip
+                      size="small"
+                      label={`S_sent_norm ≥ ${nawwarState.threshold}: ${sentNormNum === null ? 'N/A' : `${sentNormNum} ${sentGatePassed ? 'PASS' : 'FAIL'}`}`}
+                      color={sentNormNum === null ? 'default' : sentGateFailed ? 'error' : mismatchInfo.gateDecisionConflict ? 'warning' : 'success'}
+                      variant="outlined"
+                      sx={{ fontWeight: 700, fontSize: '0.68rem' }}
+                    />
+                    <Chip
+                      size="small"
+                      label={`S_total ≥ 65: ${totalNum === null ? 'N/A' : `${totalNum} ${totalGatePassed ? 'PASS' : 'FAIL'}`}`}
+                      color={totalNum === null ? 'default' : totalGatePassed ? 'success' : 'error'}
+                      variant="outlined"
+                      sx={{ fontWeight: 700, fontSize: '0.68rem' }}
+                    />
                   </Box>
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      display: 'block',
-                      mb: 1,
-                      fontWeight: 600,
-                      color: sentGateFailed ? 'error.main' : 'text.secondary',
-                    }}
-                  >
-                    Sub-gates ({delibMode}): S_tech ≥ 60.0 | S_sent_norm ≥ {nawwarState.threshold.toFixed(1)} ({sentNormNum !== null && Number.isFinite(sentNormNum) ? (sentGateFailed ? `FAIL: ${sentNormNum}` : `PASS: ${sentNormNum}`) : 'N/A'})
-                  </Typography>
 
                   <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1, my: 1.5 }}>
                     <Box sx={{ p: 1, bgcolor: 'action.hover', borderRadius: 1.5 }}>
@@ -1901,9 +2224,22 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     </Box>
                   </Box>
 
-                  <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 1 }}>
-                    {selectedDelib.haziq?.thesis}
-                  </Typography>
+                  {selectedDelib.haziq?.thesis && (
+                    <Box
+                      sx={{
+                        mt: 1.5,
+                        p: 1.25,
+                        bgcolor: 'action.hover',
+                        borderRadius: 1.5,
+                        borderLeft: '3px solid',
+                        borderLeftColor: selectedDelib.haziq?.passed ? 'success.main' : 'error.main',
+                      }}
+                    >
+                      <Typography variant="body2" sx={{ fontSize: '0.82rem', lineHeight: 1.55, color: 'text.primary' }}>
+                        {selectedDelib.haziq.thesis}
+                      </Typography>
+                    </Box>
+                  )}
                 </CardContent>
               </Card>
             </Grid>
@@ -1974,9 +2310,13 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                         </Table>
                       </TableContainer>
 
-                      <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 1.5 }}>
-                        {danialState.notes}
-                      </Typography>
+                      {danialState.notes && (
+                        <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5, borderLeft: '3px solid', borderLeftColor: 'warning.main' }}>
+                          <Typography variant="body2" sx={{ fontSize: '0.82rem', lineHeight: 1.55, color: 'text.primary' }}>
+                            {danialState.notes}
+                          </Typography>
+                        </Box>
+                      )}
                     </CardContent>
                   </Card>
                 );
