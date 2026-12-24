@@ -409,11 +409,19 @@ def compute_intraday_indicators(candles: Optional[List[Dict[str, Any]]]) -> Dict
 
 
 def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, float, float]:
-    """Return (live_price, cost_price, nominal_price), preferring nominal_price > 0 over cost_price."""
+    """Return (live_price, cost_price, nominal_price), preferring finite nominal_price > 0 over cost_price."""
     if not pos:
         return 0.0, 0.0, 0.0
-    cost_price = float(pos.get("cost_price", 0.0) or 0.0)
-    nominal_price = float(pos.get("nominal_price", 0.0) or 0.0)
+    try:
+        raw_cost = float(pos.get("cost_price", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        raw_cost = 0.0
+    try:
+        raw_nom = float(pos.get("nominal_price", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        raw_nom = 0.0
+    cost_price = raw_cost if math.isfinite(raw_cost) and raw_cost > 0 else 0.0
+    nominal_price = raw_nom if math.isfinite(raw_nom) and raw_nom > 0 else 0.0
     live_price = nominal_price if nominal_price > 0 else cost_price
     return live_price, cost_price, nominal_price
 
@@ -700,6 +708,7 @@ class AgentPipeline:
                     actual_fee REAL,
                     max_buying_power_snapshot REAL,
                     entry_slippage REAL,
+                    order_type TEXT,
                     borrowed_amount REAL,
                     created_at TEXT NOT NULL
                 )
@@ -728,6 +737,8 @@ class AgentPipeline:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN max_buying_power_snapshot REAL")
             if "entry_slippage" not in paper_cols:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN entry_slippage REAL")
+            if "order_type" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN order_type TEXT")
             if "borrowed_amount" not in paper_cols:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN borrowed_amount REAL")
 
@@ -4843,19 +4854,33 @@ class AgentPipeline:
         exit_side: str,
         quantity: int,
         price: float,
+        market_only: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """
         Returns an existing SUBMITTED/PENDING order matching symbol, side, quantity,
-        and 2-decimal rounded price so Exit Sentinel does not cancel and resend identical orders.
+        and either (a) an open MARKET exit when market_only=True, or
+        (b) matching rounded price (2 decimals >= $1, 4 decimals < $1) for limit orders.
         """
-        if not symbol or not exit_side or quantity <= 0 or price is None:
+        if not symbol or not exit_side or quantity <= 0:
             return None
-        target_price = round(float(price), 2)
         target_qty = int(quantity)
+        target_price: Optional[float] = None
+        if not market_only:
+            if price is None or isinstance(price, bool):
+                return None
+            try:
+                price_f = float(price)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(price_f) or price_f <= 0.0:
+                return None
+            target_price = round(price_f, 2) if price_f >= 1.0 else round(price_f, 4)
+            if target_price <= 0.0:
+                return None
         with self._get_connection() as conn:
             rows = conn.execute(
                 """
-                SELECT order_id, client_order_id, symbol, order_side, quantity, entry_price, status, source
+                SELECT order_id, client_order_id, symbol, order_side, quantity, entry_price, status, source, order_type
                 FROM paper_orders
                 WHERE symbol = ? AND order_side = ? AND status IN ('SUBMITTED', 'PENDING')
                 ORDER BY id DESC
@@ -4863,9 +4888,28 @@ class AgentPipeline:
                 (symbol, exit_side),
             ).fetchall()
         for row in rows:
-            row_price = row["entry_price"]
             row_qty = int(row["quantity"] or 0)
-            if row_price is not None and row_qty == target_qty and round(float(row_price), 2) == target_price:
+            if row_qty != target_qty:
+                continue
+            row_type = str(row["order_type"] or "").upper()
+            row_src = str(row["source"] or "")
+            if market_only:
+                if row_type == "MARKET" or row_src == "EXIT_SENTINEL_DAY_TIME_EXIT":
+                    return dict(row)
+                continue
+            if row_type == "MARKET":
+                continue
+            row_price = row["entry_price"]
+            if row_price is None or isinstance(row_price, bool):
+                continue
+            try:
+                rp_f = float(row_price)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(rp_f) or rp_f <= 0.0:
+                continue
+            row_rounded = round(rp_f, 2) if rp_f >= 1.0 else round(rp_f, 4)
+            if row_rounded == target_price:
                 return dict(row)
         return None
 
@@ -4952,9 +4996,38 @@ class AgentPipeline:
         if exit_side == "SELL" and can_sell_qty is not None and can_sell_qty > 0:
             max_exit_qty = min(abs_qty, can_sell_qty)
         exit_qty = min(abs(quantity), max_exit_qty) if quantity and abs(quantity) > 0 else max_exit_qty
-        current_price = exit_price or fallback_price or 10.0
+        effective_explicit_exit_price: Optional[float] = None
+        if exit_price is not None:
+            if isinstance(exit_price, bool):
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "reason": reason,
+                    "status": "REJECTED",
+                    "message": f"Invalid explicit exit_price {exit_price!r} for {symbol}; refusing to escalate LIMIT exit to MARKET.",
+                }
+            try:
+                ep_f = float(exit_price)
+            except (TypeError, ValueError):
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "reason": reason,
+                    "status": "REJECTED",
+                    "message": f"Invalid explicit exit_price {exit_price!r} for {symbol}; refusing to escalate LIMIT exit to MARKET.",
+                }
+            if not math.isfinite(ep_f) or ep_f <= 0.0:
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "reason": reason,
+                    "status": "REJECTED",
+                    "message": f"Invalid explicit exit_price {exit_price!r} for {symbol}; must be finite and positive.",
+                }
+            effective_explicit_exit_price = ep_f
+        current_price = effective_explicit_exit_price or fallback_price or 10.0
         quote_price = None
-        if not exit_price and client and hasattr(client, "is_connected") and client.is_connected():
+        if effective_explicit_exit_price is None and client and hasattr(client, "is_connected") and client.is_connected():
             try:
                 quote = client.get_stock_quote(symbol)
                 if isinstance(quote, dict):
@@ -4978,9 +5051,15 @@ class AgentPipeline:
             except Exception as q_err:
                 logger.warning("Could not fetch real-time quote for %s during exit: %s", symbol, q_err)
 
-        market_price = _resolve_market_price(quote_price, nominal_price, exit_price)
+        market_price = _resolve_market_price(quote_price, nominal_price, effective_explicit_exit_price)
+        use_market_order = (
+            reason == "EXIT_SENTINEL_DAY_TIME_EXIT"
+            or effective_explicit_exit_price is None
+        )
 
-        existing_match = self._find_matching_open_exit_order(symbol, exit_side, exit_qty, current_price)
+        existing_match = self._find_matching_open_exit_order(
+            symbol, exit_side, exit_qty, current_price, market_only=use_market_order
+        )
         if existing_match:
             logger.info(
                 "[AgentPipeline] Skipping %s for %s (%s %d @ $%.2f): matching %s order %s already open.",
@@ -5012,7 +5091,7 @@ class AgentPipeline:
         client_order_id = f"EXIT-{uuid.uuid4().hex[:8]}"
         # OrderRequest requires positive stop_loss_price for hard-rule validation,
         # while paper_orders stores 0.0 (migration-safe N/A) for exit orders.
-        exit_sl_price = round(current_price * (1.05 if is_short else 0.95), 2)
+        exit_sl_price = max(0.01, round(current_price * (1.05 if is_short else 0.95), 2))
         order_data = {
             "client_order_id": client_order_id,
             "symbol": symbol,
@@ -5026,23 +5105,42 @@ class AgentPipeline:
         order_obj = OrderRequest(**order_data)
 
         # Cancel pending open orders for this symbol first
+        cancel_failures: List[str] = []
         try:
             with self._get_connection() as conn:
                 open_orders = conn.execute("""
-                    SELECT order_id, client_order_id FROM paper_orders
+                    SELECT order_id, client_order_id, order_side FROM paper_orders
                     WHERE symbol = ? AND status IN ('SUBMITTED', 'PENDING')
                 """, (symbol,)).fetchall()
-                for o in open_orders:
-                    self.cancel_paper_order(
-                        o["order_id"] or o["client_order_id"],
-                        cancel_reason=f"Auto-cancelled by position exit ({reason})",
-                    )
+            for o in open_orders:
+                oid = o["order_id"] or o["client_order_id"]
+                cancel_res = self.cancel_paper_order(
+                    oid,
+                    cancel_reason=f"Auto-cancelled by position exit ({reason})",
+                )
+                if str(o["order_side"] or "").upper() == exit_side:
+                    if isinstance(cancel_res, dict) and cancel_res.get("success") is False:
+                        cancel_failures.append(str(oid))
         except Exception as c_err:
             logger.warning("Error cancelling pending orders for %s: %s", symbol, c_err)
+            cancel_failures.append(str(c_err))
+
+        if cancel_failures:
+            msg = f"Refusing to submit replacement {exit_side} exit for {symbol}: failed to cancel open order(s) {', '.join(cancel_failures)}."
+            logger.warning(msg)
+            return {
+                "success": False,
+                "symbol": symbol,
+                "order_side": exit_side,
+                "quantity": exit_qty,
+                "reason": reason,
+                "status": "REJECTED",
+                "message": msg,
+            }
 
         opend_status = client.get_connection_status() if hasattr(client, "get_connection_status") else "CONNECTED"
         submit_payload = dict(order_data)
-        if reason == "EXIT_SENTINEL_DAY_TIME_EXIT":
+        if use_market_order:
             submit_payload["order_type"] = "MARKET"
         gateway_resp = client.submit_order(submit_payload)
         order_id = gateway_resp.get("order_id") or f"ORD-{client_order_id[:8]}"
@@ -5080,9 +5178,9 @@ class AgentPipeline:
                     client_order_id, order_id, cycle_id, symbol, order_side,
                     quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                     status, opend_status, message, time_in_force, trading_mode, source,
-                    estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
+                    order_type, estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
                     created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 client_order_id,
                 order_id,
@@ -5096,10 +5194,11 @@ class AgentPipeline:
                 0.0,
                 status_str,
                 opend_status,
-                f"Position Exit [{reason}]: {action_verb} {exit_qty} shares at ${current_price:.2f}",
+                f"Position Exit [{reason}]{' [MARKET]' if use_market_order else ''}: {action_verb} {exit_qty} shares at ${current_price:.2f}",
                 "DAY",
                 mode,
                 reason,
+                "MARKET" if use_market_order else "NORMAL",
                 exit_est_fee,
                 None,
                 exit_bp_snapshot,
@@ -6689,9 +6788,9 @@ class AgentPipeline:
                     entry["thesis_detail"]["executive_summary"] = updated_rationale
 
                     if is_filled:
-                        if cost_price > 0 and price > 0:
+                        if avg_sell_entry > 0 and price > 0:
                             fee_info = MoomooFeeModel.calculate_roundtrip_fee(
-                                entry_price=cost_price,
+                                entry_price=avg_sell_entry,
                                 quantity=matched_qty_sum,
                                 exit_price=price,
                             )
@@ -6700,7 +6799,7 @@ class AgentPipeline:
                             fees_usd = 0.0
 
                         net_pnl_usd = round(pnl_usd - fees_usd, 2)
-                        total_cost_val = round(cost_price * matched_qty_sum, 2) if cost_price else None
+                        total_cost_val = round(matched_cost_sum, 2) if matched_cost_sum > 0 else None
                         net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
 
                         trade_meta = _classify_trade_metadata(ord_row, entry["thesis_detail"])
@@ -6810,9 +6909,9 @@ class AgentPipeline:
                 enriched_orders[ord_id] = entry
 
                 if status == "FILLED" and matched_qty_sum > 0:
-                    if cost_price is not None and cost_price > 0 and price > 0:
+                    if avg_cost > 0 and price > 0:
                         fee_info = MoomooFeeModel.calculate_roundtrip_fee(
-                            entry_price=cost_price,
+                            entry_price=avg_cost,
                             quantity=matched_qty_sum,
                             exit_price=price,
                         )
@@ -6828,7 +6927,7 @@ class AgentPipeline:
                         fees_usd = 0.0
 
                     net_pnl_usd = round((pnl_usd or 0.0) - fees_usd, 2)
-                    total_cost_val = round(cost_price * matched_qty_sum, 2) if cost_price else None
+                    total_cost_val = round(matched_cost_sum, 2) if matched_cost_sum > 0 else None
                     net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
 
                     trade_meta = _classify_trade_metadata(ord_row, entry["thesis_detail"])

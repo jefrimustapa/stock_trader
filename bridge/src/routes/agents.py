@@ -257,7 +257,7 @@ def get_agent_cycle_context(
 
     try:
         from .market import build_candidate_kline_payload, build_candidate_sentiment_payload
-        from .trade import get_accounts_list, get_positions
+        from .trade import _build_positions_response, get_accounts_list
 
         pipeline = get_agent_pipeline()
         candidates_resp = pipeline.get_pending_candidates(cycle_id=cycle_id)
@@ -316,7 +316,7 @@ def get_agent_cycle_context(
 
         if role in {"haziq", "danial"}:
             bundle["deliberations"] = pipeline.get_deliberations(cycle_id=cycle_id, limit=100)
-            positions_resp = get_positions(caller=caller)
+            positions_resp = _build_positions_response(caller=caller, force_refresh=True)
             bundle["positions"] = positions_resp
             raw_pos_list = []
             if isinstance(positions_resp, dict):

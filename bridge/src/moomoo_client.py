@@ -549,9 +549,11 @@ class MoomooClient:
         self._positions_cached_at: Optional[str] = None
         self._positions_last_good_at: Optional[str] = None
         self._positions_cache_ts: float = 0.0
+        self._positions_cache_epoch: int = 0
         self._positions_cache_ttl: float = 2.0
         self._query_lock = threading.Lock()
         self._positions_inflight: bool = False
+        self._positions_inflight_epoch: int = 0
         self._positions_cond = threading.Condition(self._query_lock)
         self._positions_flight_seq: int = 0
         self._consecutive_position_failures: int = 0
@@ -1686,24 +1688,32 @@ class MoomooClient:
         """Record stale fallback metadata and return cached positions."""
         logger.warning("OpenD position_list_query falling back to last known positions: %s", reason)
         now_iso = datetime.now(timezone.utc).isoformat()
-        self._positions_stale = True
-        self._positions_stale_reason = reason
-        self._positions_cached_at = now_iso
-        return list(getattr(self, "_last_positions", []))
+        with self._positions_cond:
+            self._positions_stale = True
+            self._positions_stale_reason = reason
+            self._positions_cached_at = now_iso
+            return list(getattr(self, "_last_positions", []))
 
     def _record_positions_success(self, df_pos: Any) -> List[Dict[str, Any]]:
         """Update live position cache and clear stale flags after a successful query."""
         positions = self._parse_positions_df(df_pos)
         self._enrich_positions_tradability(positions)
         now_iso = datetime.now(timezone.utc).isoformat()
-        self._last_positions = positions
-        self._consecutive_position_failures = 0
-        self._positions_stale = False
-        self._positions_stale_reason = None
-        self._positions_last_good_at = now_iso
-        self._positions_cached_at = now_iso
-        self._positions_cache_ts = time.monotonic()
-        self._last_positions_ts = self._positions_cache_ts
+        with self._positions_cond:
+            epoch_valid = getattr(self, "_positions_cache_epoch", 0) == getattr(self, "_positions_inflight_epoch", 0)
+            if epoch_valid:
+                self._last_positions = positions
+                self._consecutive_position_failures = 0
+                self._positions_stale = False
+                self._positions_stale_reason = None
+                self._positions_last_good_at = now_iso
+                self._positions_cached_at = now_iso
+                self._positions_cache_ts = time.monotonic()
+            else:
+                self._positions_cache_ts = 0.0
+                self._positions_stale = True
+                self._positions_stale_reason = "Invalidated while query in flight"
+            self._last_positions_ts = self._positions_cache_ts
         return list(positions)
 
     def _execute_positions_query(self) -> List[Dict[str, Any]]:
@@ -1758,11 +1768,18 @@ class MoomooClient:
 
         return self._mark_positions_stale(reason)
 
+    def invalidate_positions_cache(self) -> None:
+        """Clears the positions TTL cache timestamp and bumps epoch so in-flight queries cannot re-cache stale data."""
+        with self._positions_cond:
+            self._positions_cache_ts = 0.0
+            self._positions_cache_epoch = getattr(self, "_positions_cache_epoch", 0) + 1
+
     def query_positions(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         """Queries active stock positions with single-flight coalescing, short TTL, auto-recovery, and stale marking."""
         if self.trd_env != "SIMULATE":
             raise SimulateOnlySecurityError("FATAL: Live trading position queries prohibited.")
 
+        deadline = time.monotonic() + 15.0
         with self._positions_cond:
             ttl = max(0.0, float(getattr(self, "_positions_cache_ttl", 2.0)))
             if (
@@ -1773,20 +1790,41 @@ class MoomooClient:
             ):
                 return list(self._last_positions)
 
-            if self._positions_inflight:
+            while self._positions_inflight:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    return list(self._last_positions)
                 entry_seq = self._positions_flight_seq
-                self._positions_cond.wait_for(
+                flight_epoch = getattr(self, "_positions_inflight_epoch", getattr(self, "_positions_cache_epoch", 0))
+                woke = self._positions_cond.wait_for(
                     lambda: (not self._positions_inflight) or (self._positions_flight_seq != entry_seq),
-                    timeout=15.0
+                    timeout=remaining,
                 )
-                return list(self._last_positions)
+                if not woke:
+                    logger.warning("Timed out waiting for in-flight positions query; returning last snapshot.")
+                    self._positions_stale = True
+                    self._positions_stale_reason = "Timeout waiting for in-flight positions query"
+                    return list(self._last_positions)
+                epoch_changed = getattr(self, "_positions_cache_epoch", 0) != flight_epoch
+                cache_fresh = (
+                    not force_refresh
+                    and not self._positions_stale
+                    and self._positions_cache_ts > 0
+                    and (time.monotonic() - self._positions_cache_ts) < ttl
+                )
+                if cache_fresh or (not epoch_changed and not (force_refresh and self._positions_cache_ts == 0.0)):
+                    return list(self._last_positions)
 
             self._positions_inflight = True
+            start_epoch = getattr(self, "_positions_cache_epoch", 0)
+            self._positions_inflight_epoch = start_epoch
 
         try:
             return self._execute_positions_query()
         finally:
             with self._positions_cond:
+                if getattr(self, "_positions_cache_epoch", 0) != start_epoch:
+                    self._positions_cache_ts = 0.0
                 self._positions_flight_seq += 1
                 self._positions_inflight = False
                 self._positions_cond.notify_all()
@@ -2010,7 +2048,20 @@ class MoomooClient:
             }
 
         try:
-            raw_p = float(order_dict.get("entry_price") or order_dict.get("price", 0.0))
+            raw_price_val = order_dict.get("entry_price")
+            if raw_price_val is None:
+                raw_price_val = order_dict.get("price", 0.0)
+            if isinstance(raw_price_val, bool):
+                raise ValueError("bool price is invalid")
+            raw_p = float(raw_price_val)
+            if not math.isfinite(raw_p) or raw_p <= 0:
+                return {
+                    "order_id": None,
+                    "status": "REJECTED",
+                    "opend_status": self.get_connection_status(),
+                    "env": self.trd_env,
+                    "error": f"BVA Validation Error: price must be finite and positive (got {raw_p})."
+                }
             price = round(raw_p, 2) if raw_p >= 1.0 else round(raw_p, 4)
             if price <= 0:
                 return {
@@ -2076,6 +2127,7 @@ class MoomooClient:
             )
             if ret_code == RET_OK and df_res is not None and not df_res.empty:
                 broker_order_id = str(df_res["order_id"].iloc[0])
+                self.invalidate_positions_cache()
                 logger.info(
                     "Order placed successfully at Moomoo OpenD Paper Trading: ID %s (Symbol: %s, Qty: %d, Price: $%.2f, TIF: %s)",
                     broker_order_id, norm_sym, quantity, price, tif_norm
@@ -2157,6 +2209,7 @@ class MoomooClient:
                 acc_id=acc_num
             )
             if ret_code == RET_OK:
+                self.invalidate_positions_cache()
                 logger.info("Order %s cancelled successfully at Moomoo OpenD", clean_id)
                 return {
                     "success": True,
