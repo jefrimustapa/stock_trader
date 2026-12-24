@@ -227,7 +227,7 @@ export const DOC_TOPICS = [
               color: 'success',
               label: 'New Watchlist Idea',
               detail: 'L0 Screener → L1 (Tariq & Nawwar) → L2 (Haziq sizing & fees) → L3 (Danial 8 Hard Rules + Unique Guard) → L4 BUY via OpenD',
-              more: 'Only runs when pause_buying is OFF and trading_enabled is ON. Blocks duplicates if paper_orders already holds SUBMITTED, PENDING, or FILLED for that stock (unless allow_scale_in is enabled).',
+              more: 'Only runs when pause_buying is OFF and trading_enabled is ON. Checks Moomoo OpenD live tradable positions and live pending BUY orders only (never stale SQLite paper_orders) to block duplicates unless allow_scale_in is enabled.',
               targetTopic: 'trading-hard-rules',
               targetLabel: 'Open 8 Hard Rules',
             },
@@ -350,7 +350,7 @@ export const DOC_TOPICS = [
           {
             label: 'Unique Position Guard',
             detail:
-              'Before sending a BUY, Danial checks paper_orders for any existing SUBMITTED, PENDING, or FILLED order on the same stock. Duplicates are blocked unless allow_scale_in is enabled.',
+              'Before sending a BUY, Danial checks Moomoo OpenD live tradable positions and live pending BUY orders only (never stale SQLite paper_orders). Duplicates are blocked unless allow_scale_in is enabled, and OpenD outages fail closed with MAX_CONCURRENT_POSITIONS_UNAVAILABLE.',
           },
         ],
         table: {

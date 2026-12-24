@@ -2070,28 +2070,42 @@ class MoomooClient:
         except Exception as deal_err:
             logger.warning("Error enriching orders via history_deal_list_query (acc=%s): %s", acc_num, deal_err)
 
-    def query_orders(self) -> List[Dict[str, Any]]:
+    def query_orders(self, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Queries pending and active orders across all SIMULATE sub-accounts from Moomoo OpenD Paper Trading."""
         if not self._connected:
+            if raise_on_error:
+                raise RuntimeError("OpenD disconnected: cannot query live orders")
             return []
         if self.trd_env != "SIMULATE":
             raise SimulateOnlySecurityError("FATAL: Live trading query prohibited.")
         ctx = self.get_trade_context()
         if ctx is None:
+            if raise_on_error:
+                raise RuntimeError("OpenD trade context unavailable: cannot query live orders")
             return []
         try:
-            orders_by_id: Dict[str, Dict[str, Any]] = {}
+            orders_by_id: Dict[tuple, Dict[str, Any]] = {}
             for acc_num in self.get_simulate_account_ids():
                 ret_code, df_orders = ctx.order_list_query(
                     trd_env=TrdEnv.SIMULATE if TrdEnv else "SIMULATE",
                     acc_id=acc_num,
                     refresh_cache=True
                 )
-                if ret_code == RET_OK and df_orders is not None and not df_orders.empty:
+                if ret_code != RET_OK:
+                    err_msg = f"OpenD order_list_query failed (acc={acc_num}, ret={ret_code}): {df_orders}"
+                    if raise_on_error:
+                        raise RuntimeError(err_msg)
+                    logger.warning("%s", err_msg)
+                    continue
+                if df_orders is not None and not df_orders.empty:
                     for parsed in self._parse_order_dataframe(df_orders, acc_id=str(acc_num)):
-                        orders_by_id[parsed["order_id"]] = parsed
+                        orders_by_id[(str(acc_num), parsed["order_id"])] = parsed
             return list(orders_by_id.values())
+        except SimulateOnlySecurityError:
+            raise
         except Exception as e:
+            if raise_on_error:
+                raise RuntimeError(f"Error querying orders from OpenD: {e}") from e
             logger.error("Error querying orders from OpenD: %s", e)
             return []
 

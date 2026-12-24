@@ -160,3 +160,11 @@ Deploying from a worktree directory (such as `scratch/worktrees/prod-main`) with
    ```
    - `stock_moomoo_opend` and `stock_mcp_bridge` **must** both mount `stock_trader_opend_session_data`.
    - `stock_mcp_bridge`, `stock_trading_dashboard`, and `stock_screener_daemon` **must** all mount `stock_trader_shared_trading_data`.
+
+### 6.4 Mandatory Moomoo OpenD Single Source of Truth Rule (Guardrails & Live State)
+**Mandate Authority:** Requester Directive (Jefri, 2026-12-25)
+
+All trading guardrails (`MAX_CONCURRENT_POSITIONS`, duplicate-order prevention, pending BUY exposure, and sizing) MUST read live account state **exclusively from Moomoo OpenD** (`query_positions(force_refresh=True)` and `query_orders(raise_on_error=True)`).
+- Never use SQLite `paper_orders` rows (`PENDING`, `SUBMITTED`, `PARTIAL`, `WAITING_SUBMIT`, `SUBMITTED_PAPER_SIM`) as a live guardrail source — SQLite is historical audit/metadata only.
+- If OpenD is disconnected, stale, returns non-`RET_OK`, or returns malformed order/position rows, guardrails retry up to **3×** and then fail closed with `MAX_CONCURRENT_POSITIONS_UNAVAILABLE` (never BUY).
+- See [BLUEPRINT.md §10](BLUEPRINT.md#10-moomoo-opend-single-source-of-truth-mandate-guardrails--live-state) for exact status and side rules.
