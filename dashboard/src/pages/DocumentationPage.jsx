@@ -1962,6 +1962,11 @@ function DocFlowchart({ flowchart, theme, onSelectTopic }) {
                   variant="outlined"
                   sx={{
                     p: 1.25,
+                    pl: isActive ? '16px' : '14px',
+                    position: 'relative',
+                    overflow: 'hidden',
+                    borderRadius: '0 8px 8px 0',
+                    borderLeft: 'none',
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: { xs: 'flex-start', sm: 'center' },
@@ -1971,9 +1976,23 @@ function DocFlowchart({ flowchart, theme, onSelectTopic }) {
                     borderColor: isActive
                       ? sneatTokens.primary.main
                       : theme.palette[step.color]?.main || theme.palette.divider,
-                    borderLeftWidth: isActive ? 6 : 4,
                     transition: 'background-color 0.15s ease, border-color 0.15s ease',
-                    '&:hover': { borderColor: sneatTokens.primary.main },
+                    '&::before': {
+                      content: '""',
+                      position: 'absolute',
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      width: isActive ? 6 : 4,
+                      backgroundColor: isActive
+                        ? sneatTokens.primary.main
+                        : theme.palette[step.color]?.main || theme.palette.divider,
+                      transition: 'background-color 0.15s ease',
+                    },
+                    '&:hover': {
+                      borderColor: sneatTokens.primary.main,
+                      '&::before': { backgroundColor: sneatTokens.primary.main },
+                    },
                   }}
                 >
                   <Chip

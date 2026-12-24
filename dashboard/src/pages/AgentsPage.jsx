@@ -1916,20 +1916,31 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
             variant="outlined"
             sx={{
               p: 1.5,
+              pl: 2,
               mb: 1.5,
-              borderRadius: 2,
+              position: 'relative',
+              overflow: 'hidden',
+              borderRadius: '0 8px 8px 0',
+              borderLeft: 'none',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
               flexWrap: 'wrap',
               gap: 1.5,
-              borderLeft: '4px solid',
-              borderLeftColor:
-                decisionInfo.color === 'success'
-                  ? 'success.main'
-                  : decisionInfo.color === 'error'
-                  ? 'error.main'
-                  : 'divider',
+              '&::before': {
+                content: '""',
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: 0,
+                width: 4,
+                bgcolor:
+                  decisionInfo.color === 'success'
+                    ? 'success.main'
+                    : decisionInfo.color === 'error'
+                    ? 'error.main'
+                    : 'divider',
+              },
             }}
           >
             <Box sx={{ minWidth: 220, flex: 1 }}>
@@ -2025,7 +2036,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                   </Box>
 
                   {selectedDelib.tariq?.notes && (
-                    <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5, borderLeft: '3px solid', borderLeftColor: 'info.main' }}>
+                    <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: '0 6px 6px 0', borderLeft: '3px solid', borderLeftColor: 'info.main' }}>
                       <Typography variant="body2" sx={{ fontSize: '0.82rem', lineHeight: 1.55, color: 'text.primary' }}>
                         {selectedDelib.tariq.notes}
                       </Typography>
@@ -2097,7 +2108,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                   </Box>
 
                   {selectedDelib.nawwar?.notes && (
-                    <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5, borderLeft: '3px solid', borderLeftColor: 'primary.main' }}>
+                    <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: '0 6px 6px 0', borderLeft: '3px solid', borderLeftColor: 'primary.main' }}>
                       <Typography variant="body2" sx={{ fontSize: '0.82rem', lineHeight: 1.55, color: 'text.primary' }}>
                         {selectedDelib.nawwar.notes}
                       </Typography>
@@ -2230,7 +2241,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                         mt: 1.5,
                         p: 1.25,
                         bgcolor: 'action.hover',
-                        borderRadius: 1.5,
+                        borderRadius: '0 6px 6px 0',
                         borderLeft: '3px solid',
                         borderLeftColor: selectedDelib.haziq?.passed ? 'success.main' : 'error.main',
                       }}
@@ -2311,7 +2322,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                       </TableContainer>
 
                       {danialState.notes && (
-                        <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: 1.5, borderLeft: '3px solid', borderLeftColor: 'warning.main' }}>
+                        <Box sx={{ mt: 1.5, p: 1.25, bgcolor: 'action.hover', borderRadius: '0 6px 6px 0', borderLeft: '3px solid', borderLeftColor: 'warning.main' }}>
                           <Typography variant="body2" sx={{ fontSize: '0.82rem', lineHeight: 1.55, color: 'text.primary' }}>
                             {danialState.notes}
                           </Typography>
@@ -3252,7 +3263,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
           {thesisModalOrder && (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               {/* Executive Summary & Trade Rationale */}
-              <Box sx={{ p: 2, borderRadius: 2, bgcolor: 'action.hover', borderLeft: '4px solid', borderColor: sneatTokens.primary.main }}>
+              <Box sx={{ p: 2, borderRadius: '0 8px 8px 0', bgcolor: 'action.hover', borderLeft: '4px solid', borderLeftColor: sneatTokens.primary.main }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.75, flexWrap: 'wrap', gap: 0.5 }}>
                   <Typography variant="caption" sx={{ color: sneatTokens.primary.main, fontWeight: 700, letterSpacing: 0.5 }}>
                     EXECUTIVE SUMMARY & TRADE RATIONALE

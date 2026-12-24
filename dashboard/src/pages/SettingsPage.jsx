@@ -2181,11 +2181,11 @@ export function SettingsPage({
                               key={log.id}
                               sx={{
                                 p: 1.25,
-                                borderRadius: 1.5,
+                                borderRadius: '0 6px 6px 0',
                                 backgroundColor: 'action.hover',
                                 fontSize: '0.75rem',
                                 borderLeft: '3px solid',
-                                borderColor: sneatTokens.primary.main,
+                                borderLeftColor: sneatTokens.primary.main,
                               }}
                             >
                               <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
@@ -3114,11 +3114,11 @@ export function SettingsPage({
                               key={log.id}
                               sx={{
                                 p: 1.25,
-                                borderRadius: 1.5,
+                                borderRadius: '0 6px 6px 0',
                                 backgroundColor: 'action.hover',
                                 fontSize: '0.75rem',
                                 borderLeft: '3px solid',
-                                borderColor: sneatTokens.primary.main,
+                                borderLeftColor: sneatTokens.primary.main,
                               }}
                             >
                               <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
