@@ -39,7 +39,7 @@ class QuotaStatus(BaseModel):
     kline_30d_used: int = Field(..., ge=0, description="Number of unique symbols queried in 30-day window")
     kline_30d_remaining: int = Field(..., ge=0, description="Remaining unique symbols out of 100 limit")
     realtime_subscribed: int = Field(default=0, ge=0, description="Current real-time quote/kline quota used")
-    realtime_remaining: int = Field(default=15, ge=0, description="Remaining real-time subscription slots")
+    realtime_remaining: int = Field(default=100, ge=0, description="Remaining real-time subscription slots")
 
 
 class DroppedReason(BaseModel):

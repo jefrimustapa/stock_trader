@@ -217,11 +217,7 @@ class CloudScreener:
         """
         qualifying = []
         mode_preset = ScreenerConfig.get_mode_preset(self.trading_mode)
-        effective_min_rvol = (
-            float(mode_preset["mom_min_rvol"])
-            if self.trading_mode == "DAY"
-            else float(ScreenerConfig.MOM_MIN_RVOL)
-        )
+        effective_min_rvol = ScreenerConfig.get_effective_mom_min_rvol(self.trading_mode)
         min_vol_pct = mode_preset.get("min_volatility_pct")
         max_vol_pct = mode_preset.get("max_volatility_pct")
         raw_max_chg = mode_preset.get("mom_max_change_pct", ScreenerConfig.MOM_MAX_CHANGE_PCT)
@@ -350,11 +346,7 @@ class CloudScreener:
         Scoring: 40% Norm(52W_Prox) + 35% Norm(Tightness) + 25% Norm(RS_trend)
         """
         qualifying = []
-        setup_min_rvol = (
-            float(ScreenerConfig.MOM_MIN_RVOL)
-            if float(ScreenerConfig.MOM_MIN_RVOL) < float(ScreenerConfig.SETUP_MAX_RVOL)
-            else 0.50
-        )
+        setup_min_rvol = ScreenerConfig.get_setup_min_rvol()
         for s in stocks:
             symbol = str(s.get("symbol", "N/A"))
             change_pct = float(s.get("change_pct", 0.0))
@@ -652,12 +644,7 @@ class CloudScreener:
         ts = timestamp or datetime.now(timezone.utc)
         effective_data_as_of = data_as_of or ts.isoformat()
 
-        mode_preset = ScreenerConfig.get_mode_preset(self.trading_mode)
-        effective_min_rvol = (
-            float(mode_preset["mom_min_rvol"])
-            if self.trading_mode == "DAY"
-            else float(ScreenerConfig.MOM_MIN_RVOL)
-        )
+        effective_min_rvol = ScreenerConfig.get_effective_mom_min_rvol(self.trading_mode)
         funnel = FunnelStageMetrics(
             trading_mode=self.trading_mode,
             cloud_raw_returned=len(raw_stocks) + cloud_skipped_count + otc_filtered_count if source != "OPEND_UNAVAILABLE" else 0,
