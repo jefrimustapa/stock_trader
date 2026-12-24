@@ -275,8 +275,8 @@ def _classify_haziq_rejection_reason(
     allow_scale_in: bool = False,
 ) -> str:
     """Classify the exact rejection code when Haziq's entry gate fails."""
-    mode_norm = str(mode or "SWING").upper()
-    sent_gate = 50.0 if mode_norm == "DAY" else 80.0
+    rules = BridgeConfig.get_mode_scoring_rules(mode)
+    sent_gate = float(rules["min_s_sent_norm"])
 
     def _to_float(val: Any) -> Optional[float]:
         if val is None or isinstance(val, bool):
@@ -295,9 +295,9 @@ def _classify_haziq_rejection_reason(
     if s_sent_norm is None:
         s_sent_norm = _to_float(analysis.get("s_sent_norm"))
 
-    if s_total is not None and s_total < 65.0:
+    if s_total is not None and s_total < float(rules["min_s_total"]):
         return "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
-    if s_tech is not None and s_tech < 60.0:
+    if s_tech is not None and s_tech < float(rules["min_s_tech"]):
         return "REJECTED_HAZIQ_TECHNICAL_THRESHOLD"
     if s_sent_norm is not None and s_sent_norm < sent_gate:
         return "REJECTED_HAZIQ_SENTIMENT_THRESHOLD"
@@ -333,12 +333,16 @@ def calculate_composite_score(
     - DAY:   S_total = (0.80 * S_tech) + (0.20 * S_sent_norm)
     - SWING: S_total = (0.65 * S_tech) + (0.35 * S_sent_norm)
     """
-    mode = str(trading_mode or "DAY").strip().upper()
-    if mode == "SWING":
-        w_tech, w_sent = 0.65, 0.35
-    else:
-        w_tech, w_sent = 0.80, 0.20
-    return round((w_tech * float(tech_score)) + (w_sent * float(sent_norm)), 2)
+    if isinstance(tech_score, bool) or isinstance(sent_norm, bool):
+        raise ValueError("Composite score inputs must be numeric, not bool.")
+    t_val = float(tech_score)
+    s_val = float(sent_norm)
+    if not (math.isfinite(t_val) and math.isfinite(s_val)):
+        raise ValueError("Composite score inputs must be finite numbers.")
+    rules = BridgeConfig.get_mode_scoring_rules(trading_mode)
+    w_tech = float(rules["w_tech"])
+    w_sent = float(rules["w_sent"])
+    return round((w_tech * t_val) + (w_sent * s_val), 2)
 
 
 def _compute_ema(values: List[float], period: int) -> Optional[float]:
@@ -1751,8 +1755,8 @@ class AgentPipeline:
                     structural_breakdown = True
                     wyckoff_phase = "DISTRIBUTION_BREAKDOWN"
 
-        fvg_confluence = "BULLISH_FVG_CONFIRMED" if s_tech >= 65.0 else "TESTING_LIQUIDITY_ZONE"
-        passed = (s_tech >= 60.0) and (kline_fresh or is_held)
+        fvg_confluence = "BULLISH_FVG_CONFIRMED" if s_tech >= BridgeConfig.get_min_s_total() else "TESTING_LIQUIDITY_ZONE"
+        passed = (s_tech >= BridgeConfig.get_min_s_tech()) and (kline_fresh or is_held)
         timeframe_label = "4H/Daily+1H_ADAPTIVE" if mode == "SWING" else "5M/15M"
         return {
             "agent": "Tariq",
@@ -2180,12 +2184,13 @@ class AgentPipeline:
         Nawwar evaluates news flow, earnings catalyst gate, and macro environment.
         Uses Moomoo OpenAPI corporate earnings calendar (get_earnings_calendar)
         and news search (get_search_news) when available.
-        - DAY mode: Hard threshold S_sent >= +60.0 without earnings in 5 days.
-        - SWING mode: Hard threshold S_sent >= +60.0 without earnings in 14 days (days_to_earnings < 14)
+        - DAY mode: Hard threshold from BridgeConfig.get_mode_scoring_rules("DAY") (S_sent >= 0.0, norm >= 50.0, 5d earnings gate).
+        - SWING mode: Hard threshold from BridgeConfig.get_mode_scoring_rules("SWING") (S_sent >= +60.0, norm >= 80.0, 14d earnings gate)
           and without 14-day macro calendar risk (FOMC/CPI/PPI).
         """
         mode = _resolve_effective_mode(trading_mode, candidate)
-        earnings_gate_days = 14 if mode == "SWING" else 5
+        rules = BridgeConfig.get_mode_scoring_rules(mode)
+        earnings_gate_days = int(rules["earnings_gate_days"])
         symbol = candidate.get("symbol", "UNKNOWN")
         change_pct = float(candidate.get("change_pct", 0.0))
         clean_ticker = symbol.split(".")[-1] if "." in symbol else symbol
@@ -2291,7 +2296,9 @@ class AgentPipeline:
             headline_bias = (bullish_hits * 10.0) - (bearish_hits * 15.0)
             raw_sent = 68.0 + headline_bias + min(15.0, max(-15.0, change_pct * 1.5))
             raw_sent = round(max(-100.0, min(100.0, raw_sent)), 1)
+            zero_news_fallback = False
         else:
+            zero_news_fallback = True
             # Fallback heuristic when zero news found across broker & external tiers
             if not news_headline:
                 news_headline = f"Latest News & Market Sentiment {clean_ticker}"
@@ -2304,17 +2311,27 @@ class AgentPipeline:
         current_price = float(candidate.get("price") or candidate.get("current_price") or candidate.get("close") or 0.0)
         buyout_res = self._screen_corporate_buyout(symbol, news_items or [], current_price)
 
+        ambiguous_buyout = False
         if buyout_res.get("buyout_detected"):
             if not buyout_res.get("offer_price"):
+                ambiguous_buyout = True
                 # Buyout keyword detected but price ambiguous: downgrade to neutral
                 raw_sent = min(raw_sent, 45.0)
 
         sent_norm = normalize_sentiment(raw_sent)
 
-        # Earnings, macro & buyout gate check
+        # Earnings, macro & buyout gate check (mode-aware SSOT from BridgeConfig)
         fomc_macro_risk = bool(candidate.get("fomc_macro_risk", False) or (mode == "SWING" and candidate.get("macro_calendar_risk", False)))
         buyout_hard_block = bool(buyout_res.get("buyout_hard_block", False))
-        passed = (raw_sent >= 60.0) and (not earnings_within_gate) and (not fomc_macro_risk) and (not buyout_hard_block)
+        min_s_sent_raw = float(rules["min_s_sent_raw"])
+        passed = (
+            (raw_sent >= min_s_sent_raw)
+            and (not zero_news_fallback)
+            and (not ambiguous_buyout)
+            and (not earnings_within_gate)
+            and (not fomc_macro_risk)
+            and (not buyout_hard_block)
+        )
 
         if buyout_hard_block:
             label = "HARD_BLOCK_BUYOUT"
@@ -2711,9 +2728,14 @@ class AgentPipeline:
         s_tech = float(tariq_res.get("s_tech", 0.0))
         s_sent_norm = float(nawwar_res.get("s_sent_norm", 0.0))
 
+        rules = BridgeConfig.get_mode_scoring_rules(mode)
         s_total = calculate_composite_score(s_tech, s_sent_norm, trading_mode=mode)
-        sent_gate = 50.0 if mode == "DAY" else 80.0
-        passed_entry_gate = (s_total >= 65.0) and (s_tech >= 60.0) and (s_sent_norm >= sent_gate)
+        sent_gate = float(rules["min_s_sent_norm"])
+        passed_entry_gate = (
+            (s_total >= float(rules["min_s_total"]))
+            and (s_tech >= float(rules["min_s_tech"]))
+            and (s_sent_norm >= sent_gate)
+        )
 
         # Risk parameters: single source of truth from BridgeConfig & total-ceiling-adjusted tier
         risk_per_trade_pct = BridgeConfig.get_max_single_trade_risk_pct()
@@ -2974,7 +2996,8 @@ class AgentPipeline:
 
         symbol = candidate.get("symbol", "UNKNOWN")
         price = float(haziq_res.get("entry_price", candidate.get("price", 10.0)))
-        stop_loss = float(haziq_res.get("stop_loss_price", price * 0.95))
+        fallback_sl_pct = BridgeConfig.get_day_mode_max_sl_pct() if mode == "DAY" else 0.05
+        stop_loss = float(haziq_res.get("stop_loss_price", price * (1.0 - fallback_sl_pct)))
         raw_quantity = int(haziq_res.get("allocated_shares") if "allocated_shares" in haziq_res else 10)
         quantity = max(1, raw_quantity)
         adv_20 = float(candidate.get("adv_20", 5000000.0))
@@ -4285,7 +4308,7 @@ class AgentPipeline:
             logger.warning("Missing candidate_created_at for %s; skipping STALE_SIGNAL age check.", symbol)
 
         if str(mode).upper() == "DAY":
-            min_vr20 = getattr(BridgeConfig, "MIN_VOLUME_RATIO_20", 0.5)
+            min_vr20 = BridgeConfig.get_min_volume_ratio_20()
             raw_vr20 = None
             if isinstance(tariq_analysis, dict) and isinstance(tariq_analysis.get("indicators"), dict):
                 raw_vr20 = tariq_analysis["indicators"].get("volume_ratio_20")
@@ -4699,54 +4722,283 @@ class AgentPipeline:
                 client_order_id = delib_row["client_order_id"]
 
             normalized_analysis = _normalize_deliberation_aliases(agent_key, analysis, flow_type=flow_type)
+            def _normalize_agent_mode(agent_label: str, payload: Dict[str, Any]) -> None:
+                raw_tm = payload.get("trading_mode")
+                if isinstance(raw_tm, bool):
+                    logger.warning(
+                        "%s MODE_NORMALIZED %s reported=%r authoritative=%s",
+                        agent_label,
+                        format_log_context(run_id=cycle_id, ticker=ticker_label),
+                        raw_tm,
+                        mode,
+                    )
+                    payload["reported_trading_mode"] = raw_tm
+                elif raw_tm is not None:
+                    raw_tm_norm = str(raw_tm).strip().upper()
+                    if raw_tm_norm and raw_tm_norm != mode:
+                        logger.warning(
+                            "%s MODE_NORMALIZED %s reported=%r authoritative=%s",
+                            agent_label,
+                            format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            raw_tm,
+                            mode,
+                        )
+                        payload["reported_trading_mode"] = raw_tm
+                payload["trading_mode"] = mode
+
+            def _coerce_strict_passed(agent_label: str, payload: Dict[str, Any]) -> bool:
+                raw_passed = payload.get("passed")
+                if isinstance(raw_passed, bool):
+                    return raw_passed
+                if raw_passed is not None:
+                    logger.warning(
+                        "%s INVALID_PASSED_TYPE %s value=%r; coercing to False",
+                        agent_label,
+                        format_log_context(run_id=cycle_id, ticker=ticker_label),
+                        raw_passed,
+                    )
+                payload["passed"] = False
+                return False
+
+            def _parse_score(val: Any) -> Optional[float]:
+                if val is None or isinstance(val, bool):
+                    return None
+                if isinstance(val, str) and not val.strip():
+                    return None
+                try:
+                    num = float(val)
+                    return num if (math.isfinite(num) and 0.0 <= num <= 100.0) else None
+                except (TypeError, ValueError):
+                    return None
+
+            def _json_safe_raw(val: Any) -> Any:
+                if isinstance(val, float) and not math.isfinite(val):
+                    return str(val)
+                if isinstance(val, dict):
+                    return {k: _json_safe_raw(v) for k, v in val.items()}
+                if isinstance(val, (list, tuple)):
+                    return [_json_safe_raw(v) for v in val]
+                return val
+
             if agent_key == "tariq":
-                tariq_data = normalized_analysis
-            elif agent_key == "nawwar":
-                nawwar_data = normalized_analysis
-                if isinstance(nawwar_data, dict):
-                    raw_sent_norm = nawwar_data.get("s_sent_norm")
-                    if raw_sent_norm is not None:
-                        sent_norm_val = None
-                        if isinstance(raw_sent_norm, bool):
+                tariq_data = _json_safe_raw(normalized_analysis)
+                if isinstance(tariq_data, dict):
+                    _normalize_agent_mode("[Tariq] [L1]", tariq_data)
+                    passed_flag = _coerce_strict_passed("[Tariq] [L1]", tariq_data)
+                    raw_s_tech = tariq_data.get("s_tech")
+                    s_tech_l1 = _parse_score(raw_s_tech)
+                    if raw_s_tech is not None and s_tech_l1 is None:
+                        logger.warning(
+                            "[Tariq] [L1] INVALID_S_TECH %s value=%r",
+                            format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            raw_s_tech,
+                        )
+                    min_tech = BridgeConfig.get_min_s_tech()
+                    if flow_type != "SELL" and passed_flag:
+                        if s_tech_l1 is None:
                             logger.warning(
-                                "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                "[Tariq] [L1] OVERRIDE_PASSED_MISSING_SCORE %s mode=%s raw=%r",
                                 format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                mode,
+                                raw_s_tech,
+                            )
+                            tariq_data["passed"] = False
+                            tariq_data["fail_fast"] = True
+                        elif s_tech_l1 < min_tech:
+                            logger.warning(
+                                "[Tariq] [L1] OVERRIDE_PASSED %s mode=%s s_tech=%.2f threshold=%.1f",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                mode,
+                                s_tech_l1,
+                                min_tech,
+                            )
+                            tariq_data["passed"] = False
+                            tariq_data["fail_fast"] = True
+            elif agent_key == "nawwar":
+                nawwar_data = _json_safe_raw(normalized_analysis)
+                if isinstance(nawwar_data, dict):
+                    _normalize_agent_mode("[Nawwar] [L1]", nawwar_data)
+                    passed_flag = _coerce_strict_passed("[Nawwar] [L1]", nawwar_data)
+                    raw_sent_norm = nawwar_data.get("s_sent_norm")
+                    sent_norm_val = _parse_score(raw_sent_norm)
+                    if raw_sent_norm is not None and sent_norm_val is None:
+                        logger.warning(
+                            "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                            format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            raw_sent_norm,
+                        )
+                    nawwar_rules = BridgeConfig.get_mode_scoring_rules(mode)
+                    sent_gate = float(nawwar_rules["min_s_sent_norm"])
+                    if flow_type != "SELL" and passed_flag:
+                        def _is_flag_triggered(val: Any) -> bool:
+                            if val is True:
+                                return True
+                            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                                return val != 0
+                            if isinstance(val, str):
+                                return val.strip().lower() in ("true", "1", "yes", "y")
+                            return False
+
+                        hb_keys = [
+                            "buyout_hard_block",
+                            "earnings_today",
+                            "earnings_within_5d",
+                            "earnings_within_gate",
+                            "fomc_macro_risk",
+                        ]
+                        if nawwar_rules["trading_mode"] == "SWING":
+                            hb_keys.extend(["earnings_within_14d", "macro_calendar_risk"])
+                        hard_block_flags = [
+                            name for name in hb_keys if _is_flag_triggered(nawwar_data.get(name))
+                        ]
+                        if hard_block_flags:
+                            logger.warning(
+                                "[Nawwar] [L1] OVERRIDE_PASSED_HARD_BLOCK %s mode=%s flags=%s",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                nawwar_rules["trading_mode"],
+                                ",".join(hard_block_flags),
+                            )
+                            nawwar_data["passed"] = False
+                            nawwar_data["fail_fast"] = True
+                        elif sent_norm_val is None:
+                            logger.warning(
+                                "[Nawwar] [L1] OVERRIDE_PASSED_MISSING_SCORE %s mode=%s raw=%r",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                nawwar_rules["trading_mode"],
                                 raw_sent_norm,
                             )
-                        else:
-                            try:
-                                parsed_val = float(raw_sent_norm)
-                                if math.isfinite(parsed_val):
-                                    sent_norm_val = parsed_val
+                            nawwar_data["passed"] = False
+                            nawwar_data["fail_fast"] = True
+                        elif sent_norm_val < sent_gate:
+                            logger.warning(
+                                "[Nawwar] [L1] OVERRIDE_PASSED %s mode=%s s_sent_norm=%.2f threshold=%.1f",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                nawwar_rules["trading_mode"],
+                                sent_norm_val,
+                                sent_gate,
+                            )
+                            nawwar_data["passed"] = False
+                            nawwar_data["fail_fast"] = True
+            elif agent_key == "haziq":
+                haziq_data = _json_safe_raw(normalized_analysis)
+                if isinstance(haziq_data, dict):
+                    _normalize_agent_mode("[Haziq] [L2]", haziq_data)
+                    passed_flag = _coerce_strict_passed("[Haziq] [L2]", haziq_data) if flow_type != "SELL" else False
+
+                    if flow_type != "SELL":
+                        if passed_flag and (
+                            not isinstance(tariq_data, dict)
+                            or tariq_data.get("passed") is not True
+                            or not isinstance(nawwar_data, dict)
+                            or nawwar_data.get("passed") is not True
+                        ):
+                            logger.warning(
+                                "[Haziq] [L2] OVERRIDE_PASSED_L1_NOT_PASSED %s mode=%s tariq_passed=%r nawwar_passed=%r",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                mode,
+                                tariq_data.get("passed") if isinstance(tariq_data, dict) else None,
+                                nawwar_data.get("passed") if isinstance(nawwar_data, dict) else None,
+                            )
+                            haziq_data["passed"] = False
+                            passed_flag = False
+                        h_rules = BridgeConfig.get_mode_scoring_rules(mode)
+                        raw_s_tech_src = tariq_data.get("s_tech") if isinstance(tariq_data, dict) else None
+                        raw_s_sent_src = nawwar_data.get("s_sent_norm") if isinstance(nawwar_data, dict) else None
+                        s_tech_val = _parse_score(raw_s_tech_src)
+                        s_sent_val = _parse_score(raw_s_sent_src)
+                        raw_reported_total = haziq_data.get("s_total")
+                        reported_total_val = _parse_score(raw_reported_total)
+
+                        if s_tech_val is not None and s_sent_val is not None:
+                            expected_s_total = calculate_composite_score(
+                                s_tech_val, s_sent_val, trading_mode=h_rules["trading_mode"]
+                            )
+                            if reported_total_val is None:
+                                if raw_reported_total is not None:
+                                    logger.warning(
+                                        "[Haziq] [L2] INVALID_S_TOTAL %s mode=%s reported=%r expected=%.2f",
+                                        format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                        h_rules["trading_mode"],
+                                        raw_reported_total,
+                                        expected_s_total,
+                                    )
+                                    haziq_data["reported_s_total"] = raw_reported_total
                                 else:
                                     logger.warning(
-                                        "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                        "[Haziq] [L2] MISSING_S_TOTAL %s mode=%s backfilled=%.2f",
                                         format_log_context(run_id=cycle_id, ticker=ticker_label),
-                                        raw_sent_norm,
+                                        h_rules["trading_mode"],
+                                        expected_s_total,
                                     )
-                            except (TypeError, ValueError):
+                                haziq_data["s_total"] = expected_s_total
+                            else:
+                                delta = abs(reported_total_val - expected_s_total)
+                                if delta > 0.5:
+                                    logger.warning(
+                                        "[Haziq] [L2] S_TOTAL_MISMATCH %s mode=%s reported=%.2f expected=%.2f delta=%.2f formula=%s",
+                                        format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                        h_rules["trading_mode"],
+                                        reported_total_val,
+                                        expected_s_total,
+                                        delta,
+                                        h_rules["formula_label"],
+                                    )
+                                    haziq_data["reported_s_total"] = reported_total_val
+                                elif delta > 0.0:
+                                    haziq_data["reported_s_total"] = reported_total_val
+                                haziq_data["s_total"] = expected_s_total
+
+                            effective_total = expected_s_total
+                            if passed_flag and (
+                                effective_total < float(h_rules["min_s_total"])
+                                or s_tech_val < float(h_rules["min_s_tech"])
+                                or s_sent_val < float(h_rules["min_s_sent_norm"])
+                            ):
                                 logger.warning(
-                                    "[Nawwar] [L1] INVALID_S_SENT_NORM %s value=%r",
+                                    "[Haziq] [L2] OVERRIDE_PASSED %s mode=%s s_total=%.2f s_tech=%.2f s_sent_norm=%.2f",
                                     format_log_context(run_id=cycle_id, ticker=ticker_label),
-                                    raw_sent_norm,
+                                    h_rules["trading_mode"],
+                                    effective_total,
+                                    s_tech_val,
+                                    s_sent_val,
                                 )
-                        if sent_norm_val is not None:
-                            nawwar_mode = str(nawwar_data.get("trading_mode") or mode or "SWING").upper()
-                            sent_gate = 50.0 if nawwar_mode == "DAY" else 80.0
-                            if nawwar_data.get("passed") and sent_norm_val < sent_gate:
-                                logger.warning(
-                                    "[Nawwar] [L1] OVERRIDE_PASSED %s mode=%s s_sent_norm=%.2f threshold=%.1f",
-                                    format_log_context(run_id=cycle_id, ticker=ticker_label),
-                                    nawwar_mode,
-                                    sent_norm_val,
-                                    sent_gate,
-                                )
-                                nawwar_data["passed"] = False
-                                nawwar_data["fail_fast"] = True
-            elif agent_key == "haziq":
-                haziq_data = normalized_analysis
+                                haziq_data["passed"] = False
+                        else:
+                            logger.warning(
+                                "[Haziq] [L2] MISSING_OR_INVALID_SUBSCORE %s mode=%s s_tech=%r s_sent_norm=%r",
+                                format_log_context(run_id=cycle_id, ticker=ticker_label),
+                                h_rules["trading_mode"],
+                                raw_s_tech_src,
+                                raw_s_sent_src,
+                            )
+                            if reported_total_val is None and raw_reported_total is not None:
+                                haziq_data["reported_s_total"] = raw_reported_total
+                                haziq_data["s_total"] = None
+                            if passed_flag:
+                                haziq_data["passed"] = False
             elif agent_key == "danial":
-                danial_data = normalized_analysis
+                danial_data = _json_safe_raw(normalized_analysis)
+                if isinstance(danial_data, dict):
+                    _normalize_agent_mode("[Danial] [L3]", danial_data)
+                    danial_passed = _coerce_strict_passed("[Danial] [L3]", danial_data)
+                    if flow_type != "SELL" and danial_passed and (
+                        not isinstance(tariq_data, dict)
+                        or tariq_data.get("passed") is not True
+                        or not isinstance(nawwar_data, dict)
+                        or nawwar_data.get("passed") is not True
+                        or not isinstance(haziq_data, dict)
+                        or haziq_data.get("passed") is not True
+                    ):
+                        logger.warning(
+                            "[Danial] [L3] OVERRIDE_PASSED_PREREQ_NOT_PASSED %s mode=%s tariq=%r nawwar=%r haziq=%r",
+                            format_log_context(run_id=cycle_id, ticker=ticker_label),
+                            mode,
+                            tariq_data.get("passed") if isinstance(tariq_data, dict) else None,
+                            nawwar_data.get("passed") if isinstance(nawwar_data, dict) else None,
+                            haziq_data.get("passed") if isinstance(haziq_data, dict) else None,
+                        )
+                        danial_data["passed"] = False
+                        danial_data["rejection_reason"] = "PREREQUISITE_STAGE_NOT_PASSED"
 
             order_result = None
             wake_result = None
@@ -4798,17 +5050,17 @@ class AgentPipeline:
 
             elif agent_key == "haziq":
                 if flow_type == "SELL":
-                    held_action = str(analysis.get("held_action", "HOLD")).upper()
+                    held_action = str(haziq_data.get("held_action", "HOLD")).upper()
                     if held_action == "EXIT_REQUEST":
                         stage_reached = "L2_EARLY_EXIT"
                         final_decision = "AGENT_EARLY_EXIT_DISPATCHED"
-                        exit_qty = analysis.get("quantity") or candidate.get("held_qty")
+                        exit_qty = haziq_data.get("quantity") or candidate.get("held_qty")
                         conn.commit()
                         exit_res = self.execute_position_exit(
                             symbol=sym,
                             quantity=abs(int(exit_qty)) if exit_qty is not None else None,
-                            reason=str(analysis.get("reason") or "AGENT_EARLY_EXIT"),
-                            exit_price=analysis.get("exit_price"),
+                            reason=str(haziq_data.get("reason") or "AGENT_EARLY_EXIT"),
+                            exit_price=haziq_data.get("exit_price"),
                         )
                         if exit_res.get("success"):
                             order_id = exit_res.get("order_id")
@@ -4822,7 +5074,7 @@ class AgentPipeline:
                         stage_reached = "ACTIVE_WATCH"
                         final_decision = "HOLD_POSITION_MAINTAINED"
                 else:
-                    if analysis.get("passed"):
+                    if haziq_data.get("passed"):
                         stage_reached = "L2_PASSED"
                         final_decision = "PENDING_L3_DANIAL"
                         conn.execute(
@@ -4843,20 +5095,14 @@ class AgentPipeline:
                             )
                     else:
                         stage_reached = "L2_STRATEGY"
-                        haziq_mode = str(
-                            analysis.get("trading_mode")
-                            or nawwar_data.get("trading_mode")
-                            or tariq_data.get("trading_mode")
-                            or mode
-                            or "SWING"
-                        ).upper()
+                        haziq_mode = BridgeConfig.get_mode_scoring_rules(mode)["trading_mode"]
                         final_decision = _classify_haziq_rejection_reason(
                             analysis=haziq_data,
                             tariq_data=tariq_data,
                             nawwar_data=nawwar_data,
                             mode=haziq_mode,
-                            is_held=bool(analysis.get("is_held") or candidate.get("is_held")),
-                            allow_scale_in=bool(analysis.get("allow_scale_in") or candidate.get("allow_scale_in")),
+                            is_held=bool(haziq_data.get("is_held") or candidate.get("is_held")),
+                            allow_scale_in=bool(haziq_data.get("allow_scale_in") or candidate.get("allow_scale_in")),
                         )
                         logger.warning(
                             "[Danial] [L3] SKIPPED_HANDOFF %s reason=%s",
@@ -4865,9 +5111,9 @@ class AgentPipeline:
                         )
 
             elif agent_key == "danial":
-                if not analysis.get("passed"):
+                if not (danial_data.get("passed") is True):
                     stage_reached = "L3_RISK"
-                    reason = analysis.get("rejection_reason") or "HARD_RULE_VIOLATION"
+                    reason = danial_data.get("rejection_reason") or "HARD_RULE_VIOLATION"
                     final_decision = f"REJECTED_DANIAL_HARD_RULES ({reason})"
                 elif self.get_pause_buying_status():
                     stage_reached = "L4_PAUSE_ABORT"
@@ -4878,7 +5124,7 @@ class AgentPipeline:
                         final_decision,
                     )
                 else:
-                    order_req_data = analysis.get("order_request")
+                    order_req_data = danial_data.get("order_request")
                     if order_req_data:
                         tp_raw = haziq_data.get("take_profit_price") or order_req_data.get("take_profit_price")
                         if tp_raw is None:

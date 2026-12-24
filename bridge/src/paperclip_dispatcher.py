@@ -724,31 +724,43 @@ class PaperclipDispatcher:
         """Builds Paperclip task title and instructions for L1 Tariq or Nawwar."""
         symbols_str = ", ".join(symbols) if symbols else "pending candidates"
         base = self.bridge_base_url
+        active_mode = BridgeConfig.get_trading_mode()
+        scoring = BridgeConfig.get_mode_scoring_rules(active_mode)
         if agent_key == "tariq":
             title = f"[Trade L1 Technical] {flow_type} ({cycle_id}): {symbols_str}"
             analysis_example = (
-                '{"agent": "Tariq", "trading_mode": "SWING", "passed": true, "s_tech": 85.0, '
+                f'{{"agent": "Tariq", "trading_mode": "{active_mode}", "passed": true, "s_tech": 85.0, '
                 '"wyckoff_phase": "ACCUMULATION_PHASE_C", "smc_fvg_confluence": "Bullish FVG", '
                 '"support_level": 135.0, "resistance_level": 165.0, "structural_breakdown": false, '
                 '"indicators": {"rsi": 54.0, "volume_ratio_20": 1.25}, "notes": "Technical summary"}'
             )
+            min_vr_note = (
+                f", DAY min volume_ratio_20 >= {scoring['min_volume_ratio_20']:.2f}"
+                if scoring["min_volume_ratio_20"] is not None
+                else ""
+            )
             role_instr = (
-                "Perform L1 Technical Analysis (S_tech 0-100). "
+                f"Perform L1 Technical Analysis in `{active_mode}` mode "
+                f"(gate: `s_tech >= {scoring['min_s_tech']:.1f}`{min_vr_note}; follow `scoring_rules` from cycle-context). "
                 "Include all fields: trading_mode, s_tech, passed, wyckoff_phase, smc_fvg_confluence, "
                 "support_level, resistance_level, structural_breakdown, indicators (with volume_ratio_20), notes."
             )
         else:
             title = f"[Trade L1 Sentiment] {flow_type} ({cycle_id}): {symbols_str}"
+            earnings_note_field = '"earnings_within_5d": false, "earnings_within_14d": false,' if active_mode == "SWING" else '"earnings_within_5d": false,'
+            earnings_fields_list = "earnings_within_5d, earnings_within_14d" if active_mode == "SWING" else "earnings_within_5d"
             analysis_example = (
-                '{"agent": "Nawwar", "trading_mode": "SWING", "passed": true, '
-                '"s_sent_norm": 82.0, "s_sent_raw": 64.0, "sentiment_label": "BULLISH", '
-                '"earnings_within_5d": false, "earnings_today": false, "fomc_macro_risk": false, "buyout_hard_block": false, '
+                f'{{"agent": "Nawwar", "trading_mode": "{active_mode}", "passed": true, '
+                f'"s_sent_norm": {max(82.0, scoring["min_s_sent_norm"]):.1f}, "s_sent_raw": 64.0, "sentiment_label": "BULLISH", '
+                f'{earnings_note_field} "earnings_today": false, "fomc_macro_risk": false, "buyout_hard_block": false, '
                 '"news_source": "finnhub", "news_headline": "Headline summary", "notes": "Sentiment summary"}'
             )
             role_instr = (
-                "Perform L1 Sentiment & Corporate Buyout Screening (S_sent_norm 0-100, buyout_hard_block). "
-                "Include all fields: trading_mode, s_sent_norm, s_sent_raw, sentiment_label, passed, "
-                "earnings_within_5d, earnings_today, fomc_macro_risk, buyout_hard_block, news_source, news_headline, notes."
+                f"Perform L1 Sentiment & Corporate Buyout Screening in `{active_mode}` mode "
+                f"(gate: `s_sent_norm >= {scoring['min_s_sent_norm']:.1f}` / `s_sent_raw >= {scoring['min_s_sent_raw']:.1f}`, "
+                f"no earnings within {scoring['earnings_gate_days']}d; follow `scoring_rules` from cycle-context). "
+                f"Include all fields: trading_mode, s_sent_norm, s_sent_raw, sentiment_label, passed, "
+                f"{earnings_fields_list}, earnings_today, fomc_macro_risk, buyout_hard_block, news_source, news_headline, notes."
             )
 
         sample_symbol = symbols[0] if symbols else "US.NVDA"
@@ -797,6 +809,7 @@ class PaperclipDispatcher:
         base = self.bridge_base_url
         title = f"[Trade L2 Synthesis] {flow_type} ({cycle_id}): {symbols_str}"
         active_mode = BridgeConfig.get_trading_mode()
+        scoring = BridgeConfig.get_mode_scoring_rules(active_mode)
         day_max_sl_pct_label = f"{BridgeConfig.get_day_mode_max_sl_pct() * 100.0:.2f}".rstrip("0").rstrip(".")
         rule1_pct_label = f"{BridgeConfig.get_max_single_trade_risk_pct() * 100.0:.2f}".rstrip("0").rstrip(".")
         fee_min_notional = BridgeConfig.get_fee_gate_min_notional()
@@ -807,12 +820,24 @@ class PaperclipDispatcher:
             if active_mode == "DAY"
             else "in SWING mode use daily ATR"
         )
+        scoring_note = (
+            f"Mode `{active_mode}` formula: `S_total = {scoring['formula_label']}`; "
+            f"gates: `S_total >= {scoring['min_s_total']:.1f}`, `S_tech >= {scoring['min_s_tech']:.1f}`, "
+            f"`S_sent_norm >= {scoring['min_s_sent_norm']:.1f}`; "
+            f"SL = {scoring['sl_atr_multiplier']:.1f}*ATR, TP1 R:R >= 1:{scoring['tp1_rr_ratio']:.1f}"
+        )
         limits_note = (
-            f"Rule 1 risk cap <= {rule1_pct_label}% equity, "
+            f"{scoring_note}; Rule 1 risk cap <= {rule1_pct_label}% equity, "
             f"{sl_note}, "
             f"fee-drag <= {fee_max_drag_pct:.2f}% (min {fee_min_label}), "
-            "and follow `hard_rules_guide` for auto-adjusted position cap / max concurrent count"
+            "and follow `scoring_rules` + `hard_rules_guide` for auto-adjusted position cap / max concurrent count"
         )
+        ex_sl = (
+            math.ceil((145.0 * (1.0 - BridgeConfig.get_day_mode_max_sl_pct()) * 100.0) - 1e-9) / 100.0
+            if active_mode == "DAY"
+            else 135.0
+        )
+        ex_tp = round(145.0 + scoring["tp1_rr_ratio"] * (145.0 - ex_sl), 2)
         if flow_type == "SELL":
             analysis_example = (
                 f'{{"agent": "Haziq", "trading_mode": "{active_mode}", "held_action": "HOLD", '
@@ -823,10 +848,9 @@ class PaperclipDispatcher:
                 '(with `"quantity"` for exits), `"trading_mode"`, `"thesis"`, and `"reason"`.'
             )
         elif flow_type == "MIXED":
-            ex_sl = math.ceil((145.0 * (1.0 - BridgeConfig.get_day_mode_max_sl_pct()) * 100.0) - 1e-9) / 100.0 if active_mode == "DAY" else 135.0
             analysis_example = (
                 f'{{"agent": "Haziq", "trading_mode": "{active_mode}", "passed": true, "s_total": 86.0, '
-                f'"entry_price": 145.0, "stop_loss_price": {ex_sl}, "take_profit_price": 165.0, '
+                f'"entry_price": 145.0, "stop_loss_price": {ex_sl}, "take_profit_price": {ex_tp}, '
                 '"allocated_shares": 10, "position_value": 1450.0, "account_equity_used": 25000.0, '
                 '"quantity": 10, "thesis": "BUY synthesis summary"}'
             )
@@ -837,10 +861,9 @@ class PaperclipDispatcher:
                 'For `SELL` positions, set `"held_action"` to `"HOLD"` or `"EXIT_REQUEST"` (with `"quantity"`), `trading_mode`, `thesis`, and `reason`.'
             )
         else:
-            ex_sl = math.ceil((145.0 * (1.0 - BridgeConfig.get_day_mode_max_sl_pct()) * 100.0) - 1e-9) / 100.0 if active_mode == "DAY" else 135.0
             analysis_example = (
                 f'{{"agent": "Haziq", "trading_mode": "{active_mode}", "passed": true, "s_total": 86.0, '
-                f'"entry_price": 145.0, "stop_loss_price": {ex_sl}, "take_profit_price": 165.0, '
+                f'"entry_price": 145.0, "stop_loss_price": {ex_sl}, "take_profit_price": {ex_tp}, '
                 '"allocated_shares": 10, "position_value": 1450.0, "account_equity_used": 25000.0, '
                 '"quantity": 10, "thesis": "Synthesis summary"}'
             )
@@ -906,7 +929,13 @@ class PaperclipDispatcher:
         limits_note = (
             f"Rule 1 risk cap <= {rule1_pct_label}% equity, "
             f"fee-drag <= {fee_max_drag_pct:.2f}% (min {fee_min_label}), "
-            "and follow `hard_rules_guide` for auto-adjusted position cap / max concurrent count"
+            "and follow `scoring_rules` + `hard_rules_guide` for auto-adjusted position cap / max concurrent count"
+        )
+        active_mode = BridgeConfig.get_trading_mode()
+        ex_sl = (
+            math.ceil((100.0 * (1.0 - BridgeConfig.get_day_mode_max_sl_pct()) * 100.0) - 1e-9) / 100.0
+            if active_mode == "DAY"
+            else 95.0
         )
         payload_example = (
             f"   {{\n"
@@ -915,11 +944,12 @@ class PaperclipDispatcher:
             f"     \"agent\": \"danial\",\n"
             f"     \"analysis\": {{\n"
             f"       \"agent\": \"Danial\",\n"
+            f"       \"trading_mode\": \"{active_mode}\",\n"
             f"       \"passed\": true,\n"
             f"       \"rule_checks\": [{{\"rule\": \"{rule1_name}\", \"passed\": true, \"detail\": \"Risk <= {rule1_pct_label}% (enforced hard cap)\"}}],\n"
             f"       \"notes\": \"Compliance audit summary\",\n"
             f"       \"rejection_reason\": null,\n"
-            f"       \"order_request\": {{\"client_order_id\": \"ORD-{cycle_id}-{symbol}\", \"symbol\": \"{symbol}\", \"order_side\": \"BUY\", \"quantity\": 1, \"entry_price\": 100.0, \"stop_loss_price\": 95.0}}\n"
+            f"       \"order_request\": {{\"client_order_id\": \"ORD-{cycle_id}-{symbol}\", \"symbol\": \"{symbol}\", \"order_side\": \"BUY\", \"quantity\": 1, \"entry_price\": 100.0, \"stop_loss_price\": {ex_sl}}}\n"
             f"     }},\n"
             f"     \"wake_next\": true\n"
             f"   }}"
