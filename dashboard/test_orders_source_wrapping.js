@@ -36,14 +36,13 @@ function resolveOrderSourceMeta(rawSource) {
 
 console.log('Running HOM-646 SOURCE Column Wrapping Regression & BVA Tests...\n');
 
-// 1. Regression checks on AgentsPage.jsx SOURCE column header, cell, and Chip
-test('SOURCE header TableCell has bounded width and maxWidth', () => {
-  const headerMatch = sourceCode.match(/<TableCell[^>]*>SOURCE<\/TableCell>/);
-  assert(headerMatch, 'Could not find SOURCE header TableCell');
+// 1. Regression checks on AgentsPage.jsx compact STATUS / SOURCE column header, cell, and Chip
+test('STATUS / SOURCE header TableCell has compact bounded width', () => {
+  const headerMatch = sourceCode.match(/<TableCell[^>]*>[\s\S]*?STATUS \/ SOURCE[\s\S]*?<\/TableCell>/);
+  assert(headerMatch, 'Could not find STATUS / SOURCE header TableCell');
   const headerTag = headerMatch[0];
-  assert(/minWidth:\s*280/.test(headerTag), 'SOURCE header TableCell missing minWidth: 280');
-  assert(/width:\s*320/.test(headerTag), 'SOURCE header TableCell missing width: 320');
-  assert(/maxWidth:\s*320/.test(headerTag), 'SOURCE header TableCell missing maxWidth: 320');
+  assert(/minWidth:\s*118/.test(headerTag), 'STATUS / SOURCE header missing minWidth: 118');
+  assert(/maxWidth:\s*150/.test(headerTag), 'STATUS / SOURCE header missing maxWidth: 150');
 });
 
 test('SOURCE body TableCell constrains width and enables word wrapping', () => {
@@ -52,9 +51,8 @@ test('SOURCE body TableCell constrains width and enables word wrapping', () => {
   const cellStart = sourceCode.lastIndexOf('<TableCell', idx);
   assert(cellStart !== -1, 'Could not find enclosing TableCell for SOURCE badge');
   const cellTag = sourceCode.slice(cellStart, sourceCode.indexOf('>', cellStart) + 1);
-  assert(/minWidth:\s*280/.test(cellTag), 'SOURCE body TableCell missing minWidth: 280');
-  assert(/width:\s*320/.test(cellTag), 'SOURCE body TableCell missing width: 320');
-  assert(/maxWidth:\s*320/.test(cellTag), 'SOURCE body TableCell missing maxWidth: 320');
+  assert(/minWidth:\s*120/.test(cellTag), 'SOURCE body TableCell missing minWidth: 120');
+  assert(/maxWidth:\s*145/.test(cellTag), 'SOURCE body TableCell missing maxWidth: 145');
   assert(/whiteSpace:\s*['"]normal['"]/.test(cellTag), 'SOURCE body TableCell missing whiteSpace: normal');
   assert(/wordBreak:\s*['"]break-word['"]/.test(cellTag), 'SOURCE body TableCell missing wordBreak: break-word');
 });
@@ -64,7 +62,7 @@ test('SOURCE Chip allows auto height and wraps .MuiChip-label cleanly', () => {
   assert(idx !== -1, 'Could not find order-source-badge- in AgentsPage.jsx');
   const chipSnippet = sourceCode.slice(idx - 120, idx + 800);
   assert(/height:\s*['"]auto['"]/.test(chipSnippet), 'SOURCE Chip missing height: auto');
-  assert(/maxWidth:\s*['"]100%['"]/.test(chipSnippet), 'SOURCE Chip missing maxWidth: 100%');
+  assert(/maxWidth:\s*132/.test(chipSnippet), 'SOURCE Chip missing compact maxWidth: 132');
   assert(/MuiChip-label/.test(chipSnippet), 'SOURCE Chip missing .MuiChip-label override');
   assert(/whiteSpace:\s*['"]normal['"]/.test(chipSnippet), 'SOURCE Chip label missing whiteSpace: normal');
   assert(/overflowWrap:\s*['"]anywhere['"]/.test(chipSnippet), 'SOURCE Chip label missing overflowWrap: anywhere');

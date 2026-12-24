@@ -459,7 +459,7 @@ def submit_agent_deliberations_batch(
 @router.get("/orders")
 def get_agent_paper_orders(
     page: int = Query(1, ge=1, description="Page number (1-based)"),
-    limit: int = Query(50, ge=0, description="Max orders per page"),
+    limit: int = Query(50, ge=0, le=500, description="Max orders per page (capped at 500)"),
     symbol: Optional[str] = Query(None, description="Filter orders by symbol (e.g. AAPL or US.AAPL)"),
     status: Optional[str] = Query(None, description="Filter by order status (e.g. FILLED, SUBMITTED)"),
     side: Optional[str] = Query(None, description="Filter by order side (BUY, SELL)"),
@@ -467,6 +467,12 @@ def get_agent_paper_orders(
     search: Optional[str] = Query(None, description="Search term across symbol, order id, client id, or thesis"),
     qty_filter: Optional[str] = Query(None, description="Filter by quantity range: 1-10, 11-50, 51-200, 200+"),
     pnl_filter: Optional[str] = Query(None, description="Filter by P/L result: profit, loss, breakeven"),
+    source: Optional[str] = Query(None, description="Filter by source (e.g. AGENT_PIPELINE, BROKER_IMPORT, AUTOMATED, MANUAL)"),
+    trading_mode: Optional[str] = Query(None, description="Filter by trading mode (DAY, SWING)"),
+    date_from: Optional[str] = Query(None, description="Filter orders created on/after YYYY-MM-DD"),
+    date_to: Optional[str] = Query(None, description="Filter orders created on/before YYYY-MM-DD"),
+    sort_by: Optional[str] = Query(None, description="Sort column: created_at, symbol, pnl, quantity, status, price"),
+    sort_dir: Optional[str] = Query(None, description="Sort direction: asc, desc"),
     caller: str = Depends(authenticate_request)
 ):
     """Returns list of paper trading orders created by agent pipeline with server-side pagination and audit details."""
@@ -482,6 +488,12 @@ def get_agent_paper_orders(
             search=search,
             qty_filter=qty_filter,
             pnl_filter=pnl_filter,
+            source=source,
+            trading_mode=trading_mode,
+            date_from=date_from,
+            date_to=date_to,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
             return_meta=True
         )
         return {
@@ -491,7 +503,8 @@ def get_agent_paper_orders(
             "total": res["total"],
             "page": res["page"],
             "limit": res["limit"],
-            "total_pages": res["total_pages"]
+            "total_pages": res["total_pages"],
+            "summary": res.get("summary", {})
         }
     except Exception as e:
         logger.error("Error retrieving agent orders: %s", e)

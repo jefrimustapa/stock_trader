@@ -1753,6 +1753,12 @@ app.get(['/api/agents/orders', '/api/v1/agents/orders'], authenticateDashboard, 
         if (req.query.search) params.search = req.query.search;
         if (req.query.qty_filter) params.qty_filter = req.query.qty_filter;
         if (req.query.pnl_filter) params.pnl_filter = req.query.pnl_filter;
+        if (req.query.source) params.source = req.query.source;
+        if (req.query.trading_mode) params.trading_mode = req.query.trading_mode;
+        if (req.query.date_from) params.date_from = req.query.date_from;
+        if (req.query.date_to) params.date_to = req.query.date_to;
+        if (req.query.sort_by) params.sort_by = req.query.sort_by;
+        if (req.query.sort_dir) params.sort_dir = req.query.sort_dir;
 
         const bridgeRes = await axios.get(`${targetUrl}/api/v1/agents/orders`, {
             params,

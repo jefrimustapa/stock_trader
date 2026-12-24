@@ -7001,9 +7001,17 @@ class AgentPipeline:
             else:
                 summary = msg if (msg and msg != "OK") else "Paper Trading Order"
 
+            raw_et_price = order_row.get("entry_price")
+            try:
+                safe_et_price = float(raw_et_price) if raw_et_price is not None and not isinstance(raw_et_price, bool) else 0.0
+            except (TypeError, ValueError):
+                safe_et_price = 0.0
+            if not math.isfinite(safe_et_price):
+                safe_et_price = 0.0
+
             trade_rationale = synthesize_trade_rationale(
                 side=side,
-                price=float(order_row.get("entry_price") or 0.0),
+                price=safe_et_price,
                 status=str(order_row.get("status") or ""),
                 source=source,
                 msg=msg,
@@ -7171,23 +7179,70 @@ class AgentPipeline:
                 "exit_trigger": exit_trig,
             }
 
+        def _safe_float(val, default=None):
+            if val is None or isinstance(val, bool):
+                return default
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return default
+            return f if math.isfinite(f) else default
+
+        def _safe_int(val, default=0):
+            if val is None or isinstance(val, bool):
+                return default
+            try:
+                f = float(val)
+                if not math.isfinite(f):
+                    return default
+                return int(f)
+            except (TypeError, ValueError):
+                return default
+
         for ord_row in all_orders:
             ord_id = ord_row["id"]
             sym = str(ord_row.get("symbol") or "").upper()
             clean_sym = sym.split(".")[-1]
             side = str(ord_row.get("order_side") or "").upper()
-            qty = max(0, int(ord_row.get("quantity") or 0))
-            price = float(ord_row.get("entry_price") or 0.0)
+            qty = max(0, _safe_int(ord_row.get("quantity"), default=0))
+            raw_limit_price = _safe_float(ord_row.get("entry_price"), default=0.0)
             status = str(ord_row.get("status") or "").upper()
 
             summary, detail = extract_thesis(ord_row)
+            trade_meta = _classify_trade_metadata(ord_row, detail)
             raw_market_price = ord_row.get("market_price")
-            market_price = float(raw_market_price) if raw_market_price is not None else None
+            market_price = _safe_float(raw_market_price, default=None)
+            dealt_avg_val = _safe_float(ord_row.get("dealt_avg_price"), default=0.0)
+            if dealt_avg_val <= 0.0:
+                dealt_avg_val = 0.0
+            safe_price = raw_limit_price if raw_limit_price > 0.0 else 0.0
+            eff_price = dealt_avg_val if dealt_avg_val > 0.0 else safe_price
+            # Unified financial basis: FIFO lots, P/L, fees, notional, and executed_price all use eff_price (>= 0.0)
+            price = eff_price
+            notional_usd = round(eff_price * qty, 2) if (eff_price > 0.0 and qty > 0) else 0.0
+            if dealt_avg_val > 0.0 and safe_price > 0.0:
+                slippage_pct = round(((dealt_avg_val - safe_price) / safe_price) * 100.0, 2)
+                if not math.isfinite(slippage_pct):
+                    slippage_pct = None
+            else:
+                slippage_pct = None
+
             entry = dict(ord_row)
             entry["side"] = side
-            entry["price"] = price
-            entry["executed_price"] = price
+            entry["price"] = safe_price
+            entry["entry_price"] = safe_price
+            entry["dealt_avg_price"] = dealt_avg_val
+            entry["executed_price"] = eff_price
             entry["market_price"] = market_price
+            entry["notional_usd"] = notional_usd
+            entry["slippage_pct"] = slippage_pct
+            entry["trading_mode"] = trade_meta["trading_mode"]
+            entry["source_category"] = trade_meta["source_category"]
+            entry["exit_trigger"] = None
+            entry["fees_usd"] = None
+            entry["net_realized_pnl_usd"] = None
+            entry["net_realized_pnl_pct"] = None
+            entry["is_closed_roundtrip"] = False
             entry["timestamp"] = ord_row.get("created_at")
             entry["thesis"] = summary
             entry["trade_rationale"] = detail.get("trade_rationale")
@@ -7250,7 +7305,7 @@ class AgentPipeline:
                                 quantity=matched_qty_sum,
                                 exit_price=price,
                             )
-                            fees_usd = float(fee_info["total_fee"])
+                            fees_usd = round(float(fee_info["total_fee"]), 2)
                         else:
                             fees_usd = 0.0
 
@@ -7259,6 +7314,11 @@ class AgentPipeline:
                         net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
 
                         trade_meta = _classify_trade_metadata(ord_row, entry["thesis_detail"])
+                        entry["fees_usd"] = fees_usd
+                        entry["net_realized_pnl_usd"] = net_pnl_usd
+                        entry["net_realized_pnl_pct"] = net_pnl_pct
+                        entry["exit_trigger"] = trade_meta["exit_trigger"]
+                        entry["is_closed_roundtrip"] = True
                         closed_trades.append({
                             "id": f"TRD-{ord_id}",
                             "side": "SHORT",
@@ -7371,14 +7431,14 @@ class AgentPipeline:
                             quantity=matched_qty_sum,
                             exit_price=price,
                         )
-                        fees_usd = float(fee_info["total_fee"])
+                        fees_usd = round(float(fee_info["total_fee"]), 2)
                     elif price > 0:
                         fee_info = MoomooFeeModel.calculate_order_fee(
                             price=price,
                             quantity=matched_qty_sum,
                             side="SELL",
                         )
-                        fees_usd = float(fee_info["total_fee"])
+                        fees_usd = round(float(fee_info["total_fee"]), 2)
                     else:
                         fees_usd = 0.0
 
@@ -7387,6 +7447,11 @@ class AgentPipeline:
                     net_pnl_pct = round((net_pnl_usd / total_cost_val) * 100, 2) if total_cost_val and total_cost_val > 0 else 0.0
 
                     trade_meta = _classify_trade_metadata(ord_row, entry["thesis_detail"])
+                    entry["fees_usd"] = fees_usd
+                    entry["net_realized_pnl_usd"] = net_pnl_usd
+                    entry["net_realized_pnl_pct"] = net_pnl_pct
+                    entry["exit_trigger"] = trade_meta["exit_trigger"]
+                    entry["is_closed_roundtrip"] = True
                     closed_trades.append({
                         "id": f"TRD-{ord_id}",
                         "side": "LONG",
@@ -7436,6 +7501,12 @@ class AgentPipeline:
         search: Optional[str] = None,
         qty_filter: Optional[str] = None,
         pnl_filter: Optional[str] = None,
+        source: Optional[str] = None,
+        trading_mode: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        sort_by: Optional[str] = None,
+        sort_dir: Optional[str] = None,
         return_meta: bool = False
     ) -> Any:
         try:
@@ -7450,8 +7521,53 @@ class AgentPipeline:
         with self._get_connection() as conn:
             enriched_orders, _ = self._match_trades_and_enrich_orders(conn)
 
-        # Sort by id DESC (most recent first)
-        all_ordered = sorted(enriched_orders.values(), key=lambda o: int(o["id"]), reverse=True)
+        # Helper for finite numeric coercion (rejects bool/NaN/inf)
+        def _safe_num(val, default=None):
+            if val is None or isinstance(val, bool):
+                return default
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return default
+            return f if math.isfinite(f) else default
+
+        # Helper to parse YYYY-MM-DD date bounds strictly (no trailing garbage; full ISO converted to UTC)
+        def _parse_date_bound(raw: Optional[str]):
+            if not raw or not str(raw).strip():
+                return None, False
+            s = str(raw).strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+                try:
+                    return datetime.fromisoformat(s).date(), True
+                except (ValueError, TypeError):
+                    return None, False
+            try:
+                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=NY_TZ)
+                return dt.astimezone(timezone.utc).date(), True
+            except (ValueError, TypeError):
+                return None, False
+
+        has_date_from_arg = bool(date_from and str(date_from).strip())
+        has_date_to_arg = bool(date_to and str(date_to).strip())
+        parsed_from, valid_from = _parse_date_bound(date_from)
+        parsed_to, valid_to = _parse_date_bound(date_to)
+        invalid_date_filter = (has_date_from_arg and not valid_from) or (has_date_to_arg and not valid_to)
+
+        def _safe_int_val(val, default=0):
+            if val is None or isinstance(val, bool):
+                return default
+            try:
+                f = float(val)
+                if not math.isfinite(f):
+                    return default
+                return int(f)
+            except (TypeError, ValueError):
+                return default
+
+        # Default sort by id DESC (most recent first)
+        all_ordered = sorted(enriched_orders.values(), key=lambda o: _safe_int_val(o.get("id"), 0), reverse=True)
 
         filtered = []
         for o in all_ordered:
@@ -7504,18 +7620,17 @@ class AgentPipeline:
             if filter and filter.strip():
                 f_lower = filter.strip().lower()
                 o_status = str(o.get("status") or "").upper()
-                o_side = str(o.get("order_side") or o.get("side") or "").upper()
                 if f_lower in ("active", "open"):
                     if o_status not in ("SUBMITTED", "PENDING", "SUBMITTED_PAPER_SIM"):
                         continue
                 elif f_lower == "closed":
-                    if not (o_side == "SELL" and o_status == "FILLED"):
+                    if not (o_status == "FILLED" and bool(o.get("is_closed_roundtrip")) and o.get("realized_pnl_usd") is not None):
                         continue
 
             # 6. Quantity filter ('1-10', '11-50', '51-200', '200+')
             if qty_filter and qty_filter.strip() and qty_filter.strip().lower() != "all":
                 qf = qty_filter.strip().lower()
-                ord_qty = int(o.get("quantity") or 0)
+                ord_qty = _safe_int_val(o.get("quantity"), 0)
                 if qf == "1-10" and not (1 <= ord_qty <= 10):
                     continue
                 elif qf == "11-50" and not (11 <= ord_qty <= 50):
@@ -7526,10 +7641,13 @@ class AgentPipeline:
                     continue
 
             # 7. P/L filter ('profit'/'win', 'loss', 'breakeven')
+            # Gate on is_closed_roundtrip so unmatched cancelled/failed SELL ($0.00 legacy fallback) never leaks into breakeven
             if pnl_filter and pnl_filter.strip() and pnl_filter.strip().lower() != "all":
                 pf = pnl_filter.strip().lower()
-                has_pnl = o.get("realized_pnl_usd") is not None
-                pnl_val = float(o.get("realized_pnl_usd") or 0.0) if has_pnl else None
+                is_rt = bool(o.get("is_closed_roundtrip"))
+                pnl_raw = o.get("net_realized_pnl_usd") if o.get("net_realized_pnl_usd") is not None else o.get("realized_pnl_usd")
+                pnl_val = _safe_num(pnl_raw, default=None) if is_rt else None
+                has_pnl = pnl_val is not None
                 if pf in ("profit", "win"):
                     if not (has_pnl and pnl_val > 0):
                         continue
@@ -7540,11 +7658,130 @@ class AgentPipeline:
                     if not (has_pnl and pnl_val == 0):
                         continue
 
+            # 8. Source filter (exact source, AUTOMATED, or MANUAL)
+            if source and source.strip() and source.strip().upper() != "ALL":
+                src_filter = source.strip().upper()
+                ord_src = str(o.get("source") or "AGENT_PIPELINE").upper()
+                ord_cat = str(o.get("source_category") or "AUTOMATED").upper()
+                if src_filter in ("AUTOMATED", "MANUAL"):
+                    if ord_cat != src_filter:
+                        continue
+                elif src_filter == "EXIT_SENTINEL":
+                    if not (ord_src.startswith("EXIT_") or ord_src in ("STOP_LOSS", "TAKE_PROFIT", "CHANDELIER_TRAILING", "AGENT_EARLY_EXIT")):
+                        continue
+                elif ord_src != src_filter:
+                    continue
+
+            # 9. Trading mode filter ('DAY', 'SWING')
+            if trading_mode and trading_mode.strip() and trading_mode.strip().upper() != "ALL":
+                if str(o.get("trading_mode") or "DAY").upper() != trading_mode.strip().upper():
+                    continue
+
+            # 10. Date range filter (YYYY-MM-DD against order created_at normalized to UTC; naive treated as NY_TZ to match UI)
+            if invalid_date_filter:
+                continue
+            if parsed_from is not None or parsed_to is not None:
+                raw_ts = str(o.get("created_at") or "").strip()
+                ord_date = None
+                if raw_ts:
+                    try:
+                        parsed_dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                        if parsed_dt.tzinfo is None:
+                            parsed_dt = parsed_dt.replace(tzinfo=NY_TZ)
+                        ord_date = parsed_dt.astimezone(timezone.utc).date()
+                    except (ValueError, TypeError):
+                        ord_date, _ = _parse_date_bound(raw_ts)
+                if ord_date is None:
+                    continue
+                if parsed_from is not None and ord_date < parsed_from:
+                    continue
+                if parsed_to is not None and ord_date > parsed_to:
+                    continue
+
             filtered.append(o)
 
+        # Summary over full filtered set (before pagination)
+        active_count = 0
+        filled_count = 0
+        win_count = 0
+        loss_count = 0
+        even_count = 0
+        gross_pnl_sum = 0.0
+        total_fees_sum = 0.0
+        net_pnl_sum = 0.0
+
+        for o in filtered:
+            o_status = str(o.get("status") or "").upper()
+            if o_status in ("SUBMITTED", "PENDING", "SUBMITTED_PAPER_SIM"):
+                active_count += 1
+            if o_status == "FILLED":
+                filled_count += 1
+            if o.get("is_closed_roundtrip") and _safe_num(o.get("realized_pnl_usd"), default=None) is not None:
+                g_val = _safe_num(o.get("realized_pnl_usd"), default=0.0)
+                f_val = _safe_num(o.get("fees_usd"), default=0.0)
+                n_raw = _safe_num(o.get("net_realized_pnl_usd"), default=None)
+                n_val = n_raw if n_raw is not None else round(g_val - f_val, 2)
+                gross_pnl_sum += g_val
+                total_fees_sum += f_val
+                net_pnl_sum += n_val
+                # Classify W/L/E using net P/L to stay consistent with pnl_filter, sort_by="pnl", and summary Net P/L
+                if n_val > 0:
+                    win_count += 1
+                elif n_val < 0:
+                    loss_count += 1
+                else:
+                    even_count += 1
+
+        summary_obj = {
+            "total": len(filtered),
+            "active_count": active_count,
+            "filled_count": filled_count,
+            "win_count": win_count,
+            "loss_count": loss_count,
+            "even_count": even_count,
+            "gross_pnl_usd": round(gross_pnl_sum, 2),
+            "total_fees_usd": round(total_fees_sum, 2),
+            "net_pnl_usd": round(net_pnl_sum, 2),
+        }
+
+        # Allowlisted sorting
+        sort_key_name = str(sort_by or "created_at").strip().lower()
+        sort_direction = str(sort_dir or "desc").strip().lower()
+        if sort_key_name not in ("created_at", "symbol", "pnl", "quantity", "status", "price"):
+            sort_key_name = "created_at"
+            sort_direction = "desc"
+        reverse = (sort_direction != "asc")
+
+        if sort_key_name == "symbol":
+            filtered.sort(key=lambda o: str(o.get("symbol") or "").upper(), reverse=reverse)
+        elif sort_key_name == "quantity":
+            filtered.sort(key=lambda o: _safe_int_val(o.get("quantity"), 0), reverse=reverse)
+        elif sort_key_name == "status":
+            filtered.sort(key=lambda o: str(o.get("status") or "").upper(), reverse=reverse)
+        elif sort_key_name == "price":
+            def _price_sort_key(o):
+                ep = _safe_num(o.get("executed_price"), default=None)
+                if ep is not None:
+                    return ep
+                return _safe_num(o.get("entry_price"), default=0.0)
+            filtered.sort(key=_price_sort_key, reverse=reverse)
+        elif sort_key_name == "pnl":
+            def _pnl_sort_key(o):
+                if not bool(o.get("is_closed_roundtrip")):
+                    return (1, 0.0)
+                raw_v = o.get("net_realized_pnl_usd") if o.get("net_realized_pnl_usd") is not None else o.get("realized_pnl_usd")
+                val = _safe_num(raw_v, default=None)
+                if val is None:
+                    return (1, 0.0)
+                return (0, val if not reverse else -val)
+            # Keep non-roundtrip / None P/L rows always at the bottom regardless of asc/desc
+            filtered.sort(key=_pnl_sort_key)
+        else:
+            filtered.sort(key=lambda o: (str(o.get("created_at") or ""), _safe_int_val(o.get("id"), 0)), reverse=reverse)
+
         total = len(filtered)
-        safe_limit = max(0, int(limit))
-        safe_page = max(1, int(page))
+        safe_limit = min(500, max(0, _safe_int_val(limit, 50)))
+        safe_page = max(1, _safe_int_val(page, 1))
 
         if safe_limit > 0:
             total_pages = max(1, math.ceil(total / safe_limit))
@@ -7560,7 +7797,8 @@ class AgentPipeline:
                 "total": total,
                 "page": safe_page,
                 "limit": safe_limit,
-                "total_pages": total_pages
+                "total_pages": total_pages,
+                "summary": summary_obj,
             }
         return page_rows
 

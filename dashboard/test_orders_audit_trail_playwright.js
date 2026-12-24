@@ -74,9 +74,9 @@ async function runE2E() {
     await ordersTable.waitFor({ state: 'visible', timeout: 15000 });
     assertCheck('Orders Table card title is visible', await ordersTable.isVisible());
 
-    // Verify AC 1: Table header contains 'ORDER PRICE'
-    const orderPriceHeader = page.locator('th:has-text("ORDER PRICE")');
-    assertCheck('Table header displays "ORDER PRICE" (not static ENTRY PRICE)', (await orderPriceHeader.count()) > 0);
+    // Verify AC 1: Table header contains 'ORDER / EXEC'
+    const orderPriceHeader = page.locator('th:has-text("ORDER / EXEC")');
+    assertCheck('Table header displays "ORDER / EXEC" (not static ENTRY PRICE)', (await orderPriceHeader.count()) > 0);
 
     // Verify AC 2: Table header contains 'REASON / THESIS'
     const thesisHeader = page.locator('th:has-text("REASON / THESIS")');
