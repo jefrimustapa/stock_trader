@@ -260,8 +260,8 @@ async def lifespan(app: FastAPI):
     try:
         from .backtest_store import shutdown_backtest_store
         shutdown_backtest_store()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to shut down backtest store cleanly: %s", exc)
     reconciler.stop()
     heartbeat_task.cancel()
     reconcile_task.cancel()

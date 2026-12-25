@@ -270,7 +270,7 @@ class BacktestRunStore:
                         """
                         UPDATE backtest_runs
                         SET status = 'FAILED', error = 'Failed to enqueue job', finished_at = ?
-                        WHERE run_id = ?
+                        WHERE run_id = ? AND status = 'PENDING'
                         """,
                         (failed_at, run_id),
                     )
@@ -296,10 +296,13 @@ class BacktestRunStore:
         conn = self._connect()
         try:
             with conn:
-                conn.execute(
-                    "UPDATE backtest_runs SET status = 'RUNNING', started_at = ? WHERE run_id = ?",
+                cur = conn.execute(
+                    "UPDATE backtest_runs SET status = 'RUNNING', started_at = ? WHERE run_id = ? AND status = 'PENDING'",
                     (started_at, run_id),
                 )
+                if cur.rowcount == 0:
+                    logger.info("Skipping backtest run %s: no longer PENDING", run_id)
+                    return
         finally:
             conn.close()
 
