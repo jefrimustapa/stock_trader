@@ -421,7 +421,7 @@ class BacktestKlineCache:
 
         candles = resp.get("candles") or []
         is_complete = (
-            resp.get("is_complete") is not False
+            resp.get("is_complete") is True
             and not bool(resp.get("is_partial") or resp.get("truncated"))
         )
         self.store_bars(norm_sym, norm_int, candles, s_date, e_date, is_complete=is_complete)

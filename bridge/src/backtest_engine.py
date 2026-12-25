@@ -16,6 +16,7 @@ import math
 import os
 import sqlite3
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, time, timezone
 from pathlib import Path
@@ -39,6 +40,7 @@ DEFAULT_DAY_ENTRY_START = time(9, 45, 0)
 CANCELLED_STATUSES = frozenset({"CANCELLED", "CANCELED", "FAILED", "REJECTED"})
 FILLED_STATUSES = frozenset({"FILLED", "FILLED_ALL", "FILLED_PART", "PARTIAL_FILLED"})
 PLACEHOLDER_IDS = frozenset({"", "NONE", "N/A", "NULL", "PENDING", "UNKNOWN"})
+EXIT_SOURCES = frozenset({"AGENT_EARLY_EXIT", "STOP_LOSS", "TAKE_PROFIT", "CHANDELIER_TRAILING"})
 ALLOWED_SOURCES = ("orders", "candidates")
 ALLOWED_MODES = ("ALL", "DAY", "SWING")
 
@@ -55,6 +57,24 @@ def _parse_time_arg(value: Any, name: str) -> time:
     if parsed.tzinfo is not None:
         raise ValueError(f"{name} must be naive NY time, got {value!r}")
     return parsed
+
+
+def _assert_distinct_paths(
+    db_path: Path | str,
+    cache_db_path: Path | str,
+    out_path: Optional[Path | str] = None,
+) -> None:
+    """Prevent cache DB or output file from colliding with the read-only source trading DB."""
+    src = Path(db_path).resolve()
+    cache = Path(cache_db_path).resolve()
+    if src == cache or (src.exists() and cache.exists() and os.path.samefile(src, cache)):
+        raise ValueError(f"cache_db ({cache}) must be distinct from read-only source db ({src})")
+    if out_path is not None:
+        out = Path(out_path).resolve()
+        if out == src or (src.exists() and out.exists() and os.path.samefile(src, out)):
+            raise ValueError(f"output path ({out}) must be distinct from source db ({src})")
+        if out == cache or (cache.exists() and out.exists() and os.path.samefile(cache, out)):
+            raise ValueError(f"output path ({out}) must be distinct from cache_db ({cache})")
 
 
 def _open_readonly(db_path: Path | str) -> sqlite3.Connection:
@@ -115,6 +135,10 @@ class BacktestConfig:
                 raise ValueError(
                     f"Effective {mode_name} entry window is inverted: start={eff_start} >= cutoff={eff_cutoff}"
                 )
+            if mode_name == "DAY" and self.eod_cutoff <= eff_start:
+                raise ValueError(
+                    f"eod_cutoff ({self.eod_cutoff}) must be > DAY entry_start ({eff_start})"
+                )
 
         if self.min_rvol is not None:
             val = _parse_finite_float(self.min_rvol)
@@ -128,8 +152,8 @@ class BacktestConfig:
         self.sl_pct = sl
 
         tp = _parse_finite_float(self.tp_pct)
-        if tp is None or tp <= 0.0:
-            raise ValueError(f"tp_pct must be finite and > 0, got {self.tp_pct!r}")
+        if tp is None or tp <= 0.0 or tp >= 1.0:
+            raise ValueError(f"tp_pct must be finite and in (0, 1), got {self.tp_pct!r}")
         self.tp_pct = tp
 
         bps = _parse_finite_float(self.slippage_bps)
@@ -218,6 +242,7 @@ def _is_exit_order_row(item: Dict[str, Any]) -> bool:
         or order_id.startswith("ORD-EXIT-")
         or client_order_id.startswith("EXIT-")
         or source_str.startswith("EXIT_")
+        or source_str in EXIT_SOURCES
     ):
         return True
     side_raw = str(item.get("order_side") or "").strip().upper()
@@ -507,7 +532,7 @@ def _simulate_single_trade(
     base["sl_price"] = sl_price
     base["tp_price"] = tp_price
 
-    # Prevent look-ahead bias: only scan bars strictly after entry.
+    # Intraday bars are open-time keyed so bar_dt >= entry_dt_ny includes the entry bar.
     # For daily bars, exclude the entry day's full OHLC bar (it contains pre-entry price action).
     eligible_bars: List[Tuple[datetime, Dict[str, Any]]] = []
     for bar in bars:
@@ -700,6 +725,7 @@ def run_backtest(
     cache: BacktestKlineCache,
     config: BacktestConfig,
 ) -> Dict[str, Any]:
+    _assert_distinct_paths(db_path, cache.cache_db_path)
     records, loader_meta = _load_records(db_path, config)
     bars_by_symbol: Dict[str, List[Dict[str, Any]]] = {}
 
@@ -793,6 +819,7 @@ def main(
             default_quantity=args.default_qty,
             starting_equity=args.starting_equity,
         )
+        _assert_distinct_paths(args.db, args.cache_db, args.out)
         if not args.no_fetch and fetcher is None:
             raise ValueError(
                 "Live OpenD fetcher is not wired in Phase 1 CLI yet; pass --no-fetch for cache-only replay."
@@ -809,9 +836,21 @@ def main(
         if args.out:
             out_path = Path(args.out)
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
-            tmp_path.write_text(payload, encoding="utf-8")
-            os.replace(tmp_path, out_path)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(out_path.parent),
+                prefix=f".{out_path.name}.",
+                suffix=".tmp",
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                    tmp_file.write(payload)
+                os.replace(tmp_name, out_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         else:
             print(payload)
         return 0
