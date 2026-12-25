@@ -125,6 +125,34 @@ class TestBacktestCache(unittest.TestCase):
             cache_unknown.get_bars("US.AAPL", "5m", "2026-12-22", "2026-12-22")
             self.assertFalse(cache_unknown.has_covering_range("US.AAPL", "5m", "2026-12-22", "2026-12-22"))
 
+            # Non-sequence candles payload handled safely without crashing
+            cache_bad_seq = BacktestKlineCache(
+                Path(tmp) / "cache_bad_seq.sqlite",
+                fetcher=lambda sym, interval, s, e: {"status": "OK", "is_complete": True, "candles": {"bad": 1}},
+                max_new_fetches=5,
+            )
+            self.assertEqual(cache_bad_seq.get_bars("US.AAPL", "5m", "2026-12-22", "2026-12-22"), [])
+
+            # Contiguous split ranges in fetch_log merge as covering
+            cache_merge = BacktestKlineCache(Path(tmp) / "cache_merge.sqlite", allow_fetch=False)
+            cache_merge.store_bars(
+                "US.AAPL",
+                "day",
+                [{"time": "2026-12-21T00:00:00Z", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}],
+                "2026-12-21",
+                "2026-12-21",
+            )
+            cache_merge.store_bars(
+                "US.AAPL",
+                "day",
+                [{"time": "2026-12-22T00:00:00Z", "open": 101, "high": 102, "low": 100, "close": 101, "volume": 10}],
+                "2026-12-22",
+                "2026-12-22",
+            )
+            self.assertTrue(cache_merge.has_covering_range("US.AAPL", "day", "2026-12-21", "2026-12-22"))
+            merged_bars = cache_merge.get_bars("US.AAPL", "day", "2026-12-21", "2026-12-22")
+            self.assertEqual([b["bar_date"] for b in merged_bars], ["2026-12-21", "2026-12-22"])
+
     def test_max_new_fetches_and_quota_guard(self) -> None:
         calls = []
 
@@ -181,6 +209,8 @@ class TestBacktestEngine(unittest.TestCase):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", tp_pct=1.0)
         with self.assertRaises(ValueError):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", trading_mode="DAY", eod_cutoff="09:00:00")
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", trading_mode="DAY", entry_cutoff="15:55:00", eod_cutoff="15:50:00")
         with self.assertRaises(ValueError):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", slippage_bps=-1.0)
         with self.assertRaises(ValueError):
@@ -585,6 +615,10 @@ class TestBacktestEngine(unittest.TestCase):
                 ["--db", str(db), "--cache-db", str(cache_db), "--out", str(db), "--from", "2026-12-22", "--to", "2026-12-22", "--no-fetch"]
             )
             self.assertEqual(rc_same_out, 1)
+            rc_wal_collision = backtest_main(
+                ["--db", str(db), "--cache-db", f"{db}-wal", "--from", "2026-12-22", "--to", "2026-12-22", "--no-fetch"]
+            )
+            self.assertEqual(rc_wal_collision, 1)
             # Ensure source DB was NOT polluted with cache tables
             src_conn = sqlite3.connect(str(db))
             tables = {r[0] for r in src_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}

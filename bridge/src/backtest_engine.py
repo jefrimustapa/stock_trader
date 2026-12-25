@@ -39,6 +39,7 @@ NY_TZ = ZoneInfo("America/New_York")
 DEFAULT_DAY_ENTRY_START = time(9, 45, 0)
 CANCELLED_STATUSES = frozenset({"CANCELLED", "CANCELED", "FAILED", "REJECTED"})
 FILLED_STATUSES = frozenset({"FILLED", "FILLED_ALL", "FILLED_PART", "PARTIAL_FILLED"})
+PARTIAL_FILLED_STATUSES = frozenset({"FILLED_PART", "PARTIAL_FILLED"})
 PLACEHOLDER_IDS = frozenset({"", "NONE", "N/A", "NULL", "PENDING", "UNKNOWN"})
 EXIT_SOURCES = frozenset({"AGENT_EARLY_EXIT", "STOP_LOSS", "TAKE_PROFIT", "CHANDELIER_TRAILING"})
 ALLOWED_SOURCES = ("orders", "candidates")
@@ -59,22 +60,32 @@ def _parse_time_arg(value: Any, name: str) -> time:
     return parsed
 
 
+def _is_same_or_sidecar(candidate: Path, protected: Path) -> bool:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        target = Path(f"{protected}{suffix}")
+        if candidate == target:
+            return True
+        if candidate.exists() and target.exists() and os.path.samefile(candidate, target):
+            return True
+    return False
+
+
 def _assert_distinct_paths(
     db_path: Path | str,
     cache_db_path: Path | str,
     out_path: Optional[Path | str] = None,
 ) -> None:
-    """Prevent cache DB or output file from colliding with the read-only source trading DB."""
+    """Prevent cache DB or output file from colliding with the read-only source DB or its SQLite sidecars."""
     src = Path(db_path).resolve()
     cache = Path(cache_db_path).resolve()
-    if src == cache or (src.exists() and cache.exists() and os.path.samefile(src, cache)):
-        raise ValueError(f"cache_db ({cache}) must be distinct from read-only source db ({src})")
+    if _is_same_or_sidecar(cache, src):
+        raise ValueError(f"cache_db ({cache}) must be distinct from read-only source db ({src}) and its sidecars")
     if out_path is not None:
         out = Path(out_path).resolve()
-        if out == src or (src.exists() and out.exists() and os.path.samefile(src, out)):
-            raise ValueError(f"output path ({out}) must be distinct from source db ({src})")
-        if out == cache or (cache.exists() and out.exists() and os.path.samefile(cache, out)):
-            raise ValueError(f"output path ({out}) must be distinct from cache_db ({cache})")
+        if _is_same_or_sidecar(out, src):
+            raise ValueError(f"output path ({out}) must be distinct from source db ({src}) and its sidecars")
+        if _is_same_or_sidecar(out, cache):
+            raise ValueError(f"output path ({out}) must be distinct from cache_db ({cache}) and its sidecars")
 
 
 def _open_readonly(db_path: Path | str) -> sqlite3.Connection:
@@ -138,6 +149,10 @@ class BacktestConfig:
             if mode_name == "DAY" and self.eod_cutoff <= eff_start:
                 raise ValueError(
                     f"eod_cutoff ({self.eod_cutoff}) must be > DAY entry_start ({eff_start})"
+                )
+            if mode_name == "DAY" and eff_cutoff > self.eod_cutoff:
+                raise ValueError(
+                    f"DAY entry_cutoff ({eff_cutoff}) must be <= eod_cutoff ({self.eod_cutoff})"
                 )
 
         if self.min_rvol is not None:
@@ -216,10 +231,10 @@ def _apply_slippage(price: float, slippage_bps: float, is_buy: bool) -> float:
     if slippage_bps <= 0.0:
         return round(price, 4)
     factor = slippage_bps / 10000.0
-    adjusted = price * (1.0 + factor) if is_buy else price * (1.0 - factor)
+    adjusted = round(price * (1.0 + factor) if is_buy else price * (1.0 - factor), 4)
     if adjusted <= 0.0:
         raise ValueError(f"Slippage {slippage_bps} bps produced non-positive fill price {adjusted}")
-    return round(adjusted, 4)
+    return adjusted
 
 
 def _load_records(db_path: Path | str, cfg: BacktestConfig) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
@@ -323,7 +338,7 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[
         if status_str in FILLED_STATUSES:
             if qty_dealt is not None and qty_dealt > 0.0:
                 qty = int(qty_dealt)
-            elif dealt_qty_raw is None:
+            elif dealt_qty_raw is None and status_str not in PARTIAL_FILLED_STATUSES:
                 qty = int(qty_ord)
             else:
                 qty = 0
@@ -785,7 +800,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--eod-cutoff", default=DEFAULT_DAY_EOD_CUTOFF.strftime("%H:%M:%S"), help="DAY EOD cutoff (HH:MM:SS NY).")
     parser.add_argument("--min-rvol", type=float, default=None, help="Optional minimum rvol_15m filter.")
     parser.add_argument("--sl-pct", type=float, default=0.02, help="Fallback stop-loss fraction (0 < x < 1).")
-    parser.add_argument("--tp-pct", type=float, default=0.04, help="Fallback take-profit fraction (> 0).")
+    parser.add_argument("--tp-pct", type=float, default=0.04, help="Fallback take-profit fraction (0 < x < 1).")
     parser.add_argument("--slippage-bps", type=float, default=0.0, help="Conservative slippage in basis points.")
     parser.add_argument("--default-qty", type=int, default=10, help="Default shares for candidate replay.")
     parser.add_argument("--starting-equity", type=float, default=10000.0, help="Starting equity in USD.")

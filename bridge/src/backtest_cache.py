@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import math
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
@@ -45,7 +45,7 @@ def _normalize_interval(interval: Any) -> str:
     return clean
 
 
-def _parse_bar_timestamp_ny(raw_time: Any) -> Optional[datetime]:
+def _parse_bar_timestamp_ny(raw_time: Any, is_daily: bool = False) -> Optional[datetime]:
     """Parse bar timestamp string into timezone-aware America/New_York datetime."""
     if not raw_time:
         return None
@@ -57,6 +57,9 @@ def _parse_bar_timestamp_ny(raw_time: Any) -> Optional[datetime]:
             dt = datetime.fromisoformat(f"{text}T16:00:00")
             return dt.replace(tzinfo=NY_TZ)
         dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if is_daily and dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.microsecond == 0:
+            # Preserve feed calendar date for midnight daily bars so UTC midnight never shifts back a day in NY.
+            return datetime(dt.year, dt.month, dt.day, 16, 0, 0, tzinfo=NY_TZ)
         if dt.tzinfo is None:
             return dt.replace(tzinfo=NY_TZ)
         return dt.astimezone(NY_TZ)
@@ -64,12 +67,12 @@ def _parse_bar_timestamp_ny(raw_time: Any) -> Optional[datetime]:
         return None
 
 
-def _validate_candle(candle: Any) -> Optional[Dict[str, Any]]:
+def _validate_candle(candle: Any, is_daily: bool = False) -> Optional[Dict[str, Any]]:
     """Validate and normalize a single OHLCV candle dict. Returns None if malformed."""
     if not isinstance(candle, dict):
         return None
     raw_time = candle.get("time") or candle.get("time_key")
-    bar_dt = _parse_bar_timestamp_ny(raw_time)
+    bar_dt = _parse_bar_timestamp_ny(raw_time, is_daily=is_daily)
     if bar_dt is None:
         return None
 
@@ -185,15 +188,34 @@ class BacktestKlineCache:
 
         conn = self._connect()
         try:
-            row = conn.execute(
+            rows = conn.execute(
                 """
-                SELECT 1 FROM fetch_log
-                WHERE symbol = ? AND interval = ? AND start_date <= ? AND end_date >= ?
-                LIMIT 1
+                SELECT start_date, end_date FROM fetch_log
+                WHERE symbol = ? AND interval = ?
+                ORDER BY start_date ASC, end_date ASC
                 """,
-                (norm_sym, norm_int, s_date, e_date),
-            ).fetchone()
-            return row is not None
+                (norm_sym, norm_int),
+            ).fetchall()
+            if not rows:
+                return False
+            # Merge overlapping or contiguous daily ranges (next_day == start_date)
+            target_start = datetime.fromisoformat(s_date).date()
+            target_end = datetime.fromisoformat(e_date).date()
+            merged_start = None
+            merged_end = None
+            for row in rows:
+                rs = datetime.fromisoformat(str(row["start_date"])).date()
+                re = datetime.fromisoformat(str(row["end_date"])).date()
+                if merged_start is None:
+                    merged_start, merged_end = rs, re
+                elif rs <= merged_end + timedelta(days=1):
+                    if re > merged_end:
+                        merged_end = re
+                else:
+                    if merged_start <= target_start and merged_end >= target_end:
+                        return True
+                    merged_start, merged_end = rs, re
+            return merged_start is not None and merged_start <= target_start and merged_end >= target_end
         finally:
             conn.close()
 
@@ -217,8 +239,9 @@ class BacktestKlineCache:
 
         dedup_rows: Dict[str, Tuple[str, str, str, str, float, float, float, float, float]] = {}
         dropped = 0
+        is_daily = norm_int == "day"
         for raw in candles or []:
-            parsed = _validate_candle(raw)
+            parsed = _validate_candle(raw, is_daily=is_daily)
             if parsed is None:
                 dropped += 1
                 continue
@@ -419,7 +442,19 @@ class BacktestKlineCache:
             logger.warning("K-line fetch failed for %s %s (%s..%s): %s", norm_sym, norm_int, s_date, e_date, err)
             return existing
 
-        candles = resp.get("candles") or []
+        raw_candles = resp.get("candles")
+        if raw_candles is None:
+            candles = []
+        elif isinstance(raw_candles, (list, tuple)):
+            candles = raw_candles
+        else:
+            logger.warning(
+                "K-line fetch returned non-sequence candles (%s) for %s %s",
+                type(raw_candles).__name__,
+                norm_sym,
+                norm_int,
+            )
+            return existing
         is_complete = (
             resp.get("is_complete") is True
             and not bool(resp.get("is_partial") or resp.get("truncated"))
