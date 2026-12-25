@@ -895,7 +895,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 1 }}>
               <TextField
                 size="small"
-                placeholder="Search symbol or company (e.g. TXNM)..."
+                placeholder="Search symbol or company..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 sx={{ width: { xs: '100%', md: 320 } }}
@@ -1651,65 +1651,58 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
 
       {/* TAB 3: Closed Trades History Section (Option D) */}
       {activeTab === 'closed_trades' && (
-        <Paper
-          elevation={0}
-          sx={{
-            borderRadius: 2.5,
-            border: '1px solid',
-            borderColor: 'divider',
-            overflow: 'hidden',
-          }}
-        >
-          <Box sx={{ p: 2.5, pb: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 2 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-              <Box
-                sx={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 2,
-                  bgcolor: sneatTokens.primary.soft,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: sneatTokens.primary.main,
-                }}
-              >
-                <HistoryIcon />
-              </Box>
-              <Box>
-                <Typography variant="h6" sx={{ fontWeight: 700, fontSize: '1.05rem', lineHeight: 1.2 }}>
-                  Closed Trades History (Round-Trip Completed)
-                </Typography>
-                <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                  Historical audit log of completed round-trip trades with FIFO realized P&amp;L (Gross &amp; Net)
-                </Typography>
-              </Box>
-              <Chip
-                label={`${closedTradesTotal} Trades`}
-                size="small"
-                sx={{ fontWeight: 700, bgcolor: sneatTokens.primary.soft, color: sneatTokens.primary.main }}
-              />
-            </Box>
-
-            {/* Filter and Search Controls */}
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexWrap: 'wrap' }}>
+        <>
+          {/* Filter and Search Bar (matches Active Holdings layout) */}
+          <Paper
+            sx={{
+              p: 2,
+              mb: 2.5,
+              border: '1px solid',
+              borderColor: 'divider',
+              borderRadius: 2.5,
+              display: 'flex',
+              flexDirection: { xs: 'column', md: 'row' },
+              alignItems: { xs: 'stretch', md: 'center' },
+              justifyContent: 'space-between',
+              gap: 1.5,
+            }}
+          >
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 1 }}>
               <TextField
                 size="small"
-                placeholder="Filter by Symbol..."
+                placeholder="Search symbol..."
                 value={closedTradesSearch}
                 onChange={(e) => {
                   setClosedTradesSearch(e.target.value);
                   setClosedTradesPage(0);
                 }}
+                sx={{ width: { xs: '100%', md: 320 } }}
                 InputProps={{
                   startAdornment: (
                     <InputAdornment position="start">
-                      <SearchIcon fontSize="small" sx={{ color: 'text.secondary' }} />
+                      <SearchIcon sx={{ fontSize: 20, color: 'text.secondary' }} />
                     </InputAdornment>
                   ),
                 }}
-                sx={{ width: 180, '& .MuiOutlinedInput-root': { borderRadius: 2, height: 36 } }}
               />
+              {(closedTradesSearch.trim().length > 0 || closedTradesResult !== 'all') && (
+                <Button
+                  size="small"
+                  color="inherit"
+                  startIcon={<ClearIcon fontSize="small" />}
+                  onClick={() => {
+                    setClosedTradesSearch('');
+                    setClosedTradesResult('all');
+                    setClosedTradesPage(0);
+                  }}
+                  sx={{ textTransform: 'none', whiteSpace: 'nowrap' }}
+                >
+                  Clear
+                </Button>
+              )}
+            </Box>
+
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
               <ButtonGroup size="small" variant="outlined" sx={{ borderRadius: 2 }}>
                 <Button
                   variant={closedTradesResult === 'all' ? 'contained' : 'outlined'}
@@ -1717,7 +1710,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     setClosedTradesResult('all');
                     setClosedTradesPage(0);
                   }}
-                  sx={{ textTransform: 'none', fontWeight: 600, height: 36 }}
+                  sx={{ textTransform: 'none', fontWeight: 600 }}
                 >
                   All
                 </Button>
@@ -1728,7 +1721,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     setClosedTradesResult('win');
                     setClosedTradesPage(0);
                   }}
-                  sx={{ textTransform: 'none', fontWeight: 600, height: 36 }}
+                  sx={{ textTransform: 'none', fontWeight: 600 }}
                 >
                   Wins
                 </Button>
@@ -1739,7 +1732,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     setClosedTradesResult('loss');
                     setClosedTradesPage(0);
                   }}
-                  sx={{ textTransform: 'none', fontWeight: 600, height: 36 }}
+                  sx={{ textTransform: 'none', fontWeight: 600 }}
                 >
                   Losses
                 </Button>
@@ -1751,7 +1744,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 onClick={handleExportClosedTradesCsv}
                 disabled={closedTrades.length === 0}
                 data-testid="portfolio-export-csv-btn"
-                sx={{ borderRadius: 2, textTransform: 'none', height: 36 }}
+                sx={{ borderRadius: 2, textTransform: 'none' }}
               >
                 Export CSV
               </Button>
@@ -1760,12 +1753,53 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 variant="outlined"
                 startIcon={<RefreshIcon fontSize="small" />}
                 onClick={() => fetchClosedTrades(closedTradesPage, closedTradesRowsPerPage, closedTradesSearch, closedTradesResult)}
-                sx={{ borderRadius: 2, textTransform: 'none', height: 36 }}
+                sx={{ borderRadius: 2, textTransform: 'none' }}
               >
                 Refresh
               </Button>
             </Box>
-          </Box>
+          </Paper>
+
+          <Paper
+            elevation={0}
+            sx={{
+              borderRadius: 2.5,
+              border: '1px solid',
+              borderColor: 'divider',
+              overflow: 'hidden',
+            }}
+          >
+            <Box sx={{ p: 2.5, pb: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1.5 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+                <Box
+                  sx={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 2,
+                    bgcolor: sneatTokens.primary.soft,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: sneatTokens.primary.main,
+                  }}
+                >
+                  <HistoryIcon />
+                </Box>
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 700, fontSize: '1.05rem', lineHeight: 1.2 }}>
+                    Closed Trades History (Round-Trip Completed)
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                    Historical audit log of completed round-trip trades with FIFO realized P&amp;L (Gross &amp; Net)
+                  </Typography>
+                </Box>
+                <Chip
+                  label={`${closedTradesTotal} Trades`}
+                  size="small"
+                  sx={{ fontWeight: 700, bgcolor: sneatTokens.primary.soft, color: sneatTokens.primary.main }}
+                />
+              </Box>
+            </Box>
 
           {/* Summary Strip */}
           <Box
@@ -1986,6 +2020,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
             </Box>
           )}
         </Paper>
+        </>
       )}
 
       {/* Closed Trade Thesis Modal Dialog */}
