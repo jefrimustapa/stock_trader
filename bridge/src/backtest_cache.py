@@ -87,7 +87,7 @@ def _validate_candle(candle: Any) -> Optional[Dict[str, Any]]:
     if h < l or h < max(o, c) or l > min(o, c):
         return None
 
-    bar_time = bar_dt.strftime("%Y-%m-%d %H:%M:%S")
+    bar_time = bar_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "time": bar_time,
         "bar_date": bar_dt.strftime("%Y-%m-%d"),
@@ -204,6 +204,7 @@ class BacktestKlineCache:
         candles: Sequence[Dict[str, Any]],
         start_date: str,
         end_date: str,
+        is_complete: bool = True,
     ) -> int:
         norm_sym = _normalize_symbol(symbol)
         if not norm_sym:
@@ -214,26 +215,27 @@ class BacktestKlineCache:
         if s_date > e_date:
             raise ValueError(f"start_date ({s_date}) must be <= end_date ({e_date})")
 
-        valid_rows: List[Tuple[str, str, str, str, float, float, float, float, float]] = []
+        dedup_rows: Dict[str, Tuple[str, str, str, str, float, float, float, float, float]] = {}
         dropped = 0
         for raw in candles or []:
             parsed = _validate_candle(raw)
             if parsed is None:
                 dropped += 1
                 continue
-            valid_rows.append(
-                (
-                    norm_sym,
-                    norm_int,
-                    parsed["time"],
-                    parsed["bar_date"],
-                    parsed["open"],
-                    parsed["high"],
-                    parsed["low"],
-                    parsed["close"],
-                    parsed["volume"],
-                )
+            if parsed["bar_date"] < s_date or parsed["bar_date"] > e_date:
+                continue
+            dedup_rows[parsed["time"]] = (
+                norm_sym,
+                norm_int,
+                parsed["time"],
+                parsed["bar_date"],
+                parsed["open"],
+                parsed["high"],
+                parsed["low"],
+                parsed["close"],
+                parsed["volume"],
             )
+        valid_rows = list(dedup_rows.values())
 
         if dropped > 0:
             self.dropped_malformed_bars += dropped
@@ -245,6 +247,9 @@ class BacktestKlineCache:
                 s_date,
                 e_date,
             )
+
+        now_ny_date = datetime.now(NY_TZ).date().isoformat()
+        can_mark_covered = bool(valid_rows) and bool(is_complete) and (e_date < now_ny_date)
 
         now_iso = datetime.now(timezone.utc).isoformat()
         conn = self._connect()
@@ -265,6 +270,7 @@ class BacktestKlineCache:
                         """,
                         valid_rows,
                     )
+                if can_mark_covered:
                     conn.execute(
                         """
                         INSERT INTO fetch_log (symbol, interval, start_date, end_date, bar_count, fetched_at)
@@ -276,12 +282,18 @@ class BacktestKlineCache:
                         (norm_sym, norm_int, s_date, e_date, len(valid_rows), now_iso),
                     )
                 else:
+                    reason = (
+                        "0 valid bars returned"
+                        if not valid_rows
+                        else ("partial/truncated response" if not is_complete else "end_date is current/future NY session")
+                    )
                     logger.warning(
-                        "Skipping fetch_log entry for %s %s (%s..%s): 0 valid bars returned",
+                        "Skipping fetch_log entry for %s %s (%s..%s): %s",
                         norm_sym,
                         norm_int,
                         s_date,
                         e_date,
+                        reason,
                     )
         finally:
             conn.close()
@@ -398,7 +410,8 @@ class BacktestKlineCache:
             return existing
 
         candles = resp.get("candles") or []
-        self.store_bars(norm_sym, norm_int, candles, s_date, e_date)
+        is_complete = not bool(resp.get("is_partial") or resp.get("truncated"))
+        self.store_bars(norm_sym, norm_int, candles, s_date, e_date, is_complete=is_complete)
         return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
     def stats(self) -> Dict[str, Any]:

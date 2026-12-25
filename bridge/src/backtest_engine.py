@@ -16,7 +16,7 @@ import math
 import sqlite3
 import sys
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -253,9 +253,14 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[
         if existing is None:
             dedup[key] = item
         else:
-            prev_dq = _parse_finite_float(existing.get("dealt_qty"), 0.0) or 0.0
-            cur_dq = _parse_finite_float(item.get("dealt_qty"), 0.0) or 0.0
-            if cur_dq >= prev_dq:
+            def _rank(row_dict: Dict[str, Any]) -> Tuple[int, float, int, int]:
+                st = str(row_dict.get("status") or "").strip().upper()
+                dq = _parse_finite_float(row_dict.get("dealt_qty"), 0.0) or 0.0
+                px = _parse_finite_float(row_dict.get("dealt_avg_price"), 0.0) or 0.0
+                rid = int(row_dict.get("id") or 0)
+                return (1 if st in FILLED_STATUSES else 0, dq, 1 if px > 0.0 else 0, rid)
+
+            if _rank(item) > _rank(existing):
                 dedup[key] = item
 
     records: List[Dict[str, Any]] = []
@@ -481,15 +486,15 @@ def _simulate_single_trade(
     base["sl_price"] = sl_price
     base["tp_price"] = tp_price
 
-    # Prevent look-ahead bias: only scan bars starting at or after entry timestamp.
-    # For daily bars (often timestamped 00:00:00), compare by trade date so same-day bar is included.
+    # Prevent look-ahead bias: only scan bars strictly after entry.
+    # For daily bars, exclude the entry day's full OHLC bar (it contains pre-entry price action).
     eligible_bars: List[Tuple[datetime, Dict[str, Any]]] = []
     for bar in bars:
         bar_dt = _parse_bar_timestamp_ny(bar.get("time"))
         if bar_dt is None:
             continue
         if cfg.interval == "day":
-            if bar_dt.date() < entry_dt_ny.date():
+            if bar_dt.date() <= entry_dt_ny.date():
                 continue
         elif bar_dt < entry_dt_ny:
             continue
@@ -615,8 +620,12 @@ def _compute_summary(trades: List[Dict[str, Any]], starting_equity: float) -> Tu
     total_notional = sum(float(t["entry_price"]) * int(t["quantity"]) for t in executed)
     fee_drag_pct = round((total_cost_drag / total_notional) * 100.0, 4) if total_notional > 0.0 else 0.0
 
-    # Equity curve & max drawdown in USD
-    ordered_exec = sorted(executed, key=lambda t: str(t.get("exit_time") or t.get("entry_time") or ""))
+    # Equity curve & max drawdown in USD (sorted by parsed UTC datetime for DST safety)
+    _epoch = datetime.min.replace(tzinfo=timezone.utc)
+    ordered_exec = sorted(
+        executed,
+        key=lambda t: parse_iso_datetime(t.get("exit_time") or t.get("entry_time")) or _epoch,
+    )
     equity = round(starting_equity, 2)
     peak = equity
     max_drawdown_usd = 0.0

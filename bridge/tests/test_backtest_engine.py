@@ -448,8 +448,10 @@ class TestBacktestEngine(unittest.TestCase):
             cache.get_bars("US.EMPTY", "5m", "2026-12-22", "2026-12-22")
             self.assertFalse(cache.has_covering_range("US.EMPTY", "5m", "2026-12-22", "2026-12-22"))
 
-        # 3. Same-day K_DAY bar with 00:00:00, gap-through SL fill, losing fee_drag_pct,
-        #    non-EXIT SELL row excluded, placeholder order_id dedup safety, CLI fetcher=None fails loudly
+        # 3. SWING K_DAY bar strictly after entry date (no same-day look-ahead bias!),
+        #    gap-through SL fill, losing fee_drag_pct, non-EXIT SELL row excluded,
+        #    placeholder order_id dedup safety, partial/mid-session cache guard,
+        #    DST fall-back equity curve ordering, CLI fetcher=None fails loudly
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "src.sqlite"
             cache_db = Path(tmp) / "cache.sqlite"
@@ -466,9 +468,12 @@ class TestBacktestEngine(unittest.TestCase):
                 [
                     # Plain SELL with non-zero SL/TP must be excluded as exit (never sign-flipped to LONG)
                     ("s-plain", "ord-plain-sell", "cyc-1", "US.GAP", "SELL", 10, 100.0, 105.0, 90.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
-                    # Two distinct orders sharing placeholder order_id="N/A" must NOT collapse
-                    ("c-na-1", "N/A", "cyc-2", "US.GAP", "BUY", 10, 100.0, 98.0, 110.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
-                    ("c-na-2", "N/A", "cyc-3", "US.GAP", "BUY", 10, 100.0, 98.0, 110.0, "FILLED", "2026-12-22T15:05:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                    # Two distinct SWING orders sharing placeholder order_id="N/A" must NOT collapse
+                    ("c-na-1", "N/A", "cyc-2", "US.GAP", "BUY", 10, 100.0, 98.0, 110.0, "FILLED", "2026-12-22T15:00:00+00:00", "SWING", 100.0, 10, 100.0, 0.0),
+                    ("c-na-2", "N/A", "cyc-3", "US.GAP", "BUY", 10, 100.0, 98.0, 110.0, "FILLED", "2026-12-22T15:05:00+00:00", "SWING", 100.0, 10, 100.0, 0.0),
+                    # Same order_id: later cancelled row with equal dealt_qty must NOT overwrite filled row
+                    ("c-dup-1", "ord-dup", "cyc-4", "US.GAP", "BUY", 10, 100.0, 98.0, 110.0, "FILLED", "2026-12-22T15:10:00+00:00", "SWING", 100.0, 10, 100.0, 0.0),
+                    ("c-dup-2", "ord-dup", "cyc-4", "US.GAP", "BUY", 10, 100.0, 98.0, 110.0, "CANCELLED", "2026-12-22T15:11:00+00:00", "SWING", 100.0, 10, 0.0, 0.0),
                 ],
             )
             conn.commit()
@@ -479,21 +484,48 @@ class TestBacktestEngine(unittest.TestCase):
                 "US.GAP",
                 "day",
                 [
-                    # Daily bar opens at 95 (gapped below SL 98) and has 00:00:00 timestamp
-                    {"time": "2026-12-22 00:00:00", "open": 95.0, "high": 97.0, "low": 94.0, "close": 96.0, "volume": 10000},
+                    # Entry day bar (12-22) has wild low 50 -> MUST be ignored (no look-ahead bias!)
+                    {"time": "2026-12-22 00:00:00", "open": 100.0, "high": 120.0, "low": 50.0, "close": 100.0, "volume": 10000},
+                    # Next day bar (12-23) opens at 95 (gapped below SL 98) -> fills at 95.0
+                    {"time": "2026-12-23 00:00:00", "open": 95.0, "high": 97.0, "low": 94.0, "close": 96.0, "volume": 10000},
                 ],
                 "2026-12-22",
-                "2026-12-22",
+                "2026-12-23",
             )
-            res = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", interval="day"))
+            res = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-23", interval="day"))
             self.assertEqual(res["meta"]["excluded_exit_rows"], 1)
-            self.assertEqual(res["summary"]["total_records"], 2)
-            self.assertEqual(res["summary"]["executed_trades"], 2)
+            self.assertEqual(res["summary"]["total_records"], 3)
+            self.assertEqual(res["summary"]["executed_trades"], 3)
             for t in res["trades"]:
                 self.assertEqual(t["exit_reason"], "STOP_LOSS")
                 self.assertEqual(t["exit_price"], 95.0)
             self.assertLess(res["summary"]["gross_pnl"], 0.0)
             self.assertGreater(res["summary"]["fee_drag_pct"], 0.0)
+
+            # Partial fetch must NOT poison fetch_log
+            cache_partial = BacktestKlineCache(
+                Path(tmp) / "partial.sqlite",
+                fetcher=lambda sym, interval, s, e: {
+                    "status": "OK",
+                    "truncated": True,
+                    "candles": [{"time": "2026-12-22 10:00:00", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}],
+                },
+                max_new_fetches=5,
+            )
+            cache_partial.get_bars("US.PART", "5m", "2026-12-22", "2026-12-22")
+            self.assertFalse(cache_partial.has_covering_range("US.PART", "5m", "2026-12-22", "2026-12-22"))
+
+            # DST fall-back chronological sort in equity_curve
+            from bridge.src.backtest_engine import _compute_summary
+            summary_dst, eq_dst = _compute_summary(
+                [
+                    {"symbol": "US.LATE", "exit_time": "2026-11-01T01:15:00-05:00", "exit_reason": "TAKE_PROFIT", "gross_pnl": 10, "est_fees": 0, "interest_fee": 0, "net_pnl": 10, "entry_price": 100, "quantity": 1},
+                    {"symbol": "US.EARLY", "exit_time": "2026-11-01T01:45:00-04:00", "exit_reason": "TAKE_PROFIT", "gross_pnl": 5, "est_fees": 0, "interest_fee": 0, "net_pnl": 5, "entry_price": 100, "quantity": 1},
+                ],
+                1000.0,
+            )
+            self.assertEqual([p["symbol"] for p in eq_dst], ["US.EARLY", "US.LATE"])
+            self.assertEqual(summary_dst["ending_equity"], 1015.0)
 
             rc_no_fetcher = backtest_main(
                 ["--db", str(db), "--cache-db", str(cache_db), "--from", "2026-12-22", "--to", "2026-12-22"]
