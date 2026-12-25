@@ -22,7 +22,6 @@ import {
   Alert,
   Tooltip,
   TableSortLabel,
-  ButtonGroup,
   Skeleton,
   Dialog,
   DialogTitle,
@@ -46,6 +45,7 @@ import AttachMoneyIcon from '@mui/icons-material/AttachMoney';
 import Inventory2Icon from '@mui/icons-material/Inventory2';
 import CloseIcon from '@mui/icons-material/Close';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
+import SegmentedTabs from '../components/SegmentedTabs';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import HistoryIcon from '@mui/icons-material/History';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
@@ -934,51 +934,20 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               )}
             </Box>
 
-            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
-              <Button
-                size="small"
-                variant={filterType === 'ALL' ? 'contained' : 'outlined'}
-                onClick={() => setFilterType('ALL')}
-                sx={{ textTransform: 'none', fontWeight: 600, px: 1.25, py: 0.4, minWidth: 0, borderRadius: 2 }}
-              >
-                All ({loading && !data ? '...' : filterCounts.all})
-              </Button>
-              <Button
-                size="small"
-                variant={filterType === 'LONG' ? 'contained' : 'outlined'}
-                color="primary"
-                onClick={() => setFilterType('LONG')}
-                sx={{ textTransform: 'none', fontWeight: 600, px: 1.25, py: 0.4, minWidth: 0, borderRadius: 2 }}
-              >
-                Long ({filterCounts.long})
-              </Button>
-              <Button
-                size="small"
-                variant={filterType === 'SHORT' ? 'contained' : 'outlined'}
-                color="warning"
-                onClick={() => setFilterType('SHORT')}
-                sx={{ textTransform: 'none', fontWeight: 600, px: 1.25, py: 0.4, minWidth: 0, borderRadius: 2 }}
-              >
-                Short ({filterCounts.short})
-              </Button>
-              <Button
-                size="small"
-                variant={filterType === 'GAINERS' ? 'contained' : 'outlined'}
-                color="success"
-                onClick={() => setFilterType('GAINERS')}
-                sx={{ textTransform: 'none', fontWeight: 600, px: 1.25, py: 0.4, minWidth: 0, borderRadius: 2 }}
-              >
-                Gainers ({filterCounts.gainers})
-              </Button>
-              <Button
-                size="small"
-                variant={filterType === 'LOSERS' ? 'contained' : 'outlined'}
-                color="error"
-                onClick={() => setFilterType('LOSERS')}
-                sx={{ textTransform: 'none', fontWeight: 600, px: 1.25, py: 0.4, minWidth: 0, borderRadius: 2 }}
-              >
-                Losers ({filterCounts.losers})
-              </Button>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
+              <SegmentedTabs
+                ariaLabel="Portfolio position filters"
+                value={filterType}
+                onChange={setFilterType}
+                size="sm"
+                options={[
+                  { value: 'ALL', label: `All (${loading && !data ? '...' : filterCounts.all})`, color: 'primary' },
+                  { value: 'LONG', label: `Long (${filterCounts.long})`, color: 'info' },
+                  { value: 'SHORT', label: `Short (${filterCounts.short})`, color: 'purple' },
+                  { value: 'GAINERS', label: `Gainers (${filterCounts.gainers})`, color: 'success' },
+                  { value: 'LOSERS', label: `Losers (${filterCounts.losers})`, color: 'error' },
+                ]}
+              />
               <Button
                 size="small"
                 variant="outlined"
@@ -1740,40 +1709,20 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
             </Box>
 
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-              <ButtonGroup size="small" variant="outlined" sx={{ borderRadius: 2 }}>
-                <Button
-                  variant={closedTradesResult === 'all' ? 'contained' : 'outlined'}
-                  onClick={() => {
-                    setClosedTradesResult('all');
-                    setClosedTradesPage(0);
-                  }}
-                  sx={{ textTransform: 'none', fontWeight: 600 }}
-                >
-                  All
-                </Button>
-                <Button
-                  variant={closedTradesResult === 'win' ? 'contained' : 'outlined'}
-                  color="success"
-                  onClick={() => {
-                    setClosedTradesResult('win');
-                    setClosedTradesPage(0);
-                  }}
-                  sx={{ textTransform: 'none', fontWeight: 600 }}
-                >
-                  Wins
-                </Button>
-                <Button
-                  variant={closedTradesResult === 'loss' ? 'contained' : 'outlined'}
-                  color="error"
-                  onClick={() => {
-                    setClosedTradesResult('loss');
-                    setClosedTradesPage(0);
-                  }}
-                  sx={{ textTransform: 'none', fontWeight: 600 }}
-                >
-                  Losses
-                </Button>
-              </ButtonGroup>
+              <SegmentedTabs
+                ariaLabel="Closed trades result filter"
+                value={closedTradesResult}
+                size="sm"
+                onChange={(val) => {
+                  setClosedTradesResult(val);
+                  setClosedTradesPage(0);
+                }}
+                options={[
+                  { value: 'all', label: 'All', color: 'primary' },
+                  { value: 'win', label: 'Wins', color: 'success' },
+                  { value: 'loss', label: 'Losses', color: 'error' },
+                ]}
+              />
               <Button
                 size="small"
                 variant="outlined"
