@@ -56,7 +56,9 @@ def _parse_bar_timestamp_ny(raw_time: Any, is_daily: bool = False) -> Optional[d
         if len(text) == 10:
             dt = datetime.fromisoformat(f"{text}T16:00:00")
             return dt.replace(tzinfo=NY_TZ)
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if text.endswith(("Z", "z")):
+            text = f"{text[:-1]}+00:00"
+        dt = datetime.fromisoformat(text)
         if is_daily and dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.microsecond == 0:
             # Preserve feed calendar date for midnight daily bars so UTC midnight never shifts back a day in NY.
             return datetime(dt.year, dt.month, dt.day, 16, 0, 0, tzinfo=NY_TZ)

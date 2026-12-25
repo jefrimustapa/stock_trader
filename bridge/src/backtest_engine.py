@@ -461,6 +461,8 @@ def _resolve_sl_tp(rec: Dict[str, Any], entry_fill: float, cfg: BacktestConfig) 
     else:
         tp_price = round(entry_fill * (1.0 + cfg.tp_pct if pos_side == "LONG" else 1.0 - cfg.tp_pct), 4)
 
+    if sl_price <= 0.0 or tp_price <= 0.0:
+        raise ValueError(f"Resolved SL/TP must be positive, got sl={sl_price}, tp={tp_price}")
     return sl_price, tp_price
 
 
@@ -602,7 +604,8 @@ def _simulate_single_trade(
         if rec["trading_mode"] == "DAY" and cfg.interval != "day":
             bar_tod = bar_dt.timetz().replace(tzinfo=None)
             if bar_tod >= cfg.eod_cutoff:
-                raw_exit, exit_dt_ny, exit_reason = bar_close, bar_dt, "EOD_CUTOFF"
+                # Open-time keyed bars exit at bar_open so fills do not drift past eod_cutoff.
+                raw_exit, exit_dt_ny, exit_reason = bar_open, bar_dt, "EOD_CUTOFF"
                 break
 
     if raw_exit is None or exit_dt_ny is None:

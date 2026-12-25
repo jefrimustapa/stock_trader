@@ -335,6 +335,7 @@ class TestBacktestEngine(unittest.TestCase):
             res_default = run_backtest(db, cache, cfg)
             by_id = {t["ref_id"]: t for t in res_default["trades"]}
             self.assertEqual(by_id["od1"]["exit_reason"], "EOD_CUTOFF")
+            self.assertAlmostEqual(by_id["od1"]["exit_price"], round(103.0 * (1.0 - 0.0005), 4), places=4)
             self.assertEqual(by_id["os1"]["exit_reason"], "MARK_TO_MARKET")
             self.assertEqual(by_id["os1"]["holding_nights"], 2)
             self.assertGreater(by_id["os1"]["interest_fee"], 0.0)
