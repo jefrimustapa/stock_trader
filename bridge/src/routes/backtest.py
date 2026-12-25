@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from ..backtest_engine import BacktestConfig
-from ..backtest_store import MAX_FETCH_LIMIT, get_backtest_store
+from ..backtest_store import BacktestQueueFullError, MAX_FETCH_LIMIT, get_backtest_store
 from ..security import authenticate_request
 
 logger = logging.getLogger(__name__)
@@ -59,6 +59,13 @@ def start_backtest_run(
             default_quantity=req.default_quantity,
             starting_equity=req.starting_equity,
         )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    try:
         store = get_backtest_store()
         return store.submit_run(
             config=cfg,
@@ -66,9 +73,15 @@ def start_backtest_run(
             max_new_fetches=req.max_new_fetches,
             caller=caller,
         )
-    except ValueError as exc:
+    except BacktestQueueFullError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        logger.error("Backtest configuration/store error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 
@@ -99,7 +112,7 @@ def get_backtest_run_detail(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Backtest run '{run_id}' not found",
         )
-    run["caller"] = caller
+    run["viewer"] = caller
     return run
 
 

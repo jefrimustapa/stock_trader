@@ -90,7 +90,13 @@ class _FakeClient:
 
     def get_history_kline(self, symbol, interval, num, start_date, end_date):
         self.fetch_calls.append((symbol, interval, num, start_date, end_date))
-        return {"status": self._status, "candles": self._candles, "count": len(self._candles), "error": None if self._status == "OK" else "boom"}
+        return {
+            "status": self._status,
+            "candles": self._candles,
+            "count": len(self._candles),
+            "is_complete": self._status == "OK" and len(self._candles) < HISTORY_KLINE_PAGE_LIMIT,
+            "error": None if self._status == "OK" else "boom",
+        }
 
     def get_kline_quota(self):
         if self._quota_err:
@@ -148,6 +154,14 @@ class TestBacktestStoreAndApi(unittest.TestCase):
         self.assertEqual(res_ok["status"], "OK")
         self.assertTrue(res_ok["is_complete"])
 
+        # Missing explicit is_complete flag MUST fail closed (prevent partial pagination poisoning)
+        class _UnflaggedClient:
+            def get_history_kline(self, **kwargs):
+                return {"status": "OK", "candles": few, "count": 1, "error": None}
+
+        res_unflagged = build_opend_fetcher(_UnflaggedClient())("US.AAPL", "5m", "2026-12-22", "2026-12-22")
+        self.assertFalse(res_unflagged["is_complete"])
+
         capped = list(few) * HISTORY_KLINE_PAGE_LIMIT
         c_cap = _FakeClient(candles=capped, status="OK")
         res_cap = build_opend_fetcher(c_cap)("US.AAPL", "5m", "2026-12-22", "2026-12-22")
@@ -199,6 +213,16 @@ class TestBacktestStoreAndApi(unittest.TestCase):
                     )
                     self.assertEqual(api.get("/api/v1/backtest/runs?limit=101").status_code, 422)
                     self.assertEqual(api.get("/api/v1/backtest/runs?offset=-1").status_code, 422)
+                    self.assertEqual(
+                        api.post("/api/v1/backtest/run", json={"from_date": "2026-01-01", "to_date": "2026-12-22"}).status_code,
+                        422,
+                    )
+
+                    # Read-only cache-status must NOT create backtest_cache.sqlite when absent
+                    self.assertFalse(cache.exists())
+                    r_pre_cache = api.get("/api/v1/backtest/cache-status")
+                    self.assertEqual(r_pre_cache.status_code, 200)
+                    self.assertFalse(cache.exists())
 
                     # 3. Unknown run -> 404
                     self.assertEqual(api.get("/api/v1/backtest/runs/missing").status_code, 404)
@@ -241,9 +265,19 @@ class TestBacktestStoreAndApi(unittest.TestCase):
 
                     self.assertIsNotNone(detail)
                     self.assertEqual(detail["status"], "COMPLETED")
+                    self.assertEqual(detail["caller"], "qa-tester")
+                    self.assertEqual(detail["viewer"], "qa-tester")
                     self.assertEqual(detail["result"]["summary"]["executed_trades"], 1)
                     self.assertEqual(detail["result"]["trades"][0]["exit_reason"], "TAKE_PROFIT")
                     self.assertEqual(len(fake_client.fetch_calls), 1)
+
+                    # Viewer identity must NOT overwrite creator `caller`
+                    app.dependency_overrides[authenticate_request] = lambda: "other-viewer"
+                    r_cross = api.get(f"/api/v1/backtest/runs/{run_id}")
+                    self.assertEqual(r_cross.status_code, 200)
+                    self.assertEqual(r_cross.json()["caller"], "qa-tester")
+                    self.assertEqual(r_cross.json()["viewer"], "other-viewer")
+                    app.dependency_overrides[authenticate_request] = lambda: "qa-tester"
 
                     # Second run completes cleanly using cached bars
                     deadline = time.time() + 5.0
@@ -275,10 +309,24 @@ class TestBacktestStoreAndApi(unittest.TestCase):
                     self.assertEqual(r_cache_err.status_code, 200)
                     self.assertEqual(r_cache_err.json()["quota"]["status"], "UNAVAILABLE")
                     self.assertIsNone(r_cache_err.json()["quota"]["remain_quota"])
+                    self.assertNotIn("opend down", r_cache_err.json()["quota"]["error"])
 
                     # 8. Delete completed runs
                     self.assertEqual(api.delete(f"/api/v1/backtest/runs/{run_id}").status_code, 200)
                     self.assertEqual(api.get(f"/api/v1/backtest/runs/{run_id}").status_code, 404)
+
+                    # 9. Queue cap enforced (429 when active jobs >= MAX_ACTIVE_JOBS)
+                    conn_q = sqlite3.connect(str(runs))
+                    conn_q.executemany(
+                        "INSERT INTO backtest_runs (run_id, status, params_json, created_at) VALUES (?, 'RUNNING', '{}', '2026-12-22T00:00:00+00:00')",
+                        [("q-1",), ("q-2",), ("q-3",)],
+                    )
+                    conn_q.commit()
+                    conn_q.close()
+                    self.assertEqual(
+                        api.post("/api/v1/backtest/run", json={"from_date": "2026-12-22", "to_date": "2026-12-22"}).status_code,
+                        429,
+                    )
             finally:
                 store.shutdown()
 

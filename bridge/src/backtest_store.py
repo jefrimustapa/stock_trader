@@ -27,7 +27,13 @@ logger = logging.getLogger(__name__)
 
 HISTORY_KLINE_PAGE_LIMIT = 1000
 MAX_FETCH_LIMIT = 50
+MAX_ACTIVE_JOBS = 3
+MAX_DATE_RANGE_DAYS = 90
 ACTIVE_STATUSES = ("PENDING", "RUNNING")
+
+
+class BacktestQueueFullError(RuntimeError):
+    """Raised when active (PENDING/RUNNING) backtest jobs hit MAX_ACTIVE_JOBS."""
 
 
 def _assert_store_paths_distinct(
@@ -94,7 +100,14 @@ def build_opend_fetcher(client: Any) -> Callable[[str, str, str, str], Dict[str,
                 "is_complete": False,
                 "error": f"Non-sequence candles returned: {type(candles).__name__}",
             }
-        is_complete = len(candles) < HISTORY_KLINE_PAGE_LIMIT and not bool(resp.get("truncated"))
+        # MoomooClient.get_history_kline() can break mid-pagination on error without
+        # setting `truncated`, so require an explicit `is_complete=True` flag from the
+        # upstream payload before allowing BacktestKlineCache to permanently cache the range.
+        is_complete = (
+            resp.get("is_complete") is True
+            and len(candles) < HISTORY_KLINE_PAGE_LIMIT
+            and not bool(resp.get("truncated"))
+        )
         return {
             "status": "OK",
             "candles": list(candles),
@@ -202,6 +215,11 @@ class BacktestRunStore:
             or max_new_fetches > MAX_FETCH_LIMIT
         ):
             raise ValueError(f"max_new_fetches must be an integer in [0, {MAX_FETCH_LIMIT}], got {max_new_fetches!r}")
+        span_days = (
+            datetime.fromisoformat(config.to_date).date() - datetime.fromisoformat(config.from_date).date()
+        ).days
+        if span_days > MAX_DATE_RANGE_DAYS:
+            raise ValueError(f"Date range ({span_days} days) exceeds maximum allowed ({MAX_DATE_RANGE_DAYS} days)")
         _assert_store_paths_distinct(self.source_db_path, self.cache_db_path, self.runs_db_path)
 
         run_id = f"bt-{uuid.uuid4().hex[:12]}"
@@ -211,24 +229,54 @@ class BacktestRunStore:
 
         conn = self._connect()
         try:
-            with conn:
-                conn.execute(
-                    """
-                    INSERT INTO backtest_runs (run_id, status, params_json, caller, created_at)
-                    VALUES (?, 'PENDING', ?, ?, ?)
-                    """,
-                    (run_id, params_json, str(caller or ""), created_at),
+            conn.execute("BEGIN IMMEDIATE")
+            active_count = int(
+                conn.execute("SELECT COUNT(*) FROM backtest_runs WHERE status IN ('PENDING', 'RUNNING')").fetchone()[0]
+            )
+            if active_count >= MAX_ACTIVE_JOBS:
+                conn.rollback()
+                raise BacktestQueueFullError(
+                    f"Backtest queue full ({active_count}/{MAX_ACTIVE_JOBS} active jobs)"
                 )
+            conn.execute(
+                """
+                INSERT INTO backtest_runs (run_id, status, params_json, caller, created_at)
+                VALUES (?, 'PENDING', ?, ?, ?)
+                """,
+                (run_id, params_json, str(caller or ""), created_at),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
-        self._executor.submit(
-            self._execute_job,
-            run_id,
-            config,
-            allow_fetch,
-            max_new_fetches,
-        )
+        try:
+            self._executor.submit(
+                self._execute_job,
+                run_id,
+                config,
+                allow_fetch,
+                max_new_fetches,
+            )
+        except Exception as exc:
+            logger.error("Failed to enqueue backtest run %s: %s", run_id, exc)
+            failed_at = datetime.now(timezone.utc).isoformat()
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE backtest_runs
+                        SET status = 'FAILED', error = 'Failed to enqueue job', finished_at = ?
+                        WHERE run_id = ?
+                        """,
+                        (failed_at, run_id),
+                    )
+            finally:
+                conn.close()
+            raise RuntimeError("Backtest executor unavailable") from exc
         return {
             "run_id": run_id,
             "status": "PENDING",
@@ -411,7 +459,28 @@ class BacktestRunStore:
             conn.close()
 
     def cache_status(self) -> Dict[str, Any]:
-        cache_stats = BacktestKlineCache(cache_db_path=self.cache_db_path, allow_fetch=False).stats()
+        # Strictly read-only: never create or run DDL on backtest_cache.sqlite during a GET.
+        total_bars = 0
+        total_ranges = 0
+        if self.cache_db_path.is_file():
+            uri = f"{self.cache_db_path.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+            try:
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "kline_bars" in tables:
+                    total_bars = int(conn.execute("SELECT COUNT(*) FROM kline_bars").fetchone()[0])
+                if "fetch_log" in tables:
+                    total_ranges = int(conn.execute("SELECT COUNT(*) FROM fetch_log").fetchone()[0])
+            except Exception as exc:
+                logger.warning("Failed to read backtest cache stats: %s", exc)
+            finally:
+                conn.close()
+
+        cache_stats = {
+            "cache_db_path": str(self.cache_db_path),
+            "total_bars": total_bars,
+            "total_ranges": total_ranges,
+        }
         quota: Dict[str, Any]
         try:
             client = self._client_provider()
@@ -422,7 +491,7 @@ class BacktestRunStore:
                     "connected": bool(raw_quota.get("connected", False)),
                     "used_quota": raw_quota.get("used_quota"),
                     "remain_quota": raw_quota.get("remain_quota"),
-                    "error": raw_quota.get("error"),
+                    "error": "OpenD quota unavailable" if raw_quota.get("error") else None,
                 }
             else:
                 quota = {
@@ -430,7 +499,7 @@ class BacktestRunStore:
                     "connected": False,
                     "used_quota": None,
                     "remain_quota": None,
-                    "error": "Invalid quota response",
+                    "error": "OpenD quota unavailable",
                 }
         except Exception as exc:
             logger.warning("Failed to read OpenD K-line quota for cache-status: %s", exc)
@@ -439,12 +508,12 @@ class BacktestRunStore:
                 "connected": False,
                 "used_quota": None,
                 "remain_quota": None,
-                "error": str(exc),
+                "error": "OpenD quota unavailable",
             }
         return {"cache": cache_stats, "quota": quota}
 
-    def shutdown(self, wait: bool = True) -> None:
-        self._executor.shutdown(wait=wait)
+    def shutdown(self, wait: bool = False, cancel_futures: bool = True) -> None:
+        self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
 
 
 _store_lock = threading.Lock()
@@ -464,3 +533,11 @@ def get_backtest_store() -> BacktestRunStore:
                 cache_db_path=shared / "backtest_cache.sqlite",
             )
     return _store_instance
+
+
+def shutdown_backtest_store() -> None:
+    global _store_instance
+    with _store_lock:
+        if _store_instance is not None:
+            _store_instance.shutdown(wait=False, cancel_futures=True)
+            _store_instance = None

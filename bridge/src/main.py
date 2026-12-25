@@ -257,6 +257,11 @@ async def lifespan(app: FastAPI):
 
     app.state.ready = False
     logger.info("Shutting down Bridge L4 Service...")
+    try:
+        from .backtest_store import shutdown_backtest_store
+        shutdown_backtest_store()
+    except Exception:
+        pass
     reconciler.stop()
     heartbeat_task.cancel()
     reconcile_task.cancel()
