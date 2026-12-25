@@ -469,7 +469,7 @@ function PeriodPnlBarChart({ series, isDark, isMonthly = false, onSelectDate }) 
       });
     });
 
-    if (onSelectDate && !isMonthly) {
+    if (onSelectDate && !derivedIsMonthly) {
       chart.subscribeClick((param) => {
         if (!param || param.time === undefined) return;
         const meta = byTime.get(param.time);
@@ -791,8 +791,18 @@ function DimensionBreakdownCard({ title, items, tokens, testId, onRowClick, acti
                       key={row.key}
                       hover
                       selected={Boolean(isActive)}
+                      tabIndex={onRowClick ? 0 : undefined}
                       onClick={() => onRowClick && onRowClick(row.key)}
-                      sx={{ cursor: onRowClick ? 'pointer' : 'default' }}
+                      onKeyDown={(e) => {
+                        if (onRowClick && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          onRowClick(row.key);
+                        }
+                      }}
+                      sx={{
+                        cursor: onRowClick ? 'pointer' : 'default',
+                        '&:focus-visible': { outline: `2px solid ${tokens.primary.main}`, outlineOffset: -2 },
+                      }}
                     >
                       <TableCell sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{row.key}</TableCell>
                       <TableCell align="right" sx={TABULAR_NUMS_SX}>{row.tradesCount}</TableCell>
@@ -2119,8 +2129,18 @@ export function AnalyticsPage() {
                           <TableRow
                             key={trade.id || idx}
                             hover
+                            tabIndex={0}
                             onClick={() => setSelectedTrade(trade)}
-                            sx={{ cursor: 'pointer' }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedTrade(trade);
+                              }
+                            }}
+                            sx={{
+                              cursor: 'pointer',
+                              '&:focus-visible': { outline: `2px solid ${tokens.primary.main}`, outlineOffset: -2 },
+                            }}
                             data-testid={`ledger-row-${trade.id || idx}`}
                           >
                             <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatDateTime(trade.exit_date || trade.entry_date)}</TableCell>
