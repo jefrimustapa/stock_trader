@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Box,
   Grid,
@@ -34,7 +34,16 @@ import FilterAltOffIcon from '@mui/icons-material/FilterAltOff';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
-import { createChart, AreaSeries, ColorType, CrosshairMode } from 'lightweight-charts';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  ReferenceLine,
+  Tooltip as RechartsTooltip,
+} from 'recharts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens, sneatTokens } from '../theme';
 import SegmentedTabs from '../components/SegmentedTabs';
@@ -99,67 +108,56 @@ function formatDateTime(iso) {
   return `${formatted} ET`;
 }
 
+function formatShortDate(dateStr) {
+  if (!dateStr) return '';
+  const parts = String(dateStr).split('-');
+  if (parts.length !== 3) return String(dateStr);
+  const d = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])));
+  if (Number.isNaN(d.getTime())) return String(dateStr);
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+function EquityCurveTooltip({ active, payload, tokens }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const pt = payload[0]?.payload;
+  if (!pt) return null;
+  const cumPos = pt.value >= 0;
+  const tradePos = (pt.tradePnl ?? 0) >= 0;
+
+  return (
+    <Box
+      sx={{
+        bgcolor: tokens.surface.elevated,
+        border: `1px solid ${tokens.surface.border}`,
+        borderRadius: 1.5,
+        px: 1.5,
+        py: 1,
+        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
+      }}
+    >
+      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.25 }}>
+        {formatShortDate(pt.dateLabel) || pt.dateLabel || '-'}
+        {pt.symbol ? ` • ${pt.symbol}` : ''}
+      </Typography>
+      <Typography
+        variant="body2"
+        sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, color: cumPos ? tokens.success.main : tokens.error.main }}
+      >
+        Cumulative: {formatUsd(pt.value, true)}
+      </Typography>
+      {pt.tradePnl !== undefined && (
+        <Typography
+          variant="caption"
+          sx={{ ...TABULAR_NUMS_SX, fontWeight: 600, color: tradePos ? tokens.success.main : tokens.error.main }}
+        >
+          Trade P/L: {formatUsd(pt.tradePnl, true)}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
 function EquityCurveChart({ data, isDark }) {
-  const containerRef = useRef(null);
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || !data || data.length === 0) return;
-
-    const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
-    const chart = createChart(el, {
-      width: el.clientWidth || 500,
-      height: 260,
-      layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: tokens.surface.textSecondary,
-      },
-      grid: {
-        vertLines: { color: isDark ? 'rgba(42, 45, 53, 0.7)' : 'rgba(229, 231, 235, 0.8)' },
-        horzLines: { color: isDark ? 'rgba(42, 45, 53, 0.7)' : 'rgba(229, 231, 235, 0.8)' },
-      },
-      crosshair: {
-        mode: CrosshairMode.Normal,
-        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
-        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
-      },
-      rightPriceScale: { borderVisible: false },
-      timeScale: { borderVisible: false, timeVisible: true },
-    });
-
-    const lastVal = data[data.length - 1]?.value ?? 0;
-    const isPositive = lastVal >= 0;
-    const lineColor = isPositive ? tokens.success.main : tokens.error.main;
-
-    const series = chart.addSeries(AreaSeries, {
-      lineColor,
-      topColor: isPositive
-        ? (isDark ? 'rgba(0, 192, 135, 0.32)' : 'rgba(0, 184, 124, 0.28)')
-        : (isDark ? 'rgba(246, 70, 93, 0.32)' : 'rgba(230, 57, 80, 0.28)'),
-      bottomColor: isPositive
-        ? (isDark ? 'rgba(0, 192, 135, 0.02)' : 'rgba(0, 184, 124, 0.02)')
-        : (isDark ? 'rgba(246, 70, 93, 0.02)' : 'rgba(230, 57, 80, 0.02)'),
-      lineWidth: 2,
-    });
-
-    series.setData(data.map((d) => ({ time: d.time, value: d.value })));
-    chart.timeScale().fitContent();
-
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.contentRect.width > 0) {
-          chart.applyOptions({ width: entry.contentRect.width });
-        }
-      }
-    });
-    ro.observe(el);
-
-    return () => {
-      ro.disconnect();
-      chart.remove();
-    };
-  }, [data, isDark]);
-
   if (!data || data.length === 0) {
     return (
       <Box sx={{ height: 260, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -170,7 +168,72 @@ function EquityCurveChart({ data, isDark }) {
     );
   }
 
-  return <Box ref={containerRef} sx={{ width: '100%', height: 260 }} />;
+  const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
+  const lastVal = data[data.length - 1]?.value ?? 0;
+  const isPositive = lastVal >= 0;
+  const lineColor = isPositive ? tokens.success.main : tokens.error.main;
+  const gradientId = isPositive ? 'equityPosGrad' : 'equityNegGrad';
+  const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(17, 24, 39, 0.08)';
+  const chartData = data.map((d, idx) => ({
+    ...d,
+    idx,
+    shortLabel: formatShortDate(d.dateLabel),
+  }));
+
+  return (
+    <Box sx={{ width: '100%', height: 260, ...TABULAR_NUMS_SX }}>
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={chartData} margin={{ top: 12, right: 12, left: 4, bottom: 4 }}>
+          <defs>
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor={lineColor} stopOpacity={isDark ? 0.34 : 0.28} />
+              <stop offset="95%" stopColor={lineColor} stopOpacity={0.02} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid stroke={gridColor} strokeDasharray="3 3" vertical={false} />
+          <XAxis
+            dataKey="idx"
+            tickFormatter={(i) => chartData[i]?.shortLabel || ''}
+            tick={{ fill: tokens.surface.textSecondary, fontSize: 11 }}
+            axisLine={{ stroke: tokens.surface.border }}
+            tickLine={false}
+            minTickGap={32}
+          />
+          <YAxis
+            width={74}
+            tickFormatter={(v) => {
+              const num = Number(v || 0);
+              if (!Number.isFinite(num)) return '$0';
+              const sign = num < 0 ? '-' : '';
+              return `${sign}$${Math.abs(num).toLocaleString('en-US', {
+                maximumFractionDigits: Math.abs(num) >= 100 ? 0 : 2,
+              })}`;
+            }}
+            tick={{ fill: tokens.surface.textSecondary, fontSize: 11 }}
+            axisLine={false}
+            tickLine={false}
+            domain={[(min) => Math.min(min, 0), (max) => Math.max(max, 0)]}
+          />
+          <ReferenceLine y={0} stroke={isDark ? 'rgba(255,255,255,0.28)' : 'rgba(17,24,39,0.28)'} strokeDasharray="4 4" />
+          <RechartsTooltip
+            content={<EquityCurveTooltip tokens={tokens} />}
+            cursor={{ stroke: 'rgba(255, 107, 0, 0.55)', strokeWidth: 1, strokeDasharray: '3 3' }}
+          />
+          <Area
+            type="monotone"
+            dataKey="value"
+            baseValue={0}
+            stroke={lineColor}
+            strokeWidth={2}
+            fill={`url(#${gradientId})`}
+            dot={chartData.length <= 2 ? { r: 3, fill: lineColor } : false}
+            activeDot={{ r: 4, fill: lineColor, stroke: tokens.surface.card, strokeWidth: 2 }}
+            isAnimationActive={false}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </Box>
+  );
 }
 
 function PeriodPnlBarChart({ series, isDark }) {
