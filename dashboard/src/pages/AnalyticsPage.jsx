@@ -772,7 +772,14 @@ function DimensionBreakdownCard({ title, items, tokens, testId, onRowClick, acti
           </Typography>
         ) : (
           <TableContainer sx={{ overflowX: 'auto' }}>
-            <Table size="small" sx={{ '& .MuiTableCell-root': { px: 0.5, py: 0.75, fontSize: '0.74rem' } }}>
+            <Table
+              size="small"
+              sx={{
+                '& .MuiTableCell-root': { px: 0.5, py: 0.75, fontSize: '0.74rem' },
+                '& .MuiTableCell-root:first-child': { pl: 2 },
+                '& .MuiTableCell-root:last-child': { pr: 2 },
+              }}
+            >
               <TableHead>
                 <TableRow>
                   <TableCell sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>Group</TableCell>
@@ -2077,7 +2084,14 @@ export function AnalyticsPage() {
                 </Box>
               </CardContent>
               <TableContainer sx={{ overflowX: 'auto' }}>
-                <Table size="small" sx={{ '& .MuiTableCell-root': { px: 1, py: 0.9, fontSize: '0.78rem' } }}>
+                <Table
+                  size="small"
+                  sx={{
+                    '& .MuiTableCell-root': { px: 1, py: 0.9, fontSize: '0.78rem' },
+                    '& .MuiTableCell-root:first-child': { pl: 2 },
+                    '& .MuiTableCell-root:last-child': { pr: 2 },
+                  }}
+                >
                   <TableHead>
                     <TableRow>
                       {[
