@@ -99,9 +99,9 @@ async function runSuite() {
     assertCheck('Card Haziq: Portfolio & Strategy Lead present', pageText.includes('Haziq') && pageText.includes('Portfolio'));
     assertCheck('Card Haziq: Displays composite score S_total and position sizing', pageText.includes('Skor Komposit S_total') || pageText.includes('S_total'));
 
-    // 7. Verify Danial card & 8 Hard Rules
+    // 7. Verify Danial card & Danial Risk Audit
     assertCheck('Card Danial: Risk & Compliance Officer present', pageText.includes('Danial') && pageText.includes('Risk'));
-    assertCheck('Card Danial: Matriks 8 Hard Rules present', pageText.includes('Semakan 8 Hard Rules') || pageText.includes('Rule 1'));
+    assertCheck('Card Danial: Danial Risk Audit Matrix present', pageText.includes('Danial Risk Audit Matrix') || pageText.includes('Rule 1'));
     assertCheck('Card Danial: Rule 8 OpenD / Kill-switch verified', pageText.includes('Rule 8'));
 
     // 8. Verify simulation action button

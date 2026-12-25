@@ -48,7 +48,7 @@ class TestOrdersAuditTrailBVA(unittest.TestCase):
                     order_id, client_order_id
                 ) VALUES 
                 ('CYC_101', 'US.NVDA', '2026-11-27 10:00:00', 'L4_DISPATCH', 'APPROVED_FOR_EXECUTION',
-                 '{"score": 88.0, "rsi": 54}', '{"sentiment_score": 75}', '{"passed": true, "composite_score": 88.5, "trading_mode": "DAY", "rationale": "Strong momentum breakout"}', '{"passed": true, "notes": "Approved 8 hard rules"}',
+                 '{"score": 88.0, "rsi": 54}', '{"sentiment_score": 75}', '{"passed": true, "composite_score": 88.5, "trading_mode": "DAY", "rationale": "Strong momentum breakout"}', '{"passed": true, "notes": "Approved Danial Risk Audit"}',
                  'ORD_NVDA_01', 'CLI_NVDA_01'),
                 ('CYC_102', 'US.TSLA', '2026-11-27 10:15:00', 'L4_DISPATCH', 'APPROVED_FOR_EXECUTION',
                  '{"score": 82.0}', '{"sentiment_score": 60}', '{"passed": true, "composite_score": 83.0, "trading_mode": "DAY", "rationale": "Bull flag consolidation"}', '{"passed": true}',

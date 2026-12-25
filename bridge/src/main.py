@@ -254,7 +254,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="US Stock Analyst & Trader - REST Bridge L4",
     version="1.0.0",
-    description="Deterministic REST Bridge enforcing 8 Hard Rules and relaying commands to OpenD",
+    description="Deterministic REST Bridge enforcing Danial Risk Audit checks and relaying commands to OpenD",
     lifespan=lifespan
 )
 

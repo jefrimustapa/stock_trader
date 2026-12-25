@@ -63,7 +63,7 @@ const TARGET_URL = process.env.TARGET_URL || 'https://hom717-stock-trader-beta.j
               tariq: { passed: true, s_tech: 78.5, reason: 'Strong momentum' },
               nawwar: { passed: true, s_sent: 72.0, reason: 'Positive news' },
               haziq: { passed: true, action: 'BUY', qty: 10, reason: 'Entry setup' },
-              danial: { passed: true, rule_checks: [], notes: 'Passed all 8 Hard Rules.' },
+              danial: { passed: true, rule_checks: [], notes: 'Passed Danial Risk Audit.' },
             },
           ],
       orders: [

@@ -107,7 +107,7 @@ def submit_trade(
     caller: str = Depends(authenticate_request)
 ):
     """
-    Evaluates order against 8 Hard Rules before dispatching to OpenD gateway.
+    Evaluates order against Danial Risk Audit checks before dispatching to OpenD gateway.
     Integrity Guarantee: Account equity is NEVER accepted as a client parameter;
     it is fetched strictly from the verified broker baseline/OpenD.
     """
@@ -250,7 +250,7 @@ def submit_trade(
         market_price=market_price,
         stop_loss_price=order.stop_loss_price,
         opend_status=opend_status,
-        message=f"Order verified against 8 Hard Rules and recorded. OpenD Status: {opend_status}."
+        message=f"Order verified against Danial Risk Audit and recorded. OpenD Status: {opend_status}."
     )
 
 

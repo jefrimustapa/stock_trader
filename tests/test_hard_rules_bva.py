@@ -17,7 +17,7 @@ NY_TZ = ZoneInfo("America/New_York")
 
 class TestHardRulesBVA(unittest.TestCase):
     """
-    Boundary Value Analysis (BVA) test suite for the 8 deterministic Hard Rules.
+    Boundary Value Analysis (BVA) test suite for the Danial Risk Audit checks.
     SDLC Checklist #3a: 100% Boundary and branch coverage.
     """
 

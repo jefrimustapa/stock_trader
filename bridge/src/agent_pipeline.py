@@ -4,7 +4,7 @@ Enforces multi-tier agent decision architecture:
 - L0: Screener Watchlist (Dual-lane: Momentum & Setup)
 - L1: Tariq (Technical) & Nawwar (Sentiment & Macro)
 - L2: Haziq (Portfolio & Strategy Lead - Synthesis & Sizing)
-- L3: Danial (Risk & Compliance Officer - 8 Hard Rules Gatekeeper)
+- L3: Danial (Risk & Compliance Officer - Danial Risk Audit Gatekeeper)
 - L4: Execution to Moomoo OpenD Paper Trading (MOOMOO_TRD_ENV=SIMULATE)
 """
 
@@ -2952,7 +2952,7 @@ class AgentPipeline:
         }
 
     # =========================================================================
-    # L3: Danial (Risk & Compliance Gatekeeper - 8 Hard Rules)
+    # L3: Danial (Risk & Compliance Gatekeeper - Danial Risk Audit)
     # =========================================================================
     def evaluate_danial_compliance(
         self,
@@ -2966,7 +2966,8 @@ class AgentPipeline:
         new_stock_buying_limit: Optional[float] = None
     ) -> Dict[str, Any]:
         """
-        Danial audits the candidate order strictly against the 8 Hard Rules:
+        Danial audits the candidate order against the Danial Risk Audit checks
+        (14 mandatory + 2 conditional checks):
         1. Risk <= BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT (single source of truth)
         2. Daily drawdown <= 5.0% circuit breaker
         3. PDT guard (< $25k, max 3 day trades; SWING multi-day overnight holding exempt)
@@ -2975,6 +2976,14 @@ class AgentPipeline:
         6. Market time window: OpenD session schedule (full-day DAY [09:45 - 14:45 NY], SWING [09:30 - 16:00 NY])
         7. Idempotency key (UUIDv4)
         8. Manual kill switch & OpenD alive
+        9. Active position control (avoid duplicate buys)
+        10. Max concurrent positions (tradable only, auto-adjusted by buying ceiling)
+        11. Single-counter exposure cap (combined exposure)
+        12. Combined symbol risk <= allowed % (conditional: scale-in / existing position)
+        13. Post-exit cooldown
+        14. Fee-drag & minimum notional gate
+        15. Dynamic portfolio buying ceiling (conditional: when buying limit is set)
+        16. Pause mode control (pause new buys)
         """
         mode = _resolve_effective_mode(trading_mode, candidate)
         time_in_force = "GTC" if mode == "SWING" else "DAY"
@@ -3370,6 +3379,8 @@ class AgentPipeline:
             all_passed = False
             rejection_reason = "REJECT: New buys paused by user (Watch Mode Only)"
 
+        passed_count = sum(1 for rc in rule_checks if rc.get("passed") is True)
+        total_count = len(rule_checks)
         order_dict = order.model_dump()
         if raw_quantity <= 0:
             order_dict["quantity"] = 0
@@ -3387,7 +3398,7 @@ class AgentPipeline:
             "order_request": order_dict,
             "rule_checks": rule_checks,
             "notes": (
-                f"[{mode} | {time_in_force}] Danial Audit: {'PASSED 8/8 risk rules & unique position guard' if all_passed else 'REJECTED - ' + rejection_reason}."
+                f"[{mode} | {time_in_force}] Danial Risk Audit: {'PASSED ' + f'{passed_count}/{total_count} checks' if all_passed else 'REJECTED - ' + rejection_reason}."
             )
         }
 

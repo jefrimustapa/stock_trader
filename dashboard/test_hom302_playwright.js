@@ -225,9 +225,9 @@ async function runSuite() {
     assertCheck('Card Haziq shows threshold comparison (Ambang: >= 65.0)', agentsBodyText.includes('Ambang: ≥ 65.0'));
     assertCheck('Card Haziq shows Asas Modal Efektif', agentsBodyText.includes('Asas Modal Efektif'));
 
-    // 7. Verify Danial deliberation: 8 Hard Rules matrix
+    // 7. Verify Danial deliberation: Danial Risk Audit Matrix
     assertCheck('Card Danial present', agentsBodyText.includes('Danial'));
-    assertCheck('Card Danial shows 8 Hard Rules matrix', agentsBodyText.includes('Semakan 8 Hard Rules'));
+    assertCheck('Card Danial shows Danial Risk Audit matrix', agentsBodyText.includes('Danial Risk Audit Matrix'));
 
     // Screenshot Agents Desktop
     const agentsDesktopShot = path.join(QA_DIR, 'hom302-agents-desktop.png');

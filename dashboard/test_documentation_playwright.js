@@ -94,7 +94,7 @@ const TARGET_URL = process.env.TARGET_URL || 'https://hom-722-stocktrader-beta.j
     assert.strictEqual(restoredCount, 9, `Expected 9 topics restored after clear, got ${restoredCount}`);
     console.log('  PASS: Desktop search empty state and clear button restored all 9 topics');
 
-    // Check Rule 8 Kill Switch content
+    // Check Danial Risk Audit & Emergency Kill Switch content
     await page.click('#doc-topic-trading-hard-rules');
     await page.waitForFunction(
       () => document.querySelector('#doc-active-title')?.textContent?.trim() === 'Trading & Hard Rules',
@@ -102,8 +102,9 @@ const TARGET_URL = process.env.TARGET_URL || 'https://hom-722-stocktrader-beta.j
       { timeout: 5000 }
     );
     const rulesBody = await page.textContent('body');
-    assert.ok(rulesBody.includes('Emergency Kill Switch'), 'Missing Rule 8 Emergency Kill Switch');
-    console.log('  PASS: Rule 8 Emergency Kill Switch verified');
+    assert.ok(rulesBody.includes('Danial Risk Audit'), 'Missing Danial Risk Audit heading');
+    assert.ok(rulesBody.includes('Emergency Kill Switch'), 'Missing Emergency Kill Switch check');
+    console.log('  PASS: Danial Risk Audit & Emergency Kill Switch verified');
 
     // Screenshot 1: Desktop (current theme)
     await page.click('#doc-topic-system-overview');

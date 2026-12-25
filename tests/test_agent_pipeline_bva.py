@@ -5,7 +5,7 @@ Covers SDLC Step 3:
 - BVA for Tariq S_tech thresholds and fail-fast gates
 - BVA for Haziq composite score S_total = 0.65*S_tech + 0.35*S_sent_norm and entry gate
 - BVA for Haziq position sizing (1.5% equity risk, 20% equity cap, ATR-14 SL & TP1 1:1.5 R:R)
-- BVA & Branch coverage for Danial 8 Hard Rules gatekeeper
+- BVA & Branch coverage for Danial Risk Audit gatekeeper
 - Mutation testing: 5 manual mutants verified and killed
 """
 
@@ -200,8 +200,34 @@ class TestAgentPipelineBVA(unittest.TestCase):
         self.assertIn("SL Break-Even", res["thesis"])
 
     # =========================================================================
-    # 4. Danial 8 Hard Rules Gatekeeper
+    # 4. Danial Risk Audit Gatekeeper
     # =========================================================================
+    def test_danial_notes_reports_dynamic_check_count(self):
+        """Regression: Danial audit notes must report dynamic passed/total count (not hardcoded 8/8)."""
+        now_ny = datetime(2026, 11, 16, 10, 30, tzinfo=NY_TZ)
+        equity = 100000.0
+        cand_base = {"symbol": "US.PASS", "price": 50.0, "adv_20": 1000000.0}
+        haziq = {"entry_price": 50.0, "stop_loss_price": 49.0, "take_profit_price": 54.0, "allocated_shares": 10, "risk_per_trade_pct": 0.5}
+
+        # Case A: Standard 14 mandatory checks (no conditional checks)
+        audit_14 = self.pipeline.evaluate_danial_compliance(
+            cand_base, haziq, equity, now_ny, mock_market_window=True, force_simulation=True
+        )
+        self.assertTrue(audit_14["passed"], f"Expected 14/14 pass, got rejection: {audit_14['rejection_reason']}")
+        self.assertEqual(len(audit_14["rule_checks"]), 14)
+        self.assertNotIn("8/8", audit_14["notes"])
+        self.assertIn("Danial Risk Audit: PASSED 14/14 checks", audit_14["notes"])
+
+        # Case B: All 16 checks active (14 mandatory + 2 conditional: scale-in + buying limit)
+        cand_16 = {**cand_base, "allow_scale_in": True}
+        audit_16 = self.pipeline.evaluate_danial_compliance(
+            cand_16, haziq, equity, now_ny, mock_market_window=True, force_simulation=True, new_stock_buying_limit=10000.0
+        )
+        self.assertTrue(audit_16["passed"], f"Expected 16/16 pass, got rejection: {audit_16['rejection_reason']}")
+        self.assertEqual(len(audit_16["rule_checks"]), 16)
+        self.assertNotIn("8/8", audit_16["notes"])
+        self.assertIn("Danial Risk Audit: PASSED 16/16 checks", audit_16["notes"])
+
     def test_danial_compliance_penny_stock_boundary(self):
         """Rule 4: Price >= $5.00. Boundary at $4.99 (reject) vs $5.00 (accept)."""
         now_ny = datetime(2026, 11, 16, 10, 30, tzinfo=NY_TZ)
