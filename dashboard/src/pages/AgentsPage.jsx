@@ -2736,7 +2736,16 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
           ) : paginatedOrders.length > 0 ? (
             <>
               <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, maxWidth: '100%', overflowX: 'auto' }}>
-                <Table size="small" sx={{ fontVariantNumeric: 'tabular-nums', '& th, & td': { px: 0.9 } }}>
+                <Table
+                  size="small"
+                  sx={{
+                    fontVariantNumeric: 'tabular-nums',
+                    '& th, & td': { px: 0.9 },
+                    '& th:first-child, & td:first-child': { pl: 2 },
+                    '& th:nth-child(2), & td:nth-child(2)': { pl: 2 },
+                    '& th:last-child, & td:last-child': { pr: 2 },
+                  }}
+                >
                   <TableHead sx={{ bgcolor: 'action.hover' }}>
                     <TableRow>
                       <TableCell sx={{ fontWeight: 700, minWidth: 86, whiteSpace: 'nowrap' }}>

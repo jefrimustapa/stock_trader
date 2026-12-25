@@ -979,6 +979,8 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 sx={{
                   '& th, & td': { px: 0.6, py: 0.85, fontSize: '0.73rem' },
                   '& th': { fontSize: '0.63rem', lineHeight: 1.2 },
+                  '& th:first-child, & td:first-child': { pl: 2 },
+                  '& th:last-child, & td:last-child': { pr: 2 },
                   '& .MuiTableSortLabel-icon': { fontSize: 13, ml: 0.2 },
                 }}
               >
@@ -1833,6 +1835,8 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                   sx={{
                     '& th, & td': { px: 0.65, py: 0.85, fontSize: '0.73rem' },
                     '& th': { fontSize: '0.64rem', lineHeight: 1.2, whiteSpace: 'normal' },
+                    '& th:first-child, & td:first-child': { pl: 2 },
+                    '& th:last-child, & td:last-child': { pr: 2 },
                   }}
                 >
                   <TableHead>
