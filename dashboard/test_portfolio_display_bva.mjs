@@ -71,7 +71,9 @@ assert.strictEqual(formatMarketPrice(-10), '-');
 assert.strictEqual(formatMarketPrice(NaN), '-');
 assert.strictEqual(formatMarketPrice(0.005), '$0.01');
 assert.strictEqual(formatMarketPrice(185.432), '$185.43');
-console.log('[PASS] formatMarketPrice BVA (9/9)');
+assert.strictEqual(formatMarketPrice(1234.5), '$1,234.50');
+assert.strictEqual(formatMarketPrice(1234.5, false), '$1234.50');
+console.log('[PASS] formatMarketPrice BVA (11/11)');
 
 // 5. Active / Short classification & exposure / allocation
 const samplePositions = [

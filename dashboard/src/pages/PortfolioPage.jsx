@@ -1151,7 +1151,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                   ) : (
                     filteredPositions.map((pos) => {
                       const isShort = isShortPosition(pos);
-                      const absQty = pos.abs_qty !== undefined ? safeNumber(pos.abs_qty) : Math.abs(safeNumber(pos.qty));
+                      const absQty = isValidNumber(pos.abs_qty) ? safeNumber(pos.abs_qty) : Math.abs(safeNumber(pos.qty));
                       const totalCost = Math.abs(safeNumber(pos.total_cost, 0));
                       const marketValue = Math.abs(safeNumber(pos.market_value, 0));
                       const grossPl = safeNumber(pos.unrealized_pl, 0);
@@ -1249,7 +1249,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                                   />
                                 )}
                               </Box>
-                              {pos.can_sell_qty !== undefined && pos.can_sell_qty !== pos.qty && (
+                              {isValidNumber(pos.can_sell_qty) && safeNumber(pos.can_sell_qty) !== safeNumber(pos.qty) && (
                                 <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
                                   Available: {Math.abs(safeNumber(pos.can_sell_qty, 0)).toLocaleString('en-US')}
                                 </Typography>
@@ -1400,7 +1400,11 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                         sx={{
                           fontFamily: 'monospace',
                           whiteSpace: 'nowrap',
-                          color: filteredTotals.totalTodayPl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                          color: filteredTotals.totalTodayPl === 0
+                            ? 'text.secondary'
+                            : filteredTotals.totalTodayPl > 0
+                            ? sneatTokens.success.main
+                            : sneatTokens.error.main,
                         }}
                       >
                         {formatPortfolioCurrency(filteredTotals.totalTodayPl, true)}
@@ -1454,7 +1458,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
             ) : (
               filteredPositions.map((pos) => {
                 const isShort = isShortPosition(pos);
-                const absQty = pos.abs_qty !== undefined ? safeNumber(pos.abs_qty) : Math.abs(safeNumber(pos.qty));
+                const absQty = isValidNumber(pos.abs_qty) ? safeNumber(pos.abs_qty) : Math.abs(safeNumber(pos.qty));
                 const marketValue = Math.abs(safeNumber(pos.market_value, 0));
                 const grossPl = safeNumber(pos.unrealized_pl, 0);
                 const estFees = safeNumber(pos.estimated_fees, 0);
@@ -1525,7 +1529,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                         <Box>
                           <Typography variant="caption" color="text.secondary" display="block">Buy / Live</Typography>
                           <Typography variant="body2" sx={{ fontWeight: 600, fontFamily: 'monospace', fontSize: '0.78rem' }}>
-                            {formatPortfolioPrice(pos.bought_price, 2)} / {formatPortfolioPrice(pos.current_price, 2)}
+                            {formatPortfolioPrice(pos.bought_price, 3)} / {formatPortfolioPrice(pos.current_price, 3)}
                           </Typography>
                         </Box>
                         <Box sx={{ textAlign: 'right' }}>
@@ -1871,7 +1875,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                             {formatMarketPrice(trade.buy_market_price)}
                           </TableCell>
                           <TableCell align="right" sx={{ fontFamily: 'monospace', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                            {formatPortfolioCurrency(trade.sell_price)}
+                            {isValidNumber(trade.sell_price)
+                              ? formatPortfolioCurrency(trade.sell_price)
+                              : '-'}
                           </TableCell>
                           <TableCell align="right" sx={{ fontFamily: 'monospace', color: 'text.secondary', whiteSpace: 'nowrap' }}>
                             {formatMarketPrice(trade.sell_market_price)}

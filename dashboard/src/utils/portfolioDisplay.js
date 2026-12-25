@@ -55,12 +55,16 @@ export function formatPortfolioPrice(val, decimals = 3) {
   return num < 0 ? `-$${absFormatted}` : `$${absFormatted}`;
 }
 
-export function formatMarketPrice(val) {
+export function formatMarketPrice(val, useCommas = true) {
   if (!isValidNumber(val)) {
     return '-';
   }
   const num = Number(val);
-  return num > 0 ? `$${num.toFixed(2)}` : '-';
+  if (num <= 0) return '-';
+  if (useCommas) {
+    return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  return `$${num.toFixed(2)}`;
 }
 
 export function isActivePosition(position) {
@@ -232,9 +236,9 @@ export function closedTradesToCsv(trades = []) {
       String(t?.side || 'LONG').toUpperCase(),
       safeNumber(t?.quantity, 0),
       isValidNumber(t?.buy_price) ? Number(t.buy_price).toFixed(2) : '-',
-      formatMarketPrice(t?.buy_market_price),
+      formatMarketPrice(t?.buy_market_price, false),
       isValidNumber(t?.sell_price) ? Number(t.sell_price).toFixed(2) : '-',
-      formatMarketPrice(t?.sell_market_price),
+      formatMarketPrice(t?.sell_market_price, false),
       grossPnl.toFixed(2),
       feesUsd.toFixed(2),
       netPnl.toFixed(2),
