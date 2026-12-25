@@ -160,7 +160,9 @@ function EquityCurveChart({ data, isDark }) {
         borderVisible: false,
         timeVisible: false,
         rightOffset: 2,
-        tickMarkFormatter: (ts) => {
+        fixLeftEdge: true,
+        tickMarkFormatter: (ts, tickMarkType) => {
+          if (tickMarkType >= 4) return '';
           const d = new Date(Number(ts) * 1000);
           if (Number.isNaN(d.getTime())) return '';
           return d.toLocaleDateString('en-US', {
@@ -395,6 +397,7 @@ function PeriodPnlBarChart({ series, isDark, isMonthly = false, onSelectDate }) 
         borderVisible: false,
         timeVisible: false,
         rightOffset: 1,
+        fixLeftEdge: true,
         tickMarkFormatter: (ts) => {
           const d = new Date(Number(ts) * 1000);
           if (Number.isNaN(d.getTime())) return '';
@@ -606,7 +609,9 @@ function DrawdownCurveChart({ data, isDark }) {
         borderVisible: false,
         timeVisible: false,
         rightOffset: 2,
-        tickMarkFormatter: (ts) => {
+        fixLeftEdge: true,
+        tickMarkFormatter: (ts, tickMarkType) => {
+          if (tickMarkType >= 4) return '';
           const d = new Date(Number(ts) * 1000);
           if (Number.isNaN(d.getTime())) return '';
           return d.toLocaleDateString('en-US', {
@@ -1264,7 +1269,7 @@ export function AnalyticsPage() {
             size="small"
             startIcon={<DownloadIcon />}
             onClick={handleExportCsv}
-            disabled={sortedTrades.length === 0}
+            disabled={(activeTab === 'ledger' ? sortedTrades.length : filteredTrades.length) === 0}
           >
             Export CSV
           </Button>
@@ -1863,8 +1868,16 @@ export function AnalyticsPage() {
                           return (
                             <Box
                               key={item.symbol}
+                              role="button"
+                              tabIndex={0}
                               data-testid={`symbol-row-${item.symbol}`}
                               onClick={() => handleToggleSymbolFilter(item.symbol)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  handleToggleSymbolFilter(item.symbol);
+                                }
+                              }}
                               sx={{
                                 cursor: 'pointer',
                                 px: 0.75,
@@ -1872,6 +1885,7 @@ export function AnalyticsPage() {
                                 borderRadius: 1,
                                 bgcolor: isSelected ? tokens.primary.soft : 'transparent',
                                 '&:hover': { bgcolor: tokens.surface.hover },
+                                '&:focus-visible': { outline: `2px solid ${tokens.primary.main}`, outlineOffset: 1 },
                               }}
                             >
                               <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.25 }}>
@@ -1966,7 +1980,15 @@ export function AnalyticsPage() {
                         return (
                           <Box
                             key={item.trigger}
+                            role="button"
+                            tabIndex={0}
                             onClick={() => handleToggleExitTrigger(item.trigger)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleToggleExitTrigger(item.trigger);
+                              }
+                            }}
                             sx={{
                               display: 'flex',
                               alignItems: 'center',
@@ -1978,6 +2000,7 @@ export function AnalyticsPage() {
                               borderRadius: 1,
                               bgcolor: isSelected ? tokens.primary.soft : 'transparent',
                               '&:hover': { bgcolor: tokens.surface.hover },
+                              '&:focus-visible': { outline: `2px solid ${tokens.primary.main}`, outlineOffset: 1 },
                             }}
                           >
                             <Box sx={{ flex: 1 }}>

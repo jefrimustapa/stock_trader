@@ -860,6 +860,10 @@ export function searchTrades(trades = [], query = '') {
   if (!needle) return trades;
 
   return trades.filter((t) => {
+    const td =
+      t?.thesis_detail && typeof t.thesis_detail === 'object' && !Array.isArray(t.thesis_detail)
+        ? t.thesis_detail
+        : null;
     const haystack = [
       t?.symbol,
       t?.side,
@@ -871,6 +875,9 @@ export function searchTrades(trades = [], query = '') {
       t?.thesis,
       t?.trade_rationale,
       t?.executive_summary,
+      td?.thesis,
+      td?.trade_rationale,
+      td?.executive_summary,
     ]
       .filter(Boolean)
       .join(' ')

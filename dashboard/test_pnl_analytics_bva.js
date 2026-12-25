@@ -294,10 +294,12 @@ const assert = require('assert');
   const searchable = [
     { id: 'S1', symbol: 'US.AAPL', entry_order_id: 'ORD-99', thesis: 'Breakout catalyst' },
     { id: 'S2', symbol: 'US.MSFT', exit_order_id: 'ORD-42', trade_rationale: 'Stop hit' },
+    { id: 'S3', symbol: 'US.NVDA', thesis_detail: { executive_summary: 'Earnings gap fade' } },
   ];
-  assert.strictEqual(searchTrades(searchable, '').length, 2);
+  assert.strictEqual(searchTrades(searchable, '').length, 3);
   assert.strictEqual(searchTrades(searchable, 'ord-99').length, 1);
   assert.strictEqual(searchTrades(searchable, 'breakout').length, 1);
+  assert.strictEqual(searchTrades(searchable, 'earnings gap').length, 1);
   assert.strictEqual(searchTrades(searchable, 'does-not-exist').length, 0);
 
   // 14. Phase 2 & 3: tab & searchQuery hash persistence
