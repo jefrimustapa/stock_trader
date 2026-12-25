@@ -142,12 +142,14 @@ class TestOverboughtRsiGuardrail(unittest.TestCase):
         )
         self.assertIn("OVERBOUGHT_RSI", str(res_cand.get("message") or ""))
 
-        # None skipped (warn & continue, not OVERBOUGHT_RSI)
-        res_skip = self._run_submit(
+        # None/missing across all RSI fields fails closed for DAY BUY
+        res_missing = self._run_submit(
             mode="DAY",
             indicators={"rsi_14": None, "volume_ratio_20": 1.2},
         )
-        self.assertNotIn("OVERBOUGHT_RSI", str(res_skip.get("message") or ""))
+        self.assertFalse(res_missing.get("success", True))
+        self.assertEqual(res_missing.get("status"), "REJECTED")
+        self.assertIn("OVERBOUGHT_RSI: missing rsi_14", str(res_missing.get("message") or ""))
 
         # Malformed-only non-missing RSI values fail closed
         for bad_only in (True, False, "N/A", "79.15%"):

@@ -4594,7 +4594,9 @@ class AgentPipeline:
                 break
 
             if rsi_val is None:
-                logger.warning("Missing rsi_14 for DAY BUY %s; skipping OVERBOUGHT_RSI check.", symbol)
+                return _reject_guardrail(
+                    f"OVERBOUGHT_RSI: missing rsi_14 for DAY BUY {symbol}."
+                )
             elif not math.isfinite(rsi_val):
                 return _reject_guardrail(
                     f"OVERBOUGHT_RSI: {rsi_source}={rsi_val!r} is non-finite."
