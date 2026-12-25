@@ -15,6 +15,7 @@ import re
 import sqlite3
 import threading
 import time as time_mod
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -2043,6 +2044,158 @@ class AgentPipeline:
                 merged.append(item)
         return merged
 
+    _NEWS_ENTITY_STOPWORDS = frozenset({
+        "inc", "incorporated", "corp", "corporation", "co", "company",
+        "ltd", "limited", "plc", "llc", "lp", "nv", "sa", "ag",
+        "holdings", "holding", "group", "class", "common", "stock",
+        "ordinary", "shares", "adr", "ads", "etf", "trust", "reit",
+        "the", "and", "of", "com", "org", "net",
+        "on", "at", "us", "in", "to", "is", "be", "by", "or", "as",
+        "an", "it", "no", "if", "so", "up", "we", "do", "go", "ai",
+    })
+
+    _NEWS_GENERIC_DESCRIPTORS = frozenset({
+        "global", "international", "national", "american", "united", "first",
+        "capital", "financial", "bank", "bancorp", "energy", "technology",
+        "technologies", "systems", "solutions", "services", "partners",
+        "ventures", "therapeutics", "pharma", "health", "healthcare",
+        "medical", "solar", "auto", "motors", "airlines", "acquisition",
+        "resources", "industries", "industrial", "enterprises", "investments",
+        "digital", "media", "communications", "bio", "biosciences", "one",
+    })
+
+    _NEWS_LEGAL_SUFFIXES = frozenset({
+        "inc", "incorporated", "corp", "corporation", "co", "company",
+        "ltd", "limited", "plc", "llc", "lp", "nv", "sa", "ag",
+    })
+
+    _NEWS_STRUCTURAL_SUFFIXES = frozenset({
+        "group", "holdings", "holding", "trust", "reit", "etf",
+    })
+
+    @classmethod
+    def _filter_news_by_entity(
+        cls,
+        items: List[Dict[str, Any]],
+        clean_ticker: str,
+        company_title: Optional[str],
+    ) -> Tuple[List[Dict[str, Any]], int, bool]:
+        """Filters non-SEC news headlines that do not match the target company name or explicit ticker tag."""
+        title_str = company_title.strip() if isinstance(company_title, str) else ""
+        if not title_str or not isinstance(items, (list, tuple)):
+            return (list(items) if isinstance(items, (list, tuple)) else []), 0, False
+
+        # Normalize en-dash/em-dash to ASCII hyphen before stripping non-ASCII chars
+        ascii_source = title_str.replace("\u2013", " - ").replace("\u2014", " - ")
+        ascii_title = unicodedata.normalize("NFKD", ascii_source).encode("ascii", "ignore").decode("ascii")
+        # Strip SEC EDGAR jurisdiction/state tags (e.g. \DE\, /MD/, (DE)) and trailing share-class qualifiers
+        ascii_title = re.sub(r"\s*[\\/]+[A-Za-z0-9]{2,}[\\/]+\s*", " ", ascii_title)
+        ascii_title = re.sub(r"\s*\(\s*[A-Z]{2}\s*\)\s*", " ", ascii_title)
+        # Strip trailing share-class qualifiers repeatedly (e.g. "Class A Common Stock")
+        trailing_qualifier_re = re.compile(
+            r"(?:\s*[-–—]\s*|\s+)(?:class\s+[a-z0-9]+|common\s+stock|ordinary\s+shares?|adr|ads|new)\s*$",
+            flags=re.IGNORECASE,
+        )
+        while True:
+            updated_title = trailing_qualifier_re.sub("", ascii_title).strip()
+            if updated_title == ascii_title:
+                break
+            ascii_title = updated_title
+        if not ascii_title:
+            return list(items), 0, False
+        norm_ticker = str(clean_ticker or "").strip().upper().removeprefix("US.")
+        raw_tokens = [
+            tok for tok in re.findall(r"[a-zA-Z0-9]+", ascii_title.lower())
+            if tok not in cls._NEWS_ENTITY_STOPWORDS
+        ]
+
+        # Build phrase patterns for brand names with punctuation/multi-word structure
+        # (e.g. "AT&T Inc." -> "AT&T", "On Holding AG" -> "On Holding", "U.S. Bancorp" -> "U.S. Bancorp").
+        stripped_words = [
+            w for w in re.split(r"\s+", ascii_title)
+            if w and re.sub(r"[^a-zA-Z0-9]", "", w).lower() not in cls._NEWS_LEGAL_SUFFIXES
+        ]
+        # Strip trailing structural suffixes (e.g. "American Airlines Group" -> "American Airlines",
+        # "Capital One Financial" -> "Capital One") only when >= 3 words remain so two-word brands stay intact.
+        trailing_phrase_suffixes = cls._NEWS_STRUCTURAL_SUFFIXES | {"financial"}
+        while (
+            len(stripped_words) >= 3
+            and re.sub(r"[^a-zA-Z0-9]", "", stripped_words[-1]).lower() in trailing_phrase_suffixes
+        ):
+            stripped_words.pop()
+        cleaned_phrase = " ".join(stripped_words).strip(" ,.-&")
+        phrase_patterns: List[re.Pattern[str]] = []
+        if cleaned_phrase:
+            # Handle dotted abbreviations like "U.S." flexibly ("U.S." or "US")
+            escaped_phrase = re.escape(cleaned_phrase)
+            escaped_phrase = escaped_phrase.replace(r"\ ", r"\s+")
+            escaped_phrase = escaped_phrase.replace(r"\.", r"\.?")
+            if len(cleaned_phrase) >= 3 and ("&" in cleaned_phrase or " " in cleaned_phrase or "." in cleaned_phrase):
+                phrase_patterns.append(re.compile(rf"(?<!\w){escaped_phrase}(?!\w)", re.IGNORECASE))
+
+        # Prefer distinctive tokens (len >= 3, excluding generic sector descriptors);
+        # fall back to non-generic len >= 2 tokens (e.g. 3M, HP, F5, BP, JD, C3).
+        # Avoid falling back to a single generic descriptor when a multi-word phrase exists.
+        name_tokens = [tok for tok in raw_tokens if len(tok) >= 3 and tok not in cls._NEWS_GENERIC_DESCRIPTORS]
+        if not name_tokens:
+            name_tokens = [tok for tok in raw_tokens if len(tok) >= 2 and tok not in cls._NEWS_GENERIC_DESCRIPTORS]
+        if not name_tokens and not phrase_patterns:
+            name_tokens = [tok for tok in raw_tokens if len(tok) >= 2]
+
+        ticker_patterns: List[re.Pattern[str]] = []
+        if norm_ticker:
+            esc = re.escape(norm_ticker)
+            ticker_patterns = [
+                re.compile(rf"\${esc}(?!\w|-)"),
+                re.compile(rf"\b(?:NASDAQ|NASDAQGS|NASDAQGM|NASDAQCM|NYSE|NYSEARCA|AMEX)\s*:\s*{esc}\b", re.IGNORECASE),
+            ]
+            # Avoid bare single-letter parenthetical collisions like "Class (A)" or "Series (C)".
+            if len(norm_ticker) >= 2:
+                ticker_patterns.append(re.compile(rf"\(\s*{esc}\s*\)"))
+            # For acronym-only generic names (e.g. AIG = American International Group),
+            # allow case-sensitive uppercase ticker match only when no distinctive name token exists.
+            if not name_tokens and len(norm_ticker) >= 3:
+                ticker_patterns.append(re.compile(rf"\b{esc}\b"))
+
+        if not name_tokens and not phrase_patterns and not ticker_patterns:
+            return list(items), 0, False
+
+        # Match 2-char tokens case-sensitively in uppercase (e.g. HP, BP, JD, 3M) to avoid English word collisions.
+        name_patterns = [
+            re.compile(rf"\b{re.escape(tok.upper())}\b") if len(tok) == 2
+            else re.compile(rf"\b{re.escape(tok)}\b", re.IGNORECASE)
+            for tok in name_tokens
+        ] + phrase_patterns
+
+        kept: List[Dict[str, Any]] = []
+        dropped_titles: List[str] = []
+        for item in items:
+            if not isinstance(item, dict):
+                logger.warning("[Nawwar] Entity filter dropped non-dict news item for %s: %r", norm_ticker or "UNKNOWN", item)
+                dropped_titles.append(f"<non-dict:{type(item).__name__}>")
+                continue
+            src = str(item.get("source") or "").strip().upper()
+            if src == "SEC_EDGAR":
+                kept.append(item)
+                continue
+            raw_text = f"{item.get('title') or ''} {item.get('summary') or ''}"
+            text = unicodedata.normalize("NFKD", raw_text).encode("ascii", "ignore").decode("ascii")
+            matched = any(p.search(text) for p in name_patterns) or any(p.search(text) for p in ticker_patterns)
+            if matched:
+                kept.append(item)
+            else:
+                dropped_titles.append(str(item.get("title") or "").strip())
+
+        if dropped_titles:
+            logger.info(
+                "[Nawwar] Entity filter dropped %d colliding/unrelated headline(s) for %s (%s); first=%r",
+                len(dropped_titles),
+                norm_ticker or "UNKNOWN",
+                title_str,
+                dropped_titles[0],
+            )
+        return kept, len(dropped_titles), True
+
     def fetch_all_news_sources(self, symbol: str, include_moomoo: bool = True) -> Dict[str, Any]:
         """Fetches and merges news from all 5 sources in parallel with per-source status."""
         clean_ticker = symbol.strip().upper().removeprefix("US.")
@@ -2070,10 +2223,21 @@ class AgentPipeline:
 
         ordered_lists = [results[name][0] for name in source_order if name in results]
         merged = self._merge_and_dedupe_news(ordered_lists)
+        merged, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
+            merged, clean_ticker, company_title
+        )
+        kept_counts_by_source: Dict[str, int] = {}
+        for it in merged:
+            if not isinstance(it, dict):
+                continue
+            src_key = str(it.get("source") or "").strip().upper()
+            if src_key:
+                kept_counts_by_source[src_key] = kept_counts_by_source.get(src_key, 0) + 1
         sources_meta = {
             name: {
                 "status": results[name][1],
-                "count": len(results[name][0]),
+                "count": kept_counts_by_source.get(name, 0),
+                "raw_count": len(results[name][0]),
                 "error": results[name][2],
             }
             for name in source_order
@@ -2084,6 +2248,8 @@ class AgentPipeline:
             "ticker": clean_ticker,
             "company_name": company_title,
             "total_count": len(merged),
+            "filtered_out_count": filtered_out_count,
+            "entity_filter_applied": entity_filter_applied,
             "items": merged,
             "sources": sources_meta,
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -2253,17 +2419,46 @@ class AgentPipeline:
         news_headline = candidate.get("news_headline")
         news_url = candidate.get("news_url")
         news_source = candidate.get("news_source") or ("CANDIDATE_PAYLOAD" if news_items else "NONE")
+        filtered_out_count = 0
+        entity_filter_applied = False
 
         if news_items is None:
             all_news = self.fetch_all_news_sources(symbol, include_moomoo=(self.moomoo_client is not None))
+            filtered_out_count = int(all_news.get("filtered_out_count") or 0)
+            entity_filter_applied = bool(all_news.get("entity_filter_applied", False))
             merged_items = all_news.get("items") or []
             if merged_items:
                 news_items = merged_items
-                sources_present = [
-                    name for name, meta in (all_news.get("sources") or {}).items()
-                    if meta.get("count", 0) > 0
-                ]
-                news_source = "+".join(sources_present) if sources_present else (merged_items[0].get("source") or "MULTI_SOURCE")
+                sources_present = sorted({
+                    str(it.get("source") or "").strip().upper()
+                    for it in merged_items
+                    if isinstance(it, dict) and str(it.get("source") or "").strip()
+                })
+                news_source = "+".join(sources_present) if sources_present else "MULTI_SOURCE"
+        elif not isinstance(news_items, (list, tuple)):
+            logger.warning("[Nawwar] Non-list news_items payload for %s: %r", symbol, type(news_items).__name__)
+            news_items = []
+        elif isinstance(candidate.get("company_name"), str) and candidate.get("company_name").strip():
+            news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
+                news_items, clean_ticker, candidate.get("company_name")
+            )
+        elif news_items:
+            sanitized_items = [it for it in news_items if isinstance(it, dict)]
+            if len(sanitized_items) != len(news_items):
+                logger.warning(
+                    "[Nawwar] Dropped %d non-dict item(s) from unfiltered news_items payload for %s.",
+                    len(news_items) - len(sanitized_items),
+                    symbol,
+                )
+            news_items = sanitized_items
+            if news_items:
+                logger.warning("[Nawwar] Payload news_items supplied for %s without company_name; entity filter skipped.", symbol)
+
+        # Clear stale pre-populated news metadata when no surviving headlines remain.
+        if not news_items:
+            news_source = "HEURISTIC_FALLBACK"
+            news_headline = f"Latest News & Market Sentiment {clean_ticker}"
+            news_url = None
 
         # Determine news confidence
         if not news_items or len(news_items) == 0:
@@ -2379,6 +2574,9 @@ class AgentPipeline:
             "news_url": news_url,
             "news_headline": news_headline,
             "news_count": len(news_items) if news_items else 0,
+            "zero_news_fallback": zero_news_fallback,
+            "filtered_out_count": filtered_out_count,
+            "entity_filter_applied": entity_filter_applied,
             "news_source": news_source,
             "news_confidence": news_confidence,
             "buyout_screened": buyout_res.get("buyout_screened", True),
@@ -4378,6 +4576,50 @@ class AgentPipeline:
                         )
                 except (ValueError, TypeError) as exc:
                     logger.warning("Invalid volume_ratio_20=%r for %s: %s", raw_vr20, symbol, exc)
+
+            max_rsi_14 = BridgeConfig.get_day_max_rsi_14()
+            rsi_candidates: List[Tuple[str, Any]] = []
+            if isinstance(tariq_analysis, dict) and isinstance(tariq_analysis.get("indicators"), dict):
+                rsi_candidates.append(("tariq.indicators.rsi_14", tariq_analysis["indicators"].get("rsi_14")))
+                rsi_candidates.append(("tariq.indicators.rsi", tariq_analysis["indicators"].get("rsi")))
+            rsi_candidates.append(("candidate.rsi_14", candidate.get("rsi_14")))
+            rsi_candidates.append(("candidate.rsi", candidate.get("rsi")))
+
+            rsi_val: Optional[float] = None
+            rsi_source = ""
+            for src_label, cand_rsi in rsi_candidates:
+                if cand_rsi is None or (isinstance(cand_rsi, str) and not cand_rsi.strip()):
+                    continue
+                if isinstance(cand_rsi, bool):
+                    return _reject_guardrail(
+                        f"OVERBOUGHT_RSI: {src_label}={cand_rsi!r} is invalid/bool."
+                    )
+                try:
+                    parsed_rsi = float(cand_rsi)
+                except (ValueError, TypeError):
+                    return _reject_guardrail(
+                        f"OVERBOUGHT_RSI: {src_label}={cand_rsi!r} is invalid/unparseable."
+                    )
+                rsi_val = parsed_rsi
+                rsi_source = src_label
+                break
+
+            if rsi_val is None:
+                return _reject_guardrail(
+                    f"OVERBOUGHT_RSI: missing rsi_14 for DAY BUY {symbol}."
+                )
+            elif not math.isfinite(rsi_val):
+                return _reject_guardrail(
+                    f"OVERBOUGHT_RSI: {rsi_source}={rsi_val!r} is non-finite."
+                )
+            elif rsi_val < 0.0:
+                return _reject_guardrail(
+                    f"OVERBOUGHT_RSI: {rsi_source}={rsi_val:.2f} is negative/invalid."
+                )
+            elif rsi_val > max_rsi_14:
+                return _reject_guardrail(
+                    f"OVERBOUGHT_RSI: {rsi_source}={rsi_val:.2f} exceeds DAY max {max_rsi_14:.2f}."
+                )
 
         if getattr(BridgeConfig, "SAME_DAY_EARNINGS_COOLDOWN_ENABLED", True):
             raw_nawwar_et = nawwar_analysis.get("earnings_today") if isinstance(nawwar_analysis, dict) else None

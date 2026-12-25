@@ -732,18 +732,23 @@ class PaperclipDispatcher:
                 f'{{"agent": "Tariq", "trading_mode": "{active_mode}", "passed": true, "s_tech": 85.0, '
                 '"wyckoff_phase": "ACCUMULATION_PHASE_C", "smc_fvg_confluence": "Bullish FVG", '
                 '"support_level": 135.0, "resistance_level": 165.0, "structural_breakdown": false, '
-                '"indicators": {"rsi": 54.0, "volume_ratio_20": 1.25}, "notes": "Technical summary"}'
+                '"indicators": {"rsi_14": 54.0, "volume_ratio_20": 1.25}, "notes": "Technical summary"}'
             )
             min_vr_note = (
                 f", DAY min volume_ratio_20 >= {scoring['min_volume_ratio_20']:.2f}"
                 if scoring["min_volume_ratio_20"] is not None
                 else ""
             )
+            max_rsi_note = (
+                f", DAY max rsi_14 <= {scoring['day_max_rsi_14']:.1f}"
+                if scoring.get("day_max_rsi_14") is not None
+                else ""
+            )
             role_instr = (
                 f"Perform L1 Technical Analysis in `{active_mode}` mode "
-                f"(gate: `s_tech >= {scoring['min_s_tech']:.1f}`{min_vr_note}; follow `scoring_rules` from cycle-context). "
+                f"(gate: `s_tech >= {scoring['min_s_tech']:.1f}`{min_vr_note}{max_rsi_note}; follow `scoring_rules` from cycle-context). "
                 "Include all fields: trading_mode, s_tech, passed, wyckoff_phase, smc_fvg_confluence, "
-                "support_level, resistance_level, structural_breakdown, indicators (with volume_ratio_20), notes."
+                "support_level, resistance_level, structural_breakdown, indicators (with rsi_14, volume_ratio_20), notes."
             )
         else:
             title = f"[Trade L1 Sentiment] {flow_type} ({cycle_id}): {symbols_str}"

@@ -109,6 +109,13 @@ class BridgeConfig:
         DAY_MODE_MAX_SL_PCT = 0.04
     MAX_SIGNAL_AGE_SECONDS: int = _parse_positive_env_int("MAX_SIGNAL_AGE_SECONDS", 180)
     MIN_VOLUME_RATIO_20: float = _parse_positive_env_float("MIN_VOLUME_RATIO_20", 0.5)
+    DAY_MAX_RSI_14: float = _parse_positive_env_float("DAY_MAX_RSI_14", 75.0)
+    if DAY_MAX_RSI_14 <= 50.0 or DAY_MAX_RSI_14 > 100.0:
+        logger.warning(
+            "DAY_MAX_RSI_14=%r out of safe range (50.0, 100.0]; falling back to default 75.0",
+            DAY_MAX_RSI_14,
+        )
+        DAY_MAX_RSI_14 = 75.0
     SAME_DAY_EARNINGS_COOLDOWN_ENABLED: bool = os.getenv("SAME_DAY_EARNINGS_COOLDOWN_ENABLED", "true").lower() in ("true", "1", "yes")
 
     # Canonical Trading Rule Constants (Single Source of Truth)
@@ -157,6 +164,23 @@ class BridgeConfig:
     @classmethod
     def get_min_share_price_usd(cls) -> float:
         return cls._validated_positive_float("MIN_SHARE_PRICE_USD", 5.0, 1000.0)
+
+    @classmethod
+    def get_day_max_rsi_14(cls) -> float:
+        """Return configured max RSI_14 for DAY mode BUY entries (validated to (50.0, 100.0])."""
+        raw = getattr(cls, "DAY_MAX_RSI_14", 75.0)
+        if isinstance(raw, bool):
+            logger.warning("Invalid DAY_MAX_RSI_14=%r; falling back to default 75.0", raw)
+            return 75.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid DAY_MAX_RSI_14=%r; falling back to default 75.0", raw)
+            return 75.0
+        if not math.isfinite(val) or val <= 50.0 or val > 100.0:
+            logger.warning("DAY_MAX_RSI_14=%r out of safe range (50.0, 100.0]; falling back to default 75.0", val)
+            return 75.0
+        return val
 
     @classmethod
     def get_min_volume_ratio_20(cls) -> float:
@@ -216,6 +240,7 @@ class BridgeConfig:
             "entry_window_ny": entry_window_ny,
             "day_eod_cutoff_ny": cls.DAY_EOD_CUTOFF_NY if mode == "DAY" else None,
             "min_volume_ratio_20": min_vr20,
+            "day_max_rsi_14": cls.get_day_max_rsi_14() if mode == "DAY" else None,
             "max_single_trade_risk_pct": round(cls.get_max_single_trade_risk_pct() * 100.0, 2),
             "day_mode_max_sl_pct": round(cls.get_day_mode_max_sl_pct() * 100.0, 2),
             "daily_drawdown_limit_pct": cls.get_daily_drawdown_limit_pct(),
