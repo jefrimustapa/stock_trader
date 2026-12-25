@@ -429,13 +429,26 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tu
             excluded_monitoring_rows += 1
             continue
 
-        pos_side = "SHORT" if flow in ("SHORT", "SELL_SHORT") else "LONG"
+        if flow in ("SHORT", "SELL_SHORT"):
+            pos_side = "SHORT"
+            unknown_flow = False
+        elif flow == "BUY":
+            pos_side = "LONG"
+            unknown_flow = False
+        else:
+            pos_side = "LONG"
+            unknown_flow = True
         mode = str(payload.get("trading_mode") or "DAY").strip().upper()
         if mode not in ("DAY", "SWING"):
             mode = "DAY"
         entry_px = _parse_finite_float(payload.get("price"))
         rvol = _parse_finite_float(payload.get("rvol_15m"))
 
+        rec_status = (
+            "MALFORMED_JSON"
+            if malformed
+            else ("UNKNOWN_FLOW" if unknown_flow else str(item.get("status") or "").strip().upper())
+        )
         records.append(
             {
                 "ref_id": f"cand-{item.get('id')}",
@@ -443,7 +456,7 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tu
                 "symbol": str(item.get("symbol") or payload.get("symbol") or "").strip().upper(),
                 "position_side": pos_side,
                 "trading_mode": mode,
-                "status": "MALFORMED_JSON" if malformed else str(item.get("status") or "").strip().upper(),
+                "status": rec_status,
                 "created_at": item.get("created_at"),
                 "ny_date": ny_date,
                 "quantity": cfg.default_quantity,
@@ -485,7 +498,7 @@ def _resolve_sl_tp(rec: Dict[str, Any], entry_fill: float, cfg: BacktestConfig) 
 
 def _check_entry_eligibility(rec: Dict[str, Any], cfg: BacktestConfig) -> Tuple[Optional[str], Optional[datetime]]:
     """Evaluate all deterministic entry filters before touching K-line cache or OpenD quota."""
-    if rec["status"] in CANCELLED_STATUSES or rec["status"] == "MALFORMED_JSON":
+    if rec["status"] in CANCELLED_STATUSES or rec["status"] in ("MALFORMED_JSON", "UNKNOWN_FLOW"):
         return f"FILTERED_OUT:{rec['status']}", None
 
     if cfg.source == "orders" and rec["status"] not in FILLED_STATUSES:
@@ -518,6 +531,16 @@ def _check_entry_eligibility(rec: Dict[str, Any], cfg: BacktestConfig) -> Tuple[
     qty = rec.get("quantity", 0)
     if raw_entry is None or raw_entry <= 0.0 or qty <= 0:
         return "FILTERED_OUT:INVALID_PRICE_OR_QTY", None
+
+    is_long = rec["position_side"] == "LONG"
+    try:
+        entry_fill = _apply_slippage(raw_entry, cfg.slippage_bps, is_buy=is_long)
+    except ValueError:
+        return "FILTERED_OUT:INVALID_FILL_PRICE", None
+    try:
+        _resolve_sl_tp(rec, entry_fill, cfg)
+    except ValueError:
+        return "FILTERED_OUT:INVALID_SL_TP", None
 
     return None, entry_dt_ny
 
@@ -600,7 +623,6 @@ def _simulate_single_trade(
         bar_open = float(bar["open"])
         bar_high = float(bar["high"])
         bar_low = float(bar["low"])
-        bar_close = float(bar["close"])
 
         # Evaluate DAY EOD cutoff at bar_open BEFORE updating MFE/MAE or checking SL/TP,
         # so price action occurring after eod_cutoff cannot leak into the exit.
@@ -636,7 +658,11 @@ def _simulate_single_trade(
         exit_dt_ny = last_dt
         exit_reason = "EOD_LAST_BAR" if rec["trading_mode"] == "DAY" else "MARK_TO_MARKET"
 
-    exit_fill = _apply_slippage(raw_exit, cfg.slippage_bps, is_buy=not is_long)
+    try:
+        exit_fill = _apply_slippage(raw_exit, cfg.slippage_bps, is_buy=not is_long)
+    except ValueError:
+        base["exit_reason"] = "FILTERED_OUT:INVALID_FILL_PRICE"
+        return base
     gross_pnl = round((exit_fill - entry_fill) * qty if is_long else (entry_fill - exit_fill) * qty, 2)
     est_fees = _compute_roundtrip_fees(entry_fill, exit_fill, qty, rec["position_side"])
 
@@ -710,7 +736,7 @@ def _compute_summary(trades: List[Dict[str, Any]], starting_equity: float) -> Tu
     _epoch = datetime.min.replace(tzinfo=timezone.utc)
     ordered_exec = sorted(
         executed,
-        key=lambda t: parse_iso_datetime(t.get("exit_time") or t.get("entry_time")) or _epoch,
+        key=lambda t: _parse_iso_utc(t.get("exit_time") or t.get("entry_time")) or _epoch,
     )
     equity = round(starting_equity, 2)
     peak = equity

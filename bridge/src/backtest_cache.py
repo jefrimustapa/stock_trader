@@ -82,7 +82,11 @@ def _validate_candle(candle: Any, is_daily: bool = False) -> Optional[Dict[str, 
     h = _parse_finite_float(candle.get("high"))
     l = _parse_finite_float(candle.get("low"))
     c = _parse_finite_float(candle.get("close"))
-    v = _parse_finite_float(candle.get("volume"), default=0.0)
+    raw_vol = candle.get("volume")
+    if raw_vol is None:
+        v: Optional[float] = 0.0
+    else:
+        v = _parse_finite_float(raw_vol)
 
     if None in (o, h, l, c, v):
         return None
