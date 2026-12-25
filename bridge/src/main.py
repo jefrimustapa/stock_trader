@@ -10,7 +10,7 @@ from .config import BridgeConfig
 from .persistent_logs import SanitizingRotatingFileHandler, UTCRFC3339Formatter
 from .reconciliation import PositionReconciler
 from .moomoo_client import get_moomoo_client
-from .routes import health, trade, telnet, kline, agents, market, logs
+from .routes import health, trade, telnet, kline, agents, market, logs, backtest
 
 
 class FlushingStreamHandler(logging.StreamHandler):
@@ -257,6 +257,11 @@ async def lifespan(app: FastAPI):
 
     app.state.ready = False
     logger.info("Shutting down Bridge L4 Service...")
+    try:
+        from .backtest_store import shutdown_backtest_store
+        shutdown_backtest_store()
+    except Exception as exc:
+        logger.warning("Failed to shut down backtest store cleanly: %s", exc)
     reconciler.stop()
     heartbeat_task.cancel()
     reconcile_task.cancel()
@@ -297,6 +302,7 @@ app.include_router(kline.router)
 app.include_router(agents.router)
 app.include_router(market.router)
 app.include_router(logs.router)
+app.include_router(backtest.router)
 
 
 if __name__ == "__main__":
