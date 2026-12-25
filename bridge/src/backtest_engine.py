@@ -60,6 +60,16 @@ def _parse_time_arg(value: Any, name: str) -> time:
     return parsed
 
 
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value == 1
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return False
+
+
 def _normalize_iso_z(raw: Any) -> Any:
     if isinstance(raw, str):
         stripped = raw.strip()
@@ -344,11 +354,19 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[
     records: List[Dict[str, Any]] = []
     for item in dedup.values():
         side_raw = str(item.get("order_side") or "").strip().upper()
-        pos_side = "SHORT" if side_raw in ("SHORT", "SELL_SHORT") else "LONG"
+        if side_raw in ("SHORT", "SELL_SHORT"):
+            pos_side = "SHORT"
+            unknown_side = False
+        elif side_raw == "BUY":
+            pos_side = "LONG"
+            unknown_side = False
+        else:
+            pos_side = "LONG"
+            unknown_side = True
         mode = str(item.get("trading_mode") or "DAY").strip().upper()
         if mode not in ("DAY", "SWING"):
             mode = "DAY"
-        status_str = str(item.get("status") or "").strip().upper()
+        status_str = "UNKNOWN_SIDE" if unknown_side else str(item.get("status") or "").strip().upper()
         dealt_qty_raw = item.get("dealt_qty")
         qty_dealt = _parse_finite_float(dealt_qty_raw)
         qty_ord = _parse_finite_float(item.get("quantity"), 0.0) or 0.0
@@ -422,8 +440,8 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tu
         # In agent_pipeline.py, flow_type == "SELL" and is_monitoring_only mark already-held exits, not SHORT entries.
         is_monitoring = (
             flow == "SELL"
-            or bool(payload.get("is_monitoring_only"))
-            or (bool(payload.get("is_held")) and not bool(payload.get("allow_scale_in")))
+            or _as_bool(payload.get("is_monitoring_only"))
+            or (_as_bool(payload.get("is_held")) and not _as_bool(payload.get("allow_scale_in")))
         )
         if not malformed and is_monitoring:
             excluded_monitoring_rows += 1
@@ -498,7 +516,7 @@ def _resolve_sl_tp(rec: Dict[str, Any], entry_fill: float, cfg: BacktestConfig) 
 
 def _check_entry_eligibility(rec: Dict[str, Any], cfg: BacktestConfig) -> Tuple[Optional[str], Optional[datetime]]:
     """Evaluate all deterministic entry filters before touching K-line cache or OpenD quota."""
-    if rec["status"] in CANCELLED_STATUSES or rec["status"] in ("MALFORMED_JSON", "UNKNOWN_FLOW"):
+    if rec["status"] in CANCELLED_STATUSES or rec["status"] in ("MALFORMED_JSON", "UNKNOWN_FLOW", "UNKNOWN_SIDE"):
         return f"FILTERED_OUT:{rec['status']}", None
 
     if cfg.source == "orders" and rec["status"] not in FILLED_STATUSES:

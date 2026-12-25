@@ -54,6 +54,8 @@ def _parse_bar_timestamp_ny(raw_time: Any, is_daily: bool = False) -> Optional[d
         return None
     try:
         if len(text) == 10:
+            if not is_daily:
+                return None
             dt = datetime.fromisoformat(f"{text}T16:00:00")
             return dt.replace(tzinfo=NY_TZ)
         if text.endswith(("Z", "z")):
