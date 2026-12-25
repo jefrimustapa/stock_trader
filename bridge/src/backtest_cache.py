@@ -249,7 +249,13 @@ class BacktestKlineCache:
             )
 
         now_ny_date = datetime.now(NY_TZ).date().isoformat()
-        can_mark_covered = bool(valid_rows) and bool(is_complete) and (e_date < now_ny_date)
+        # Never permanently mark a range covered when bars were dropped, incomplete, or mid-session.
+        can_mark_covered = (
+            bool(valid_rows)
+            and dropped == 0
+            and bool(is_complete)
+            and (e_date < now_ny_date)
+        )
 
         now_iso = datetime.now(timezone.utc).isoformat()
         conn = self._connect()
@@ -285,7 +291,11 @@ class BacktestKlineCache:
                     reason = (
                         "0 valid bars returned"
                         if not valid_rows
-                        else ("partial/truncated response" if not is_complete else "end_date is current/future NY session")
+                        else (
+                            f"{dropped} malformed bar(s) dropped"
+                            if dropped > 0
+                            else ("partial/truncated response" if not is_complete else "end_date is current/future NY session")
+                        )
                     )
                     logger.warning(
                         "Skipping fetch_log entry for %s %s (%s..%s): %s",
@@ -410,7 +420,10 @@ class BacktestKlineCache:
             return existing
 
         candles = resp.get("candles") or []
-        is_complete = not bool(resp.get("is_partial") or resp.get("truncated"))
+        is_complete = (
+            resp.get("is_complete") is not False
+            and not bool(resp.get("is_partial") or resp.get("truncated"))
+        )
         self.store_bars(norm_sym, norm_int, candles, s_date, e_date, is_complete=is_complete)
         return self._read_bars(norm_sym, norm_int, s_date, e_date)
 

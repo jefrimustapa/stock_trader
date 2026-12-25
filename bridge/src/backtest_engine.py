@@ -13,6 +13,7 @@ import argparse
 import json
 import logging
 import math
+import os
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -132,8 +133,8 @@ class BacktestConfig:
         self.tp_pct = tp
 
         bps = _parse_finite_float(self.slippage_bps)
-        if bps is None or bps < 0.0:
-            raise ValueError(f"slippage_bps must be finite and >= 0, got {self.slippage_bps!r}")
+        if bps is None or bps < 0.0 or bps >= 10000.0:
+            raise ValueError(f"slippage_bps must be finite and in [0, 10000), got {self.slippage_bps!r}")
         self.slippage_bps = bps
 
         if isinstance(self.default_quantity, bool) or not isinstance(self.default_quantity, int) or self.default_quantity <= 0:
@@ -186,10 +187,14 @@ def _compute_roundtrip_fees(entry_price: float, exit_price: float, quantity: int
 
 
 def _apply_slippage(price: float, slippage_bps: float, is_buy: bool) -> float:
+    if price <= 0.0 or not math.isfinite(price):
+        raise ValueError(f"Cannot apply slippage to non-positive/non-finite price: {price!r}")
     if slippage_bps <= 0.0:
         return round(price, 4)
     factor = slippage_bps / 10000.0
     adjusted = price * (1.0 + factor) if is_buy else price * (1.0 - factor)
+    if adjusted <= 0.0:
+        raise ValueError(f"Slippage {slippage_bps} bps produced non-positive fill price {adjusted}")
     return round(adjusted, 4)
 
 
@@ -207,13 +212,29 @@ def _is_exit_order_row(item: Dict[str, Any]) -> bool:
     cycle_id = str(item.get("cycle_id") or "").strip().upper()
     order_id = str(item.get("order_id") or "").strip().upper()
     client_order_id = str(item.get("client_order_id") or "").strip().upper()
-    if cycle_id.startswith("EXIT-") or order_id.startswith("ORD-EXIT-") or client_order_id.startswith("EXIT-"):
+    source_str = str(item.get("source") or "").strip().upper()
+    if (
+        cycle_id.startswith("EXIT-")
+        or order_id.startswith("ORD-EXIT-")
+        or client_order_id.startswith("EXIT-")
+        or source_str.startswith("EXIT_")
+    ):
         return True
     side_raw = str(item.get("order_side") or "").strip().upper()
-    # In paper_orders, plain SELL rows are position exits; short entries use SHORT / SELL_SHORT.
-    if side_raw == "SELL":
+    # In paper_orders, plain SELL/BUY_TO_COVER/COVER rows are position exits; short entries use SHORT / SELL_SHORT.
+    if side_raw in ("SELL", "BUY_TO_COVER", "COVER"):
         return True
     return False
+
+
+def _order_ref_id(item: Dict[str, Any]) -> str:
+    oid = str(item.get("order_id") or "").strip()
+    if oid.upper() not in PLACEHOLDER_IDS:
+        return oid
+    cid = str(item.get("client_order_id") or "").strip()
+    if cid.upper() not in PLACEHOLDER_IDS:
+        return cid
+    return f"row-{item['id']}"
 
 
 def _order_dedup_key(item: Dict[str, Any]) -> str:
@@ -230,7 +251,7 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[
     rows = conn.execute(
         """
         SELECT id, client_order_id, order_id, cycle_id, symbol, order_side, quantity,
-               entry_price, stop_loss_price, take_profit_price, status, created_at,
+               entry_price, stop_loss_price, take_profit_price, status, source, created_at,
                trading_mode, market_price, dealt_qty, dealt_avg_price, borrowed_amount
         FROM paper_orders
         ORDER BY id ASC
@@ -292,7 +313,7 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[
 
         records.append(
             {
-                "ref_id": str(item.get("order_id") or item.get("client_order_id") or item.get("id")),
+                "ref_id": _order_ref_id(item),
                 "cycle_id": str(item.get("cycle_id") or ""),
                 "symbol": str(item.get("symbol") or "").strip().upper(),
                 "position_side": pos_side,
@@ -788,7 +809,9 @@ def main(
         if args.out:
             out_path = Path(args.out)
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(payload, encoding="utf-8")
+            tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+            tmp_path.write_text(payload, encoding="utf-8")
+            os.replace(tmp_path, out_path)
         else:
             print(payload)
         return 0

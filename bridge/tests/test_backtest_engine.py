@@ -36,6 +36,7 @@ def _create_source_db(path: Path) -> None:
                 stop_loss_price REAL,
                 take_profit_price REAL,
                 status TEXT,
+                source TEXT,
                 created_at TEXT,
                 trading_mode TEXT,
                 market_price REAL,
@@ -87,9 +88,27 @@ class TestBacktestCache(unittest.TestCase):
             bars2 = cache.get_bars("US.AAPL", "5m", "2026-12-22", "2026-12-22")
             self.assertEqual(len(bars1), 1)
             self.assertEqual(len(bars2), 1)
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(cache.cache_hits, 1)
-            self.assertEqual(cache.dropped_malformed_bars, 5)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(cache.cache_hits, 0)
+            self.assertEqual(cache.dropped_malformed_bars, 10)
+            # Dropped malformed bars must NOT poison fetch_log; clean fetch hits cache.
+            self.assertFalse(cache.has_covering_range("US.AAPL", "5m", "2026-12-22", "2026-12-22"))
+            cache_clean = BacktestKlineCache(
+                Path(tmp) / "cache_clean.sqlite",
+                fetcher=lambda sym, interval, s, e: (
+                    calls.append((sym, "clean")),
+                    {
+                        "status": "OK",
+                        "candles": [
+                            {"time": "2026-12-22 10:00:00", "open": 100, "high": 102, "low": 99, "close": 101, "volume": 1000},
+                        ],
+                    },
+                )[1],
+                max_new_fetches=5,
+            )
+            cache_clean.get_bars("US.AAPL", "5m", "2026-12-22", "2026-12-22")
+            cache_clean.get_bars("US.AAPL", "5m", "2026-12-22", "2026-12-22")
+            self.assertEqual(cache_clean.cache_hits, 1)
 
     def test_max_new_fetches_and_quota_guard(self) -> None:
         calls = []
@@ -145,6 +164,8 @@ class TestBacktestEngine(unittest.TestCase):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", tp_pct=float("nan"))
         with self.assertRaises(ValueError):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", slippage_bps=-1.0)
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", slippage_bps=10000.0)
         with self.assertRaises(ValueError):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", min_rvol=-0.5)
         with self.assertRaises(ValueError):
@@ -496,6 +517,10 @@ class TestBacktestEngine(unittest.TestCase):
             self.assertEqual(res["meta"]["excluded_exit_rows"], 1)
             self.assertEqual(res["summary"]["total_records"], 3)
             self.assertEqual(res["summary"]["executed_trades"], 3)
+            ref_ids = [t["ref_id"] for t in res["trades"]]
+            self.assertEqual(len(ref_ids), len(set(ref_ids)))
+            self.assertIn("c-na-1", ref_ids)
+            self.assertIn("c-na-2", ref_ids)
             for t in res["trades"]:
                 self.assertEqual(t["exit_reason"], "STOP_LOSS")
                 self.assertEqual(t["exit_price"], 95.0)
