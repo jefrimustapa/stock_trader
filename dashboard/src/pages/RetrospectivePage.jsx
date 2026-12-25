@@ -135,7 +135,20 @@ export function RetrospectivePage() {
   }, [fetchDetail]);
 
   useEffect(() => {
-    fetchSessions();
+    let preferred = null;
+    if (typeof window !== 'undefined' && window.location.hash) {
+      const qIdx = window.location.hash.indexOf('?');
+      if (qIdx !== -1) {
+        try {
+          const params = new URLSearchParams(window.location.hash.slice(qIdx + 1));
+          const rawDate = String(params.get('date') || '').trim().slice(0, 10);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) preferred = rawDate;
+        } catch {
+          preferred = null;
+        }
+      }
+    }
+    fetchSessions(preferred);
   }, [fetchSessions]);
 
   const handleSelectSession = async (tradeDate) => {

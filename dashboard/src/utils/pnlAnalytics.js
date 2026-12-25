@@ -508,6 +508,7 @@ const VALID_SOURCES = new Set(['ALL', 'AUTOMATED', 'MANUAL']);
 const VALID_OUTCOMES = new Set(['ALL', 'WINNERS', 'LOSERS']);
 const VALID_SIDES = new Set(['ALL', 'LONG', 'SHORT']);
 const VALID_GRANULARITIES = new Set(['daily', 'monthly']);
+const VALID_TABS = new Set(['overview', 'attribution', 'ledger']);
 
 export const DEFAULT_ANALYTICS_FILTERS = {
   datePreset: 'ALL',
@@ -520,6 +521,8 @@ export const DEFAULT_ANALYTICS_FILTERS = {
   side: 'ALL',
   exitTrigger: 'ALL',
   periodGranularity: 'daily',
+  tab: 'overview',
+  searchQuery: '',
 };
 
 export function parseAnalyticsHashParams(hash = '') {
@@ -580,6 +583,12 @@ export function parseAnalyticsHashParams(hash = '') {
   const gran = String(params.get('period') || '').trim().toLowerCase();
   if (VALID_GRANULARITIES.has(gran)) result.periodGranularity = gran;
 
+  const tab = String(params.get('tab') || '').trim().toLowerCase();
+  if (VALID_TABS.has(tab)) result.tab = tab;
+
+  const q = String(params.get('q') || '').trim();
+  if (q) result.searchQuery = q;
+
   return result;
 }
 
@@ -623,6 +632,12 @@ export function serializeAnalyticsHashParams(filters = {}, existingHash = '#/ana
   const gran = String(filters.periodGranularity || 'daily').trim().toLowerCase();
   if (VALID_GRANULARITIES.has(gran) && gran !== 'daily') params.set('period', gran);
 
+  const tab = String(filters.tab || 'overview').trim().toLowerCase();
+  if (VALID_TABS.has(tab) && tab !== 'overview') params.set('tab', tab);
+
+  const q = String(filters.searchQuery || '').trim();
+  if (q) params.set('q', q);
+
   const qs = params.toString();
   return qs ? `#/analytics?${qs}` : '#/analytics';
 }
@@ -638,5 +653,225 @@ export function countActiveAnalyticsFilters(filters = {}) {
   if (String(filters.side || 'ALL').trim().toUpperCase() !== 'ALL') count += 1;
   const exitTrigger = String(filters.exitTrigger || 'ALL').trim();
   if (exitTrigger && exitTrigger.toUpperCase() !== 'ALL') count += 1;
+  if (String(filters.searchQuery || '').trim()) count += 1;
   return count;
+}
+
+export function formatDurationSeconds(seconds) {
+  const sec = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (sec === 0) return '—';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return h > 0 ? `${d}d ${h}h` : `${d}d`;
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  if (m > 0) return `${m}m`;
+  return `${sec}s`;
+}
+
+export function buildDrawdownCurve(equityCurve = []) {
+  if (!Array.isArray(equityCurve) || equityCurve.length === 0) return [];
+  let peak = 0;
+  return equityCurve.map((pt) => {
+    const val = Number.isFinite(Number(pt?.value)) ? Number(pt.value) : 0;
+    if (val > peak) peak = val;
+    const drawdown = Number((val - peak).toFixed(2)); // <= 0
+    return {
+      time: pt.time,
+      value: drawdown,
+      peak: Number(peak.toFixed(2)),
+      equity: Number(val.toFixed(2)),
+      dateLabel: pt.dateLabel || '',
+      symbol: pt.symbol || '',
+    };
+  });
+}
+
+export function computeExtendedMetrics(trades = []) {
+  if (!Array.isArray(trades) || trades.length === 0) {
+    return {
+      expectancy: 0,
+      maxDrawdownUsd: 0,
+      maxDrawdownPct: 0,
+      bestTrade: null,
+      worstTrade: null,
+      avgHoldWinSec: 0,
+      avgHoldLossSec: 0,
+      maxWinStreak: 0,
+      maxLossStreak: 0,
+      currentStreakType: 'NONE',
+      currentStreakCount: 0,
+    };
+  }
+
+  const sorted = [...trades].sort((a, b) => {
+    const ta = new Date(a?.exit_date || a?.entry_date || 0).getTime();
+    const tb = new Date(b?.exit_date || b?.entry_date || 0).getTime();
+    if (ta !== tb) return ta - tb;
+    return String(a?.id || '').localeCompare(String(b?.id || ''));
+  });
+
+  let totalNet = 0;
+  let totalCostBasis = 0;
+  let bestTrade = null;
+  let worstTrade = null;
+  let winHoldSum = 0;
+  let winHoldCount = 0;
+  let lossHoldSum = 0;
+  let lossHoldCount = 0;
+
+  let curWinStreak = 0;
+  let curLossStreak = 0;
+  let maxWinStreak = 0;
+  let maxLossStreak = 0;
+  let currentStreakType = 'NONE';
+  let currentStreakCount = 0;
+
+  let cumulative = 0;
+  let peak = 0;
+  let maxDrawdownUsd = 0;
+
+  for (const t of sorted) {
+    const net = getTradeNetPnl(t);
+    const cost = Number(t?.total_cost || 0);
+    const holdSec = parseHoldDurationSeconds(t?.hold_duration);
+    totalNet += net;
+    if (Number.isFinite(cost) && cost > 0) totalCostBasis += cost;
+
+    cumulative += net;
+    if (cumulative > peak) peak = cumulative;
+    const dd = peak - cumulative;
+    if (dd > maxDrawdownUsd) maxDrawdownUsd = dd;
+
+    if (!bestTrade || net > bestTrade.pnl) {
+      bestTrade = { symbol: normalizeSymbol(t?.symbol) || t?.symbol || '—', pnl: Number(net.toFixed(2)), id: t?.id || '' };
+    }
+    if (!worstTrade || net < worstTrade.pnl) {
+      worstTrade = { symbol: normalizeSymbol(t?.symbol) || t?.symbol || '—', pnl: Number(net.toFixed(2)), id: t?.id || '' };
+    }
+
+    if (net > 0) {
+      if (holdSec > 0) {
+        winHoldSum += holdSec;
+        winHoldCount += 1;
+      }
+      curWinStreak += 1;
+      curLossStreak = 0;
+      if (curWinStreak > maxWinStreak) maxWinStreak = curWinStreak;
+      currentStreakType = 'WIN';
+      currentStreakCount = curWinStreak;
+    } else if (net < 0) {
+      if (holdSec > 0) {
+        lossHoldSum += holdSec;
+        lossHoldCount += 1;
+      }
+      curLossStreak += 1;
+      curWinStreak = 0;
+      if (curLossStreak > maxLossStreak) maxLossStreak = curLossStreak;
+      currentStreakType = 'LOSS';
+      currentStreakCount = curLossStreak;
+    } else {
+      curWinStreak = 0;
+      curLossStreak = 0;
+      currentStreakType = 'EVEN';
+      currentStreakCount = 0;
+    }
+  }
+
+  const expectancy = totalNet / sorted.length;
+  const maxDrawdownPct = totalCostBasis > 0 ? (maxDrawdownUsd / totalCostBasis) * 100 : 0;
+
+  return {
+    expectancy: Number(expectancy.toFixed(2)),
+    maxDrawdownUsd: Number((-maxDrawdownUsd).toFixed(2)), // negative or 0
+    maxDrawdownPct: Number((-maxDrawdownPct).toFixed(2)), // negative or 0
+    bestTrade,
+    worstTrade,
+    avgHoldWinSec: winHoldCount > 0 ? Math.round(winHoldSum / winHoldCount) : 0,
+    avgHoldLossSec: lossHoldCount > 0 ? Math.round(lossHoldSum / lossHoldCount) : 0,
+    maxWinStreak,
+    maxLossStreak,
+    currentStreakType,
+    currentStreakCount,
+  };
+}
+
+export function buildDimensionBreakdown(trades = [], dimension = 'mode') {
+  if (!Array.isArray(trades) || trades.length === 0) return [];
+  const map = new Map();
+
+  for (const t of trades) {
+    let key = 'UNKNOWN';
+    if (dimension === 'mode') {
+      key = getTradeMode(t);
+    } else if (dimension === 'side') {
+      key = String(t?.side || 'LONG').trim().toUpperCase() || 'LONG';
+    } else if (dimension === 'source') {
+      key = getTradeSourceCategory(t) === 'MANUAL' ? 'Manual' : 'Auto';
+    }
+
+    const net = getTradeNetPnl(t);
+    const feesRaw = Number(t?.fees_usd);
+    const fees = Number.isFinite(feesRaw) && feesRaw > 0 ? feesRaw : 0;
+    const costRaw = Number(t?.total_cost);
+    const cost = Number.isFinite(costRaw) && costRaw > 0 ? costRaw : 0;
+
+    const cur = map.get(key) || {
+      key,
+      tradesCount: 0,
+      wins: 0,
+      losses: 0,
+      even: 0,
+      pnl: 0,
+      fees: 0,
+      costBasis: 0,
+    };
+    cur.tradesCount += 1;
+    cur.pnl += net;
+    cur.fees += fees;
+    cur.costBasis += cost;
+    if (net > 0) cur.wins += 1;
+    else if (net < 0) cur.losses += 1;
+    else cur.even += 1;
+    map.set(key, cur);
+  }
+
+  return Array.from(map.values())
+    .map((item) => ({
+      key: item.key,
+      tradesCount: item.tradesCount,
+      wins: item.wins,
+      losses: item.losses,
+      even: item.even,
+      winRate: item.tradesCount > 0 ? Number(((item.wins / item.tradesCount) * 100).toFixed(1)) : 0,
+      pnl: Number(item.pnl.toFixed(2)),
+      fees: Number(item.fees.toFixed(2)),
+      feeDragPct: item.costBasis > 0 ? Number(((item.fees / item.costBasis) * 100).toFixed(2)) : 0,
+    }))
+    .sort((a, b) => b.pnl - a.pnl);
+}
+
+export function searchTrades(trades = [], query = '') {
+  if (!Array.isArray(trades) || trades.length === 0) return [];
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) return trades;
+
+  return trades.filter((t) => {
+    const haystack = [
+      t?.symbol,
+      t?.side,
+      t?.id,
+      t?.entry_order_id,
+      t?.exit_order_id,
+      t?.source,
+      getTradeExitTrigger(t),
+      t?.thesis,
+      t?.trade_rationale,
+      t?.executive_summary,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(needle);
+  });
 }
