@@ -407,11 +407,10 @@ class BacktestKlineCache:
             self.cache_hits += 1
             return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
-        # Even without a covering fetch_log entry, check if bars were pre-loaded directly
-        existing = self._read_bars(norm_sym, norm_int, s_date, e_date)
+        # Only read pre-loaded bars if we skip fetching or the fetch fails.
         if not self.allow_fetch or self.fetcher is None:
             self.cache_misses += 1
-            return existing
+            return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
         if self.new_fetches_used >= self.max_new_fetches:
             logger.warning(
@@ -424,7 +423,7 @@ class BacktestKlineCache:
                 e_date,
             )
             self.cache_misses += 1
-            return existing
+            return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
         remaining_quota = self._check_remaining_quota()
         if remaining_quota is not None and remaining_quota <= 0:
@@ -435,7 +434,7 @@ class BacktestKlineCache:
                 norm_int,
             )
             self.cache_misses += 1
-            return existing
+            return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
         self.cache_misses += 1
         self.new_fetches_used += 1
@@ -443,12 +442,12 @@ class BacktestKlineCache:
             resp = self.fetcher(norm_sym, norm_int, s_date, e_date)
         except Exception as exc:
             logger.warning("K-line fetcher raised error for %s %s: %s", norm_sym, norm_int, exc)
-            return existing
+            return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
         if not isinstance(resp, dict) or resp.get("status") != "OK":
             err = resp.get("error") if isinstance(resp, dict) else resp
             logger.warning("K-line fetch failed for %s %s (%s..%s): %s", norm_sym, norm_int, s_date, e_date, err)
-            return existing
+            return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
         raw_candles = resp.get("candles")
         if raw_candles is None:
@@ -462,7 +461,7 @@ class BacktestKlineCache:
                 norm_sym,
                 norm_int,
             )
-            return existing
+            return self._read_bars(norm_sym, norm_int, s_date, e_date)
         is_complete = (
             resp.get("is_complete") is True
             and not bool(resp.get("is_partial") or resp.get("truncated"))

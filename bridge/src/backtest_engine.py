@@ -157,6 +157,10 @@ class BacktestConfig:
             raise ValueError(f"Unsupported trading_mode '{self.trading_mode}'. Allowed: {ALLOWED_MODES}")
 
         self.interval = _normalize_interval(self.interval)
+        if self.trading_mode == "DAY" and self.interval == "day":
+            raise ValueError(
+                "interval='day' cannot be used with trading_mode='DAY' (no intraday post-entry bars)"
+            )
 
         if self.entry_start is not None:
             self.entry_start = _parse_time_arg(self.entry_start, "entry_start")
@@ -514,7 +518,10 @@ def _resolve_sl_tp(rec: Dict[str, Any], entry_fill: float, cfg: BacktestConfig) 
     return sl_price, tp_price
 
 
-def _check_entry_eligibility(rec: Dict[str, Any], cfg: BacktestConfig) -> Tuple[Optional[str], Optional[datetime]]:
+def _check_entry_eligibility(
+    rec: Dict[str, Any],
+    cfg: BacktestConfig,
+) -> Tuple[Optional[str], Optional[Tuple[datetime, float, float, float]]]:
     """Evaluate all deterministic entry filters before touching K-line cache or OpenD quota."""
     if rec["status"] in CANCELLED_STATUSES or rec["status"] in ("MALFORMED_JSON", "UNKNOWN_FLOW", "UNKNOWN_SIDE"):
         return f"FILTERED_OUT:{rec['status']}", None
@@ -556,11 +563,11 @@ def _check_entry_eligibility(rec: Dict[str, Any], cfg: BacktestConfig) -> Tuple[
     except ValueError:
         return "FILTERED_OUT:INVALID_FILL_PRICE", None
     try:
-        _resolve_sl_tp(rec, entry_fill, cfg)
+        sl_price, tp_price = _resolve_sl_tp(rec, entry_fill, cfg)
     except ValueError:
         return "FILTERED_OUT:INVALID_SL_TP", None
 
-    return None, entry_dt_ny
+    return None, (entry_dt_ny, entry_fill, sl_price, tp_price)
 
 
 def _simulate_single_trade(
@@ -592,21 +599,14 @@ def _simulate_single_trade(
         "net_pnl": 0.0,
     }
 
-    skip_reason, entry_dt_ny = _check_entry_eligibility(rec, cfg)
-    if skip_reason is not None or entry_dt_ny is None:
+    skip_reason, precomputed = _check_entry_eligibility(rec, cfg)
+    if skip_reason is not None or precomputed is None:
         base["exit_reason"] = skip_reason or "FILTERED_OUT:UNKNOWN"
         return base
 
-    raw_entry = float(rec["entry_price"])
+    entry_dt_ny, entry_fill, sl_price, tp_price = precomputed
     qty = int(rec["quantity"])
-
     is_long = rec["position_side"] == "LONG"
-    entry_fill = _apply_slippage(raw_entry, cfg.slippage_bps, is_buy=is_long)
-    try:
-        sl_price, tp_price = _resolve_sl_tp(rec, entry_fill, cfg)
-    except ValueError:
-        base["exit_reason"] = "FILTERED_OUT:INVALID_SL_TP"
-        return base
     base["entry_price"] = entry_fill
     base["sl_price"] = sl_price
     base["tp_price"] = tp_price
@@ -614,8 +614,9 @@ def _simulate_single_trade(
     # Intraday bars are open-time keyed so bar_dt >= entry_dt_ny includes the entry bar.
     # For daily bars, exclude the entry day's full OHLC bar (it contains pre-entry price action).
     eligible_bars: List[Tuple[datetime, Dict[str, Any]]] = []
+    is_daily = cfg.interval == "day"
     for bar in bars:
-        bar_dt = _parse_bar_timestamp_ny(bar.get("time"))
+        bar_dt = _parse_bar_timestamp_ny(bar.get("time"), is_daily=is_daily)
         if bar_dt is None:
             continue
         if cfg.interval == "day":
