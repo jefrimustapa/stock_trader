@@ -253,3 +253,99 @@ export function closedTradesToCsv(trades = []) {
     .map((row) => row.map(escapeCsvCell).join(','))
     .join('\n');
 }
+
+export function activePositionsToCsv(positions = [], grossExposure = 0) {
+  const headers = [
+    'Symbol',
+    'Company',
+    'Side',
+    'Attribution',
+    'Qty',
+    'Buy Price',
+    'Current Market Price (Live)',
+    'Total Cost ($)',
+    'Market Value ($)',
+    'Weight (%)',
+    'Today P&L ($)',
+    'Gross P&L ($)',
+    'Gross P&L (%)',
+    'Est. Fees ($)',
+    'Net P&L ($)',
+    'Net P&L (%)',
+  ];
+
+  const list = Array.isArray(positions) ? positions : [];
+  const rows = list.filter(isActivePosition).map((pos) => {
+    const absQty = isValidNumber(pos.abs_qty) ? safeNumber(pos.abs_qty) : Math.abs(safeNumber(pos.qty));
+    const totalCost = Math.abs(safeNumber(pos.total_cost, 0));
+    const marketValue = Math.abs(safeNumber(pos.market_value, 0));
+    const grossPl = safeNumber(pos.unrealized_pl, 0);
+    const grossPlPct = isValidNumber(pos.unrealized_pl_pct)
+      ? safeNumber(pos.unrealized_pl_pct, 0)
+      : (totalCost > 0 ? Number(((grossPl / totalCost) * 100).toFixed(2)) : 0);
+    const estFees = Math.max(0, safeNumber(pos.estimated_fees, 0));
+    const netPl = isValidNumber(pos.net_unrealized_pl)
+      ? safeNumber(pos.net_unrealized_pl, 0)
+      : Number((grossPl - estFees).toFixed(2));
+    const netPlPct = isValidNumber(pos.net_pl_pct)
+      ? safeNumber(pos.net_pl_pct, 0)
+      : (totalCost > 0 ? Number(((netPl / totalCost) * 100).toFixed(2)) : 0);
+    const todayPl = safeNumber(pos.today_pl_val, 0);
+    const allocPct = computeAllocationPct(pos, grossExposure);
+    const attrLabel = pos.source === 'AGENT_PIPELINE'
+      ? 'Agent'
+      : pos.source === 'BROKER_IMPORT'
+      ? 'Broker / Manual'
+      : 'Reconciliation';
+
+    return [
+      pos.symbol || '',
+      pos.stock_name || '',
+      isShortPosition(pos) ? 'SHORT' : 'LONG',
+      attrLabel,
+      absQty,
+      safeNumber(pos.bought_price, 0).toFixed(3),
+      safeNumber(pos.current_price, 0).toFixed(3),
+      totalCost.toFixed(2),
+      marketValue.toFixed(2),
+      allocPct.toFixed(1),
+      todayPl.toFixed(2),
+      grossPl.toFixed(2),
+      grossPlPct.toFixed(2),
+      estFees.toFixed(2),
+      netPl.toFixed(2),
+      netPlPct.toFixed(2),
+    ];
+  });
+
+  return [headers, ...rows]
+    .map((row) => row.map(escapeCsvCell).join(','))
+    .join('\n');
+}
+
+export function closedTodayToCsv(positions = []) {
+  const headers = [
+    'Symbol',
+    'Company',
+    'Cost Price ($)',
+    'Last Price ($)',
+    'Realized P&L ($)',
+    'Today P&L ($)',
+    'Return (%)',
+  ];
+
+  const list = Array.isArray(positions) ? positions : [];
+  const rows = list.map((p) => [
+    p?.symbol || '',
+    p?.stock_name || p?.symbol || '',
+    safeNumber(p?.cost_price, 0).toFixed(3),
+    safeNumber(p?.nominal_price, 0).toFixed(3),
+    safeNumber(p?.pl_val, 0).toFixed(2),
+    safeNumber(p?.today_pl_val, 0).toFixed(2),
+    safeNumber(p?.pl_ratio, 0).toFixed(2),
+  ]);
+
+  return [headers, ...rows]
+    .map((row) => row.map(escapeCsvCell).join(','))
+    .join('\n');
+}

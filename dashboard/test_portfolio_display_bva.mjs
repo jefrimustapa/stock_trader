@@ -21,6 +21,8 @@ import {
   computeFilterCounts,
   computePositionsTotals,
   closedTradesToCsv,
+  activePositionsToCsv,
+  closedTodayToCsv,
 } from './src/utils/portfolioDisplay.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -165,6 +167,21 @@ assert(csv.includes('"\'=CMD(""calc""), ""strong"" volume\nConfirmed"'), 'CSV mu
 assert(csv.includes(',-,'), 'Null sell_market_price must render as "-"');
 assert.strictEqual(closedTradesToCsv([]).split('\n').length, 1, 'Empty trades outputs header only');
 console.log('[PASS] closedTradesToCsv BVA (4/4)');
+
+// 8b. activePositionsToCsv & closedTodayToCsv BVA
+const holdingsCsv = activePositionsToCsv(samplePositions, grossExposure);
+const holdingsLines = holdingsCsv.split('\n');
+assert.strictEqual(holdingsLines.length, 5, 'Should output header + 4 active rows (excluding qty=0)');
+assert(holdingsLines[0].includes('Weight (%)'), 'Holdings CSV missing Weight (%)');
+assert(holdingsCsv.includes('US.TSLA'), 'Holdings CSV missing SHORT row');
+assert.strictEqual(activePositionsToCsv([]).split('\n').length, 1, 'Empty holdings outputs header only');
+
+const closedTodayCsv = closedTodayToCsv([
+  { symbol: 'US.MSFT', stock_name: 'Microsoft, Corp', cost_price: 420.5, nominal_price: 428.1, pl_val: 60.8, today_pl_val: 60.8, pl_ratio: 1.81 },
+]);
+assert(closedTodayCsv.includes('"Microsoft, Corp"'), 'Closed today CSV must escape comma in company name');
+assert.strictEqual(closedTodayToCsv([]).split('\n').length, 1, 'Empty closed today outputs header only');
+console.log('[PASS] activePositionsToCsv & closedTodayToCsv BVA (6/6)');
 
 // 9. Structural regression: no duplicate fetchClosedTrades inside TablePagination handlers
 const pageSrc = fs.readFileSync(path.join(__dirname, 'src/pages/PortfolioPage.jsx'), 'utf8');

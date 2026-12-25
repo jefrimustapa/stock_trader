@@ -69,6 +69,8 @@ import {
   computeFilterCounts,
   computePositionsTotals,
   closedTradesToCsv,
+  activePositionsToCsv,
+  closedTodayToCsv,
 } from '../utils/portfolioDisplay';
 
 export function PortfolioPage({ onNavigate, screenerConfig }) {
@@ -269,17 +271,28 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     setFilterType('ALL');
   };
 
-  const handleExportClosedTradesCsv = () => {
-    const csv = closedTradesToCsv(closedTrades);
+  const downloadCsv = (csv, filename) => {
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `closed-trades-page-${closedTradesPage + 1}.csv`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportClosedTradesCsv = () => {
+    downloadCsv(closedTradesToCsv(closedTrades), `closed-trades-page-${closedTradesPage + 1}.csv`);
+  };
+
+  const handleExportHoldingsCsv = () => {
+    downloadCsv(activePositionsToCsv(filteredPositions, grossExposure), 'active-holdings.csv');
+  };
+
+  const handleExportClosedTodayCsv = () => {
+    downloadCsv(closedTodayToCsv(closedTodayPositions), 'closed-today.csv');
   };
 
   const handleQuickNav = (pageId) => {
@@ -966,6 +979,17 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               >
                 Losers ({filterCounts.losers})
               </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<DownloadIcon fontSize="small" />}
+                onClick={handleExportHoldingsCsv}
+                disabled={filteredPositions.length === 0}
+                data-testid="holdings-export-csv-btn"
+                sx={{ textTransform: 'none', borderRadius: 2 }}
+              >
+                Export CSV
+              </Button>
             </Box>
           </Paper>
 
@@ -1564,15 +1588,28 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 </Typography>
               </Box>
             </Box>
-            <Chip
-              size="small"
-              label={`Broker P&L Today: ${formatPortfolioCurrency(todayBrokerPl, true)}`}
-              sx={{
-                fontWeight: 700,
-                bgcolor: todayBrokerPl >= 0 ? sneatTokens.success.soft : sneatTokens.error.soft,
-                color: todayBrokerPl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
-              }}
-            />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Chip
+                size="small"
+                label={`Broker P&L Today: ${formatPortfolioCurrency(todayBrokerPl, true)}`}
+                sx={{
+                  fontWeight: 700,
+                  bgcolor: todayBrokerPl >= 0 ? sneatTokens.success.soft : sneatTokens.error.soft,
+                  color: todayBrokerPl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                }}
+              />
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<DownloadIcon fontSize="small" />}
+                onClick={handleExportClosedTodayCsv}
+                disabled={closedTodayPositions.length === 0}
+                data-testid="closed-today-export-csv-btn"
+                sx={{ textTransform: 'none', borderRadius: 2 }}
+              >
+                Export CSV
+              </Button>
+            </Box>
           </Box>
 
           {closedTodayPositions.length === 0 ? (
