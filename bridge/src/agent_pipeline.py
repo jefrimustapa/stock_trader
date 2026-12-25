@@ -2091,12 +2091,16 @@ class AgentPipeline:
         # Strip SEC EDGAR jurisdiction/state tags (e.g. \DE\, /MD/, (DE)) and trailing share-class qualifiers
         ascii_title = re.sub(r"\s*[\\/]+[A-Za-z0-9]{2,}[\\/]+\s*", " ", ascii_title)
         ascii_title = re.sub(r"\s*\(\s*[A-Z]{2}\s*\)\s*", " ", ascii_title)
-        ascii_title = re.sub(
+        # Strip trailing share-class qualifiers repeatedly (e.g. "Class A Common Stock")
+        trailing_qualifier_re = re.compile(
             r"(?:\s*[-–—]\s*|\s+)(?:class\s+[a-z0-9]+|common\s+stock|ordinary\s+shares?|adr|ads|new)\s*$",
-            "",
-            ascii_title,
             flags=re.IGNORECASE,
-        ).strip()
+        )
+        while True:
+            updated_title = trailing_qualifier_re.sub("", ascii_title).strip()
+            if updated_title == ascii_title:
+                break
+            ascii_title = updated_title
         if not ascii_title:
             return list(items), 0, False
         norm_ticker = str(clean_ticker or "").strip().upper().removeprefix("US.")
@@ -2111,11 +2115,12 @@ class AgentPipeline:
             w for w in re.split(r"\s+", ascii_title)
             if w and re.sub(r"[^a-zA-Z0-9]", "", w).lower() not in cls._NEWS_LEGAL_SUFFIXES
         ]
-        # Strip trailing structural suffixes (e.g. "American Airlines Group" -> "American Airlines")
-        # only when >= 3 words remain so two-word brands like "On Holding" stay intact.
+        # Strip trailing structural suffixes (e.g. "American Airlines Group" -> "American Airlines",
+        # "Capital One Financial" -> "Capital One") only when >= 3 words remain so two-word brands stay intact.
+        trailing_phrase_suffixes = cls._NEWS_STRUCTURAL_SUFFIXES | {"financial"}
         while (
             len(stripped_words) >= 3
-            and re.sub(r"[^a-zA-Z0-9]", "", stripped_words[-1]).lower() in cls._NEWS_STRUCTURAL_SUFFIXES
+            and re.sub(r"[^a-zA-Z0-9]", "", stripped_words[-1]).lower() in trailing_phrase_suffixes
         ):
             stripped_words.pop()
         cleaned_phrase = " ".join(stripped_words).strip(" ,.-&")
@@ -2147,6 +2152,10 @@ class AgentPipeline:
             # Avoid bare single-letter parenthetical collisions like "Class (A)" or "Series (C)".
             if len(norm_ticker) >= 2:
                 ticker_patterns.append(re.compile(rf"\(\s*{esc}\s*\)"))
+            # For acronym-only generic names (e.g. AIG = American International Group),
+            # allow case-sensitive uppercase ticker match only when no distinctive name token exists.
+            if not name_tokens and len(norm_ticker) >= 3:
+                ticker_patterns.append(re.compile(rf"\b{esc}\b"))
 
         if not name_tokens and not phrase_patterns and not ticker_patterns:
             return list(items), 0, False
@@ -2434,7 +2443,16 @@ class AgentPipeline:
                 news_items, clean_ticker, candidate.get("company_name")
             )
         elif news_items:
-            logger.warning("[Nawwar] Payload news_items supplied for %s without company_name; entity filter skipped.", symbol)
+            sanitized_items = [it for it in news_items if isinstance(it, dict)]
+            if len(sanitized_items) != len(news_items):
+                logger.warning(
+                    "[Nawwar] Dropped %d non-dict item(s) from unfiltered news_items payload for %s.",
+                    len(news_items) - len(sanitized_items),
+                    symbol,
+                )
+            news_items = sanitized_items
+            if news_items:
+                logger.warning("[Nawwar] Payload news_items supplied for %s without company_name; entity filter skipped.", symbol)
 
         # Clear stale pre-populated news metadata when no surviving headlines remain.
         if not news_items:

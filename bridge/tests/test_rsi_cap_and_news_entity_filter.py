@@ -339,6 +339,36 @@ class TestNewsEntityFilter(unittest.TestCase):
         self.assertTrue(res_bad["zero_news_fallback"])
         self.assertFalse(res_bad["passed"])
 
+        # COF, AIG, stacked Class A Common Stock, and non-dict payload without company_name
+        kept_cof, _, _ = AgentPipeline._filter_news_by_entity(
+            [{"title": "Capital One beats Q4 earnings", "source": "YAHOO_RSS"}],
+            "COF",
+            "Capital One Financial Corp",
+        )
+        self.assertEqual([x["title"] for x in kept_cof], ["Capital One beats Q4 earnings"])
+
+        kept_aig, _, _ = AgentPipeline._filter_news_by_entity(
+            [{"title": "AIG posts strong Q4 underwriting profit", "source": "YAHOO_RSS"}],
+            "AIG",
+            "American International Group, Inc.",
+        )
+        self.assertEqual([x["title"] for x in kept_aig], ["AIG posts strong Q4 underwriting profit"])
+
+        kept_aal_stack, _, _ = AgentPipeline._filter_news_by_entity(
+            [{"title": "American Airlines Q4 profit surges", "source": "YAHOO_RSS"}],
+            "AAL",
+            "American Airlines Group Inc. Class A Common Stock",
+        )
+        self.assertEqual([x["title"] for x in kept_aal_stack], ["American Airlines Q4 profit surges"])
+
+        res_nd_nocn = pipeline.evaluate_nawwar_sentiment(
+            {"symbol": "US.MAAS", "price": 25.24, "news_items": ["bad-item"]},
+            trading_mode="DAY",
+        )
+        self.assertEqual(res_nd_nocn["news_count"], 0)
+        self.assertTrue(res_nd_nocn["zero_news_fallback"])
+        self.assertFalse(res_nd_nocn["passed"])
+
     def test_nawwar_e2e_mixed_and_all_colliding_headlines(self) -> None:
         pipeline = AgentPipeline.__new__(AgentPipeline)
         pipeline.moomoo_client = None
