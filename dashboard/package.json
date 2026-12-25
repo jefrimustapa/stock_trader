@@ -24,8 +24,7 @@
     "jsonwebtoken": "^9.0.2",
     "lightweight-charts": "^5.3.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "recharts": "^3.11.3"
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.7.0",

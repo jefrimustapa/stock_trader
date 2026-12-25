@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Box,
   Grid,
@@ -34,16 +34,7 @@ import FilterAltOffIcon from '@mui/icons-material/FilterAltOff';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
-import {
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  ReferenceLine,
-  Tooltip as RechartsTooltip,
-} from 'recharts';
+import { createChart, AreaSeries, ColorType, CrosshairMode, LineStyle } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens, sneatTokens } from '../theme';
 import SegmentedTabs from '../components/SegmentedTabs';
@@ -117,47 +108,140 @@ function formatShortDate(dateStr) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
-function EquityCurveTooltip({ active, payload, tokens }) {
-  if (!active || !payload || payload.length === 0) return null;
-  const pt = payload[0]?.payload;
-  if (!pt) return null;
-  const cumPos = pt.value >= 0;
-  const tradePos = (pt.tradePnl ?? 0) >= 0;
-
-  return (
-    <Box
-      sx={{
-        bgcolor: tokens.surface.elevated,
-        border: `1px solid ${tokens.surface.border}`,
-        borderRadius: 1.5,
-        px: 1.5,
-        py: 1,
-        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
-      }}
-    >
-      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.25 }}>
-        {formatShortDate(pt.dateLabel) || pt.dateLabel || '-'}
-        {pt.symbol ? ` • ${pt.symbol}` : ''}
-      </Typography>
-      <Typography
-        variant="body2"
-        sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, color: cumPos ? tokens.success.main : tokens.error.main }}
-      >
-        Cumulative: {formatUsd(pt.value, true)}
-      </Typography>
-      {pt.tradePnl !== undefined && (
-        <Typography
-          variant="caption"
-          sx={{ ...TABULAR_NUMS_SX, fontWeight: 600, color: tradePos ? tokens.success.main : tokens.error.main }}
-        >
-          Trade P/L: {formatUsd(pt.tradePnl, true)}
-        </Typography>
-      )}
-    </Box>
-  );
-}
-
 function EquityCurveChart({ data, isDark }) {
+  const containerRef = useRef(null);
+  const chartRef = useRef(null);
+  const [tooltip, setTooltip] = useState(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !data || data.length === 0) return undefined;
+
+    const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
+    const pointByTime = new Map(data.map((d) => [d.time, d]));
+
+    const chart = createChart(el, {
+      width: el.clientWidth || 500,
+      height: 260,
+      layout: {
+        background: { type: ColorType.Solid, color: 'transparent' },
+        textColor: tokens.surface.textSecondary,
+        attributionLogo: false,
+      },
+      localization: {
+        priceFormatter: (price) => formatUsd(price, false),
+      },
+      grid: {
+        vertLines: { color: isDark ? 'rgba(42, 45, 53, 0.55)' : 'rgba(229, 231, 235, 0.7)' },
+        horzLines: { color: isDark ? 'rgba(42, 45, 53, 0.55)' : 'rgba(229, 231, 235, 0.7)' },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+      },
+      rightPriceScale: {
+        borderVisible: false,
+        scaleMargins: { top: 0.14, bottom: 0.14 },
+        minimumWidth: 74,
+      },
+      timeScale: {
+        borderVisible: false,
+        timeVisible: false,
+        rightOffset: 2,
+        tickMarkFormatter: (ts) => {
+          const d = new Date(Number(ts) * 1000);
+          if (Number.isNaN(d.getTime())) return '';
+          return d.toLocaleDateString('en-US', {
+            timeZone: 'America/New_York',
+            month: 'short',
+            day: 'numeric',
+          });
+        },
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        axisPressedMouseMove: { time: true, price: true },
+        axisDoubleClickReset: { time: true, price: true },
+        mouseWheel: true,
+        pinch: true,
+      },
+    });
+    chartRef.current = chart;
+
+    const lastVal = data[data.length - 1]?.value ?? 0;
+    const isPositive = lastVal >= 0;
+    const lineColor = isPositive ? tokens.success.main : tokens.error.main;
+
+    const series = chart.addSeries(AreaSeries, {
+      lineColor,
+      topColor: isPositive
+        ? (isDark ? 'rgba(0, 192, 135, 0.32)' : 'rgba(0, 184, 124, 0.26)')
+        : (isDark ? 'rgba(246, 70, 93, 0.32)' : 'rgba(230, 57, 80, 0.26)'),
+      bottomColor: isPositive
+        ? (isDark ? 'rgba(0, 192, 135, 0.02)' : 'rgba(0, 184, 124, 0.02)')
+        : (isDark ? 'rgba(246, 70, 93, 0.02)' : 'rgba(230, 57, 80, 0.02)'),
+      lineWidth: 2,
+      priceLineColor: lineColor,
+      lastValueVisible: true,
+      priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+    });
+
+    series.createPriceLine({
+      price: 0,
+      color: isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(17, 24, 39, 0.28)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: false,
+      title: '',
+    });
+
+    series.setData(data.map((d) => ({ time: d.time, value: d.value })));
+    chart.timeScale().fitContent();
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param || !param.point || param.time === undefined || param.point.x < 0 || param.point.y < 0) {
+        setTooltip(null);
+        return;
+      }
+      const meta = pointByTime.get(param.time);
+      if (!meta) {
+        setTooltip(null);
+        return;
+      }
+      setTooltip({
+        x: param.point.x,
+        y: param.point.y,
+        width: el.clientWidth || 500,
+        dateLabel: meta.dateLabel,
+        symbol: meta.symbol,
+        value: meta.value,
+        tradePnl: meta.tradePnl,
+      });
+    });
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0) {
+          chart.applyOptions({ width: entry.contentRect.width });
+        }
+      }
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      chart.remove();
+      chartRef.current = null;
+      setTooltip(null);
+    };
+  }, [data, isDark]);
+
   if (!data || data.length === 0) {
     return (
       <Box sx={{ height: 260, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -169,69 +253,74 @@ function EquityCurveChart({ data, isDark }) {
   }
 
   const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
-  const lastVal = data[data.length - 1]?.value ?? 0;
-  const isPositive = lastVal >= 0;
-  const lineColor = isPositive ? tokens.success.main : tokens.error.main;
-  const gradientId = isPositive ? 'equityPosGrad' : 'equityNegGrad';
-  const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(17, 24, 39, 0.08)';
-  const chartData = data.map((d, idx) => ({
-    ...d,
-    idx,
-    shortLabel: formatShortDate(d.dateLabel),
-  }));
+  const tipLeft = tooltip ? Math.min(Math.max(8, tooltip.x + 14), Math.max(8, tooltip.width - 190)) : 0;
+  const tipTop = tooltip ? Math.max(8, tooltip.y - 68) : 0;
 
   return (
-    <Box sx={{ width: '100%', height: 260, ...TABULAR_NUMS_SX }}>
-      <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={chartData} margin={{ top: 12, right: 12, left: 4, bottom: 4 }}>
-          <defs>
-            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor={lineColor} stopOpacity={isDark ? 0.34 : 0.28} />
-              <stop offset="95%" stopColor={lineColor} stopOpacity={0.02} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid stroke={gridColor} strokeDasharray="3 3" vertical={false} />
-          <XAxis
-            dataKey="idx"
-            tickFormatter={(i) => chartData[i]?.shortLabel || ''}
-            tick={{ fill: tokens.surface.textSecondary, fontSize: 11 }}
-            axisLine={{ stroke: tokens.surface.border }}
-            tickLine={false}
-            minTickGap={32}
-          />
-          <YAxis
-            width={74}
-            tickFormatter={(v) => {
-              const num = Number(v || 0);
-              if (!Number.isFinite(num)) return '$0';
-              const sign = num < 0 ? '-' : '';
-              return `${sign}$${Math.abs(num).toLocaleString('en-US', {
-                maximumFractionDigits: Math.abs(num) >= 100 ? 0 : 2,
-              })}`;
+    <Box sx={{ position: 'relative', width: '100%' }}>
+      <Box ref={containerRef} sx={{ width: '100%', height: 260 }} />
+      {tooltip && (
+        <Box
+          sx={{
+            position: 'absolute',
+            left: tipLeft,
+            top: tipTop,
+            pointerEvents: 'none',
+            zIndex: 10,
+            bgcolor: tokens.surface.elevated,
+            border: `1px solid ${tokens.surface.border}`,
+            borderRadius: 1.5,
+            px: 1.25,
+            py: 0.75,
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
+          }}
+        >
+          <Typography variant="caption" color="text.secondary" display="block">
+            {formatShortDate(tooltip.dateLabel) || tooltip.dateLabel || '-'}
+            {tooltip.symbol ? ` • ${tooltip.symbol}` : ''}
+          </Typography>
+          <Typography
+            variant="caption"
+            display="block"
+            sx={{
+              ...TABULAR_NUMS_SX,
+              fontWeight: 700,
+              color: tooltip.value >= 0 ? tokens.success.main : tokens.error.main,
             }}
-            tick={{ fill: tokens.surface.textSecondary, fontSize: 11 }}
-            axisLine={false}
-            tickLine={false}
-            domain={[(min) => Math.min(min, 0), (max) => Math.max(max, 0)]}
-          />
-          <ReferenceLine y={0} stroke={isDark ? 'rgba(255,255,255,0.28)' : 'rgba(17,24,39,0.28)'} strokeDasharray="4 4" />
-          <RechartsTooltip
-            content={<EquityCurveTooltip tokens={tokens} />}
-            cursor={{ stroke: 'rgba(255, 107, 0, 0.55)', strokeWidth: 1, strokeDasharray: '3 3' }}
-          />
-          <Area
-            type="monotone"
-            dataKey="value"
-            baseValue={0}
-            stroke={lineColor}
-            strokeWidth={2}
-            fill={`url(#${gradientId})`}
-            dot={chartData.length <= 2 ? { r: 3, fill: lineColor } : false}
-            activeDot={{ r: 4, fill: lineColor, stroke: tokens.surface.card, strokeWidth: 2 }}
-            isAnimationActive={false}
-          />
-        </AreaChart>
-      </ResponsiveContainer>
+          >
+            Cumulative: {formatUsd(tooltip.value, true)}
+          </Typography>
+          {tooltip.tradePnl !== undefined && (
+            <Typography
+              variant="caption"
+              display="block"
+              sx={{
+                ...TABULAR_NUMS_SX,
+                fontWeight: 600,
+                color: tooltip.tradePnl >= 0 ? tokens.success.main : tokens.error.main,
+              }}
+            >
+              Trade P/L: {formatUsd(tooltip.tradePnl, true)}
+            </Typography>
+          )}
+        </Box>
+      )}
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mt: 0.5 }}>
+        <Typography variant="caption" color="text.secondary">
+          Drag X/Y axis to resize • Scroll to zoom • Double-click axis to reset
+        </Typography>
+        <Button
+          size="small"
+          variant="text"
+          sx={{ py: 0, px: 0.75, minWidth: 'auto', fontSize: '0.7rem' }}
+          onClick={() => {
+            chartRef.current?.timeScale().fitContent();
+            chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+          }}
+        >
+          Reset Zoom
+        </Button>
+      </Box>
     </Box>
   );
 }
