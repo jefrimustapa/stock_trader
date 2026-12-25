@@ -19,7 +19,14 @@ const SCREENSHOT_PATH = process.env.SCREENSHOT_PATH || '/qa/hom662_analytics_bet
 
   await page.waitForSelector('[data-testid="analytics-page"]', { timeout: 15000 });
 
-  // 1. Verify all 6 KPI cards render
+  // 1. Verify Filter Bar renders ABOVE KPI grid
+  const filterBox = await page.locator('[data-testid="analytics-filter-bar"]').boundingBox();
+  const kpiBox = await page.locator('[data-testid="analytics-kpi-grid"]').boundingBox();
+  assert.ok(filterBox && kpiBox, 'Expected filter bar and KPI grid to be visible');
+  assert.ok(filterBox.y < kpiBox.y, `Expected Filter Bar (y=${filterBox.y}) above KPI grid (y=${kpiBox.y})`);
+  console.log('[E2E] Filter bar above KPI grid verified.');
+
+  // 2. Verify all 6 KPI cards & Live Snapshot label render
   const kpiIds = [
     'kpi-card-net-realized',
     'kpi-card-unrealized',
@@ -32,24 +39,40 @@ const SCREENSHOT_PATH = process.env.SCREENSHOT_PATH || '/qa/hom662_analytics_bet
     const visible = await page.isVisible(`[data-testid="${id}"]`);
     assert.strictEqual(visible, true, `Expected KPI card ${id} to be visible`);
   }
-  console.log('[E2E] All 6 KPI cards verified.');
+  assert.strictEqual(await page.isVisible('[data-testid="kpi-unrealized-scope"]'), true, 'Expected Live Snapshot badge');
+  console.log('[E2E] All 6 KPI cards + Live Snapshot verified.');
 
   // Wait for loading spinner to finish
   await page.waitForFunction(() => !document.querySelector('.MuiCircularProgress-root'), { timeout: 15000 });
 
   const hasLedger = await page.isVisible('[data-testid="trade-ledger-table"]');
   if (hasLedger) {
-    // 2. Verify 4 charts render
+    // 2. Verify 4 charts + Fees ($) column + ET timestamps render
     for (const cid of ['chart-equity-curve', 'chart-period-pnl', 'chart-symbol-pnl', 'chart-exit-distribution']) {
       assert.strictEqual(await page.isVisible(`[data-testid="${cid}"]`), true, `Expected ${cid} to be visible`);
     }
-    console.log('[E2E] All 4 charts and trade ledger verified.');
+    const ledgerText = await page.locator('[data-testid="trade-ledger-table"]').textContent();
+    assert.ok(ledgerText.includes('Fees ($)'), 'Expected Fees ($) column header in Trade Ledger');
+    assert.ok(ledgerText.includes(' ET'), 'Expected ET timezone suffix in Trade Ledger timestamps');
+    console.log('[E2E] All 4 charts, Fees ($) column, ET timestamps, and trade ledger verified.');
 
     // Capture full-page screenshot of populated analytics
     await page.screenshot({ path: SCREENSHOT_PATH, fullPage: true });
     console.log(`[E2E] Screenshot saved to ${SCREENSHOT_PATH}`);
 
-    // 3. Test CSV export download
+    // 3. Sort by Fees ($) header and assert aria-sort toggles desc -> asc and values reorder
+    const feesHeader = page.locator('[data-testid="trade-ledger-table"] th', { hasText: 'Fees ($)' });
+    const feesSortBtn = feesHeader.locator('.MuiTableSortLabel-root');
+    await feesSortBtn.click();
+    assert.strictEqual(await feesHeader.getAttribute('aria-sort'), 'descending', 'Expected Fees ($) descending sort');
+    const firstDescFee = parseFloat((await page.locator('[data-testid="trade-ledger-table"] tbody tr').first().locator('td').nth(7).innerText()).replace(/[^0-9.-]/g, ''));
+    await feesSortBtn.click();
+    assert.strictEqual(await feesHeader.getAttribute('aria-sort'), 'ascending', 'Expected Fees ($) ascending sort');
+    const firstAscFee = parseFloat((await page.locator('[data-testid="trade-ledger-table"] tbody tr').first().locator('td').nth(7).innerText()).replace(/[^0-9.-]/g, ''));
+    assert.ok(firstDescFee >= firstAscFee, `Expected desc fee (${firstDescFee}) >= asc fee (${firstAscFee})`);
+    console.log(`[E2E] Fees ($) sort verified: desc=$${firstDescFee.toFixed(2)}, asc=$${firstAscFee.toFixed(2)}`);
+
+    // 4. Test CSV export download
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 10000 }),
       page.click('[data-testid="export-csv-btn"]'),
@@ -58,7 +81,31 @@ const SCREENSHOT_PATH = process.env.SCREENSHOT_PATH || '/qa/hom662_analytics_bet
     assert.ok(filename.endsWith('.csv'), `Expected .csv download, got ${filename}`);
     console.log(`[E2E] CSV export verified: ${filename}`);
 
-    // 4. Test date preset toggle (7D -> All Time)
+    // 5. Test Side filter & URL hash reload persistence
+    await page.click('[data-testid="filter-side-select"]');
+    await page.getByRole('option', { name: 'LONG' }).click();
+    await page.waitForFunction(() => window.location.hash.includes('side=LONG'), { timeout: 5000 });
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="analytics-page"]', { timeout: 15000 });
+    assert.ok(page.url().includes('side=LONG'), 'Expected side=LONG to persist after reload');
+    const sideSelectText = await page.locator('[data-testid="filter-side-select"]').innerText();
+    assert.ok(sideSelectText.includes('LONG'), `Expected Side select to display LONG after reload, got: ${sideSelectText}`);
+    console.log('[E2E] Side filter URL hash reload persistence verified.');
+
+    // 6. Test Exit Trigger filter dropdown
+    await page.click('[data-testid="filter-reset-btn"]');
+    await page.click('[data-testid="filter-exit-trigger-select"]');
+    const options = page.getByRole('option');
+    const optCount = await options.count();
+    if (optCount > 1) {
+      await options.nth(1).click();
+      await page.waitForFunction(() => window.location.hash.includes('exit='), { timeout: 5000 });
+    } else {
+      await options.nth(0).click();
+    }
+    await page.click('[data-testid="filter-reset-btn"]');
+
+    // 7. Test date preset toggle (7D -> All Time)
     await page.click('[data-testid="filter-date-7d"]');
     await page.click('[data-testid="filter-date-all"]');
   } else {

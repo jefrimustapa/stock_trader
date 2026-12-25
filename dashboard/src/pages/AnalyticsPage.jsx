@@ -25,6 +25,7 @@ import {
   CircularProgress,
   Alert,
   Tooltip,
+  Divider,
   useTheme,
 } from '@mui/material';
 import DownloadIcon from '@mui/icons-material/Download';
@@ -43,6 +44,7 @@ import {
   buildEquityCurve,
   buildPeriodPnlSeries,
   buildSymbolPnlRanking,
+  splitTopWorstSymbols,
   buildExitTriggerBreakdown,
   sortTrades,
   tradesToCsv,
@@ -53,7 +55,13 @@ import {
   getTradeMode,
   getTradeSourceCategory,
   getTradeExitTrigger,
+  parseAnalyticsHashParams,
+  serializeAnalyticsHashParams,
+  countActiveAnalyticsFilters,
+  normalizeSymbol,
 } from '../utils/pnlAnalytics';
+
+const TABULAR_NUMS_SX = { fontVariantNumeric: 'tabular-nums' };
 
 const DATE_PRESETS = [
   { id: 'TODAY', label: 'Today' },
@@ -79,7 +87,7 @@ function formatDateTime(iso) {
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString('en-US', {
+  const formatted = d.toLocaleString('en-US', {
     timeZone: 'America/New_York',
     month: 'short',
     day: '2-digit',
@@ -88,6 +96,7 @@ function formatDateTime(iso) {
     minute: '2-digit',
     hour12: false,
   });
+  return `${formatted} ET`;
 }
 
 function EquityCurveChart({ data, isDark }) {
@@ -267,15 +276,22 @@ export function AnalyticsPage() {
   const [rawTrades, setRawTrades] = useState([]);
   const [unrealizedData, setUnrealizedData] = useState({});
 
-  // Filters
-  const [datePreset, setDatePreset] = useState('ALL');
-  const [customStart, setCustomStart] = useState('');
-  const [customEnd, setCustomEnd] = useState('');
-  const [selectedSymbols, setSelectedSymbols] = useState([]);
-  const [modeFilter, setModeFilter] = useState('ALL');
-  const [sourceFilter, setSourceFilter] = useState('ALL');
-  const [outcomeFilter, setOutcomeFilter] = useState('ALL');
-  const [periodGranularity, setPeriodGranularity] = useState('daily');
+  // Filters (initialized from URL hash query string for reload persistence)
+  const initialFilters = useMemo(
+    () => parseAnalyticsHashParams(typeof window !== 'undefined' ? window.location.hash : ''),
+    []
+  );
+  const [datePreset, setDatePreset] = useState(initialFilters.datePreset);
+  const [customStart, setCustomStart] = useState(initialFilters.customStart);
+  const [customEnd, setCustomEnd] = useState(initialFilters.customEnd);
+  const [selectedSymbols, setSelectedSymbols] = useState(initialFilters.symbols);
+  const [modeFilter, setModeFilter] = useState(initialFilters.mode);
+  const [sourceFilter, setSourceFilter] = useState(initialFilters.source);
+  const [outcomeFilter, setOutcomeFilter] = useState(initialFilters.outcome);
+  const [sideFilter, setSideFilter] = useState(initialFilters.side);
+  const [exitTriggerFilter, setExitTriggerFilter] = useState(initialFilters.exitTrigger);
+  const [periodGranularity, setPeriodGranularity] = useState(initialFilters.periodGranularity);
+  const [showAllSymbols, setShowAllSymbols] = useState(false);
 
   // Table sort & pagination
   const [sortBy, setSortBy] = useState('exit_date');
@@ -306,13 +322,98 @@ export function AnalyticsPage() {
     fetchAnalytics();
   }, [fetchAnalytics]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const nextHash = serializeAnalyticsHashParams(
+      {
+        datePreset,
+        customStart,
+        customEnd,
+        symbols: selectedSymbols,
+        mode: modeFilter,
+        source: sourceFilter,
+        outcome: outcomeFilter,
+        side: sideFilter,
+        exitTrigger: exitTriggerFilter,
+        periodGranularity,
+      },
+      window.location.hash || '#/analytics'
+    );
+    if (nextHash !== window.location.hash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, [
+    datePreset,
+    customStart,
+    customEnd,
+    selectedSymbols,
+    modeFilter,
+    sourceFilter,
+    outcomeFilter,
+    sideFilter,
+    exitTriggerFilter,
+    periodGranularity,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onHashChange = () => {
+      const route = (window.location.hash || '').split('?')[0].replace(/^#\/?/, '').trim().toLowerCase();
+      if (route !== 'analytics') return;
+      const next = parseAnalyticsHashParams(window.location.hash);
+      setDatePreset(next.datePreset);
+      setCustomStart(next.customStart);
+      setCustomEnd(next.customEnd);
+      setSelectedSymbols(next.symbols);
+      setModeFilter(next.mode);
+      setSourceFilter(next.source);
+      setOutcomeFilter(next.outcome);
+      setSideFilter(next.side);
+      setExitTriggerFilter(next.exitTrigger);
+      setPeriodGranularity(next.periodGranularity);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const availableSymbols = useMemo(() => {
     const set = new Set();
     for (const t of rawTrades) {
-      if (t?.symbol) set.add(String(t.symbol).toUpperCase());
+      const sym = normalizeSymbol(t?.symbol);
+      if (sym) set.add(sym);
+    }
+    for (const s of selectedSymbols) {
+      const sym = normalizeSymbol(s);
+      if (sym) set.add(sym);
     }
     return Array.from(set).sort();
-  }, [rawTrades]);
+  }, [rawTrades, selectedSymbols]);
+
+  const availableExitTriggers = useMemo(() => {
+    const set = new Set();
+    for (const t of rawTrades) {
+      const trig = getTradeExitTrigger(t);
+      if (trig) set.add(trig);
+    }
+    if (exitTriggerFilter && exitTriggerFilter !== 'ALL') {
+      set.add(exitTriggerFilter);
+    }
+    return Array.from(set).sort();
+  }, [rawTrades, exitTriggerFilter]);
+
+  const activeFilterCount = useMemo(
+    () =>
+      countActiveAnalyticsFilters({
+        datePreset,
+        symbols: selectedSymbols,
+        mode: modeFilter,
+        source: sourceFilter,
+        outcome: outcomeFilter,
+        side: sideFilter,
+        exitTrigger: exitTriggerFilter,
+      }),
+    [datePreset, selectedSymbols, modeFilter, sourceFilter, outcomeFilter, sideFilter, exitTriggerFilter]
+  );
 
   const filteredTrades = useMemo(
     () =>
@@ -324,8 +425,21 @@ export function AnalyticsPage() {
         mode: modeFilter,
         source: sourceFilter,
         outcome: outcomeFilter,
+        side: sideFilter,
+        exitTrigger: exitTriggerFilter,
       }),
-    [rawTrades, datePreset, customStart, customEnd, selectedSymbols, modeFilter, sourceFilter, outcomeFilter]
+    [
+      rawTrades,
+      datePreset,
+      customStart,
+      customEnd,
+      selectedSymbols,
+      modeFilter,
+      sourceFilter,
+      outcomeFilter,
+      sideFilter,
+      exitTriggerFilter,
+    ]
   );
 
   const kpis = useMemo(() => computeKpis(filteredTrades, unrealizedData), [filteredTrades, unrealizedData]);
@@ -348,7 +462,7 @@ export function AnalyticsPage() {
 
   useEffect(() => {
     setPage(0);
-  }, [datePreset, customStart, customEnd, selectedSymbols, modeFilter, sourceFilter, outcomeFilter]);
+  }, [datePreset, customStart, customEnd, selectedSymbols, modeFilter, sourceFilter, outcomeFilter, sideFilter, exitTriggerFilter]);
 
   const handleSort = (col) => {
     if (sortBy === col) {
@@ -367,6 +481,8 @@ export function AnalyticsPage() {
     setModeFilter('ALL');
     setSourceFilter('ALL');
     setOutcomeFilter('ALL');
+    setSideFilter('ALL');
+    setExitTriggerFilter('ALL');
   };
 
   const handleExportCsv = () => {
@@ -383,10 +499,7 @@ export function AnalyticsPage() {
   };
 
   const maxSymbolAbs = Math.max(1, ...symbolRanking.map((s) => Math.abs(s.pnl)));
-  const topAndWorstSymbols = useMemo(() => {
-    if (symbolRanking.length <= 10) return symbolRanking;
-    return [...symbolRanking.slice(0, 5), ...symbolRanking.slice(-5)];
-  }, [symbolRanking]);
+  const symbolSplit = useMemo(() => splitTopWorstSymbols(symbolRanking, 5), [symbolRanking]);
 
   return (
     <Box data-testid="analytics-page" sx={{ pb: 4 }}>
@@ -430,188 +543,76 @@ export function AnalyticsPage() {
         </Alert>
       )}
 
-      {/* Top Row: 6 KPI Cards */}
-      <Grid container spacing={2} sx={{ mb: 3 }}>
-        <Grid item xs={12} sm={6} md={4} lg={2}>
-          <Card data-testid="kpi-card-net-realized" sx={{ height: '100%' }}>
-            <CardContent>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                NET REALIZED P/L
-              </Typography>
-              <Typography
-                variant="h6"
-                sx={{
-                  fontWeight: 700,
-                  mt: 0.5,
-                  color: kpis.netRealizedPnl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
-                }}
-              >
-                {formatUsd(kpis.netRealizedPnl, true)}
-              </Typography>
-              <Typography variant="caption" color="text.secondary" display="block">
-                {kpis.netRealizedPnlPct >= 0 ? '+' : ''}
-                {kpis.netRealizedPnlPct.toFixed(2)}% net return
-              </Typography>
-              <Typography variant="caption" color="text.secondary" data-testid="kpi-gross-realized" display="block">
-                Gross: {formatUsd(kpis.grossRealizedPnl, true)}
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={4} lg={2}>
-          <Card data-testid="kpi-card-unrealized" sx={{ height: '100%' }}>
-            <CardContent>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                UNREALIZED P/L
-              </Typography>
-              <Typography
-                variant="h6"
-                sx={{
-                  fontWeight: 700,
-                  mt: 0.5,
-                  color: kpis.unrealizedPnl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
-                }}
-              >
-                {formatUsd(kpis.unrealizedPnl, true)}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {kpis.openPositionsCount} open ({kpis.unrealizedPnlPct >= 0 ? '+' : ''}
-                {kpis.unrealizedPnlPct.toFixed(2)}%)
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={4} lg={2}>
-          <Card data-testid="kpi-card-win-rate" sx={{ height: '100%' }}>
-            <CardContent>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                WIN RATE
-              </Typography>
-              <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5 }}>
-                {kpis.winRate.toFixed(1)}%
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {kpis.winnersCount}W / {kpis.losersCount}L ({kpis.evenCount}E)
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={4} lg={2}>
-          <Card data-testid="kpi-card-profit-factor" sx={{ height: '100%' }}>
-            <CardContent>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                PROFIT FACTOR
-              </Typography>
-              <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5 }}>
-                {kpis.profitFactor === Infinity ? '∞' : Number(kpis.profitFactor).toFixed(2)}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                +{formatUsd(kpis.grossProfit)} / -{formatUsd(kpis.grossLoss)}
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={4} lg={2}>
-          <Card data-testid="kpi-card-avg-win-loss" sx={{ height: '100%' }}>
-            <CardContent>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                AVG WIN / AVG LOSS
-              </Typography>
-              <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, fontSize: '1.05rem' }}>
-                <Box component="span" sx={{ color: sneatTokens.success.main }}>
-                  {formatUsd(kpis.avgWin)}
-                </Box>
-                {' / '}
-                <Box component="span" sx={{ color: sneatTokens.error.main }}>
-                  {formatUsd(kpis.avgLoss)}
-                </Box>
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                R:R {kpis.riskRewardRatio === Infinity ? '∞' : `${Number(kpis.riskRewardRatio).toFixed(2)} : 1`}
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={4} lg={2}>
-          <Card data-testid="kpi-card-trades-fees" sx={{ height: '100%' }}>
-            <CardContent>
-              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                TRADES &amp; FEES
-              </Typography>
-              <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5 }}>
-                {kpis.totalTrades} trades
-              </Typography>
-              <Typography variant="caption" color="text.secondary" display="block">
-                Total fees: {formatUsd(kpis.totalFees)}
-              </Typography>
-              <Typography
-                variant="caption"
-                data-testid="kpi-fee-drag-pct"
-                display="block"
-                sx={{ color: kpis.feeDragPct > 2 ? sneatTokens.error.main : 'text.secondary', fontWeight: 600 }}
-              >
-                Fee Drag: {kpis.feeDragPct.toFixed(2)}%
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-      </Grid>
-
-      {/* Filter Bar */}
-      <Card sx={{ mb: 3 }}>
+      {/* Filter Bar (placed above KPI cards it controls) */}
+      <Card data-testid="analytics-filter-bar" sx={{ mb: 3 }}>
         <CardContent>
           <Stack spacing={2}>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
-              <SegmentedTabs
-                ariaLabel="Analytics date range presets"
-                dataTestId="filter-date-presets"
-                value={datePreset}
-                onChange={setDatePreset}
-                options={DATE_PRESETS.map((p) => ({
-                  value: p.id,
-                  label: p.label,
-                  color: 'neutral',
-                  testId: `filter-date-${p.id.toLowerCase()}`,
-                }))}
-              />
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5 }}>
+                <SegmentedTabs
+                  ariaLabel="Analytics date range presets"
+                  dataTestId="filter-date-presets"
+                  value={datePreset}
+                  onChange={setDatePreset}
+                  options={DATE_PRESETS.map((p) => ({
+                    value: p.id,
+                    label: p.label,
+                    color: 'neutral',
+                    testId: `filter-date-${p.id.toLowerCase()}`,
+                  }))}
+                />
 
-              {datePreset === 'CUSTOM' && (
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <TextField
-                    size="small"
-                    type="date"
-                    label="Start"
-                    InputLabelProps={{ shrink: true }}
-                    value={customStart}
-                    onChange={(e) => setCustomStart(e.target.value)}
-                    inputProps={{ 'data-testid': 'filter-custom-start' }}
-                  />
-                  <TextField
-                    size="small"
-                    type="date"
-                    label="End"
-                    InputLabelProps={{ shrink: true }}
-                    value={customEnd}
-                    onChange={(e) => setCustomEnd(e.target.value)}
-                    inputProps={{ 'data-testid': 'filter-custom-end' }}
-                  />
-                </Stack>
-              )}
+                {datePreset === 'CUSTOM' && (
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <TextField
+                      size="small"
+                      type="date"
+                      label="Start"
+                      InputLabelProps={{ shrink: true }}
+                      value={customStart}
+                      onChange={(e) => setCustomStart(e.target.value)}
+                      inputProps={{ 'data-testid': 'filter-custom-start' }}
+                    />
+                    <TextField
+                      size="small"
+                      type="date"
+                      label="End"
+                      InputLabelProps={{ shrink: true }}
+                      value={customEnd}
+                      onChange={(e) => setCustomEnd(e.target.value)}
+                      inputProps={{ 'data-testid': 'filter-custom-end' }}
+                    />
+                  </Stack>
+                )}
+              </Box>
 
-              <Button
-                size="small"
-                color="inherit"
-                startIcon={<FilterAltOffIcon />}
-                onClick={handleResetFilters}
-                data-testid="filter-reset-btn"
-              >
-                Reset Filters
-              </Button>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                {activeFilterCount > 0 && (
+                  <Chip
+                    data-testid="active-filter-count-chip"
+                    size="small"
+                    color="primary"
+                    variant="outlined"
+                    label={`${activeFilterCount} active`}
+                  />
+                )}
+                <Chip
+                  data-testid="matching-trades-chip"
+                  size="small"
+                  variant="outlined"
+                  label={`Showing ${filteredTrades.length} of ${rawTrades.length} trades`}
+                  sx={TABULAR_NUMS_SX}
+                />
+                <Button
+                  size="small"
+                  color="inherit"
+                  startIcon={<FilterAltOffIcon />}
+                  onClick={handleResetFilters}
+                  data-testid="filter-reset-btn"
+                >
+                  Reset Filters
+                </Button>
+              </Stack>
             </Box>
 
             <Grid container spacing={2}>
@@ -633,7 +634,7 @@ export function AnalyticsPage() {
                 />
               </Grid>
 
-              <Grid item xs={12} sm={4} md={2.5}>
+              <Grid item xs={6} sm={4} md={4}>
                 <FormControl fullWidth size="small">
                   <InputLabel>Mode</InputLabel>
                   <Select
@@ -649,7 +650,23 @@ export function AnalyticsPage() {
                 </FormControl>
               </Grid>
 
-              <Grid item xs={12} sm={4} md={3}>
+              <Grid item xs={6} sm={4} md={4}>
+                <FormControl fullWidth size="small">
+                  <InputLabel>Side</InputLabel>
+                  <Select
+                    value={sideFilter}
+                    label="Side"
+                    onChange={(e) => setSideFilter(e.target.value)}
+                    data-testid="filter-side-select"
+                  >
+                    <MenuItem value="ALL">All Sides</MenuItem>
+                    <MenuItem value="LONG">LONG</MenuItem>
+                    <MenuItem value="SHORT">SHORT</MenuItem>
+                  </Select>
+                </FormControl>
+              </Grid>
+
+              <Grid item xs={6} sm={4} md={4}>
                 <FormControl fullWidth size="small">
                   <InputLabel>Order Source</InputLabel>
                   <Select
@@ -665,7 +682,7 @@ export function AnalyticsPage() {
                 </FormControl>
               </Grid>
 
-              <Grid item xs={12} sm={4} md={2.5}>
+              <Grid item xs={6} sm={4} md={4}>
                 <FormControl fullWidth size="small">
                   <InputLabel>Outcome</InputLabel>
                   <Select
@@ -680,10 +697,179 @@ export function AnalyticsPage() {
                   </Select>
                 </FormControl>
               </Grid>
+
+              <Grid item xs={12} sm={4} md={4}>
+                <FormControl fullWidth size="small">
+                  <InputLabel>Exit Trigger</InputLabel>
+                  <Select
+                    value={exitTriggerFilter}
+                    label="Exit Trigger"
+                    onChange={(e) => setExitTriggerFilter(e.target.value)}
+                    data-testid="filter-exit-trigger-select"
+                  >
+                    <MenuItem value="ALL">All Exit Triggers</MenuItem>
+                    {availableExitTriggers.map((trig) => (
+                      <MenuItem key={trig} value={trig}>
+                        {trig}
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+              </Grid>
             </Grid>
           </Stack>
         </CardContent>
       </Card>
+
+      {/* Top KPI Grid: 3x2 on desktop for readable financial values */}
+      <Grid container spacing={2} sx={{ mb: 3 }} data-testid="analytics-kpi-grid">
+        <Grid item xs={12} sm={6} md={4} lg={4}>
+          <Card data-testid="kpi-card-net-realized" sx={{ height: '100%' }}>
+            <CardContent>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                NET REALIZED P/L
+              </Typography>
+              <Typography
+                variant="h6"
+                sx={{
+                  ...TABULAR_NUMS_SX,
+                  fontWeight: 700,
+                  mt: 0.5,
+                  color: kpis.netRealizedPnl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                }}
+              >
+                {formatUsd(kpis.netRealizedPnl, true)}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" display="block" sx={TABULAR_NUMS_SX}>
+                {kpis.netRealizedPnlPct >= 0 ? '+' : ''}
+                {kpis.netRealizedPnlPct.toFixed(2)}% net return
+              </Typography>
+              <Typography variant="caption" color="text.secondary" data-testid="kpi-gross-realized" display="block" sx={TABULAR_NUMS_SX}>
+                Gross: {formatUsd(kpis.grossRealizedPnl, true)}
+              </Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid item xs={12} sm={6} md={4} lg={4}>
+          <Card data-testid="kpi-card-unrealized" sx={{ height: '100%' }}>
+            <CardContent>
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                  UNREALIZED P/L
+                </Typography>
+                <Chip
+                  data-testid="kpi-unrealized-scope"
+                  size="small"
+                  variant="outlined"
+                  label="Live Snapshot"
+                  sx={{ height: 18, fontSize: '0.62rem' }}
+                />
+              </Box>
+              <Typography
+                variant="h6"
+                sx={{
+                  ...TABULAR_NUMS_SX,
+                  fontWeight: 700,
+                  mt: 0.5,
+                  color: kpis.unrealizedPnl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                }}
+              >
+                {formatUsd(kpis.unrealizedPnl, true)}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" display="block" sx={TABULAR_NUMS_SX}>
+                {kpis.openPositionsCount} open ({kpis.unrealizedPnlPct >= 0 ? '+' : ''}
+                {kpis.unrealizedPnlPct.toFixed(2)}%)
+              </Typography>
+              <Typography variant="caption" color="text.secondary" display="block">
+                Unfiltered • account-wide
+              </Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid item xs={12} sm={6} md={4} lg={4}>
+          <Card data-testid="kpi-card-win-rate" sx={{ height: '100%' }}>
+            <CardContent>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                WIN RATE
+              </Typography>
+              <Typography variant="h6" sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, mt: 0.5 }}>
+                {kpis.winRate.toFixed(1)}%
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={TABULAR_NUMS_SX}>
+                {kpis.winnersCount}W / {kpis.losersCount}L ({kpis.evenCount}E)
+              </Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid item xs={12} sm={6} md={4} lg={4}>
+          <Card data-testid="kpi-card-profit-factor" sx={{ height: '100%' }}>
+            <CardContent>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                PROFIT FACTOR
+              </Typography>
+              <Typography variant="h6" sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, mt: 0.5 }}>
+                {kpis.profitFactor === Infinity ? '∞' : Number(kpis.profitFactor).toFixed(2)}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={TABULAR_NUMS_SX}>
+                +{formatUsd(kpis.grossProfit)} / -{formatUsd(kpis.grossLoss)}
+              </Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid item xs={12} sm={6} md={4} lg={4}>
+          <Card data-testid="kpi-card-avg-win-loss" sx={{ height: '100%' }}>
+            <CardContent>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                AVG WIN / AVG LOSS
+              </Typography>
+              <Typography variant="h6" sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, mt: 0.5 }}>
+                <Box component="span" sx={{ color: sneatTokens.success.main }}>
+                  {formatUsd(kpis.avgWin)}
+                </Box>
+                {' / '}
+                <Box component="span" sx={{ color: sneatTokens.error.main }}>
+                  {formatUsd(kpis.avgLoss)}
+                </Box>
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={TABULAR_NUMS_SX}>
+                R:R {kpis.riskRewardRatio === Infinity ? '∞' : `${Number(kpis.riskRewardRatio).toFixed(2)} : 1`}
+              </Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid item xs={12} sm={6} md={4} lg={4}>
+          <Card data-testid="kpi-card-trades-fees" sx={{ height: '100%' }}>
+            <CardContent>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                TRADES &amp; FEES
+              </Typography>
+              <Typography variant="h6" sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, mt: 0.5 }}>
+                {kpis.totalTrades} trades
+              </Typography>
+              <Typography variant="caption" color="text.secondary" display="block" sx={TABULAR_NUMS_SX}>
+                Total fees: {formatUsd(kpis.totalFees)}
+              </Typography>
+              <Typography
+                variant="caption"
+                data-testid="kpi-fee-drag-pct"
+                display="block"
+                sx={{
+                  ...TABULAR_NUMS_SX,
+                  color: kpis.feeDragPct > 2 ? sneatTokens.error.main : 'text.secondary',
+                  fontWeight: 600,
+                }}
+              >
+                Fee Drag: {kpis.feeDragPct.toFixed(2)}%
+              </Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+      </Grid>
 
       {loading ? (
         <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
@@ -747,42 +933,75 @@ export function AnalyticsPage() {
             <Grid item xs={12} lg={6}>
               <Card data-testid="chart-symbol-pnl" sx={{ height: '100%' }}>
                 <CardContent>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 2 }}>
-                    P/L by Symbol (Top &amp; Worst)
-                  </Typography>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, gap: 1 }}>
+                    <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                      P/L by Symbol ({showAllSymbols ? `All ${symbolRanking.length}` : symbolSplit.hasSplit ? 'Top 5 & Worst 5' : symbolRanking.length})
+                    </Typography>
+                    {symbolSplit.hasSplit && (
+                      <Button
+                        size="small"
+                        variant="text"
+                        onClick={() => setShowAllSymbols((prev) => !prev)}
+                        data-testid="toggle-all-symbols-btn"
+                      >
+                        {showAllSymbols ? 'Show Top & Worst' : `Show All (${symbolRanking.length})`}
+                      </Button>
+                    )}
+                  </Box>
                   <Stack spacing={1.25}>
-                    {topAndWorstSymbols.map((item) => {
-                      const pctWidth = Math.max(4, Math.round((Math.abs(item.pnl) / maxSymbolAbs) * 100));
-                      const isPos = item.pnl >= 0;
-                      return (
-                        <Box key={item.symbol}>
-                          <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.25 }}>
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                              {item.symbol}{' '}
-                              <Typography component="span" variant="caption" color="text.secondary">
-                                ({item.tradesCount} trades)
+                    {(() => {
+                      const renderSymbolRow = (item) => {
+                        const pctWidth = Math.max(4, Math.round((Math.abs(item.pnl) / maxSymbolAbs) * 100));
+                        const isPos = item.pnl >= 0;
+                        return (
+                          <Box key={item.symbol}>
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.25 }}>
+                              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                {item.symbol}{' '}
+                                <Typography component="span" variant="caption" color="text.secondary">
+                                  ({item.tradesCount} trades)
+                                </Typography>
                               </Typography>
-                            </Typography>
-                            <Typography
-                              variant="body2"
-                              sx={{ fontWeight: 700, color: isPos ? sneatTokens.success.main : sneatTokens.error.main }}
-                            >
-                              {formatUsd(item.pnl, true)}
-                            </Typography>
+                              <Typography
+                                variant="body2"
+                                sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, color: isPos ? sneatTokens.success.main : sneatTokens.error.main }}
+                              >
+                                {formatUsd(item.pnl, true)}
+                              </Typography>
+                            </Box>
+                            <Box sx={{ width: '100%', height: 8, bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(67,89,113,0.08)', borderRadius: 1 }}>
+                              <Box
+                                sx={{
+                                  width: `${pctWidth}%`,
+                                  height: '100%',
+                                  bgcolor: isPos ? sneatTokens.success.main : sneatTokens.error.main,
+                                  borderRadius: 1,
+                                }}
+                              />
+                            </Box>
                           </Box>
-                          <Box sx={{ width: '100%', height: 8, bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(67,89,113,0.08)', borderRadius: 1 }}>
-                            <Box
-                              sx={{
-                                width: `${pctWidth}%`,
-                                height: '100%',
-                                bgcolor: isPos ? sneatTokens.success.main : sneatTokens.error.main,
-                                borderRadius: 1,
-                              }}
-                            />
-                          </Box>
-                        </Box>
+                        );
+                      };
+
+                      if (showAllSymbols || !symbolSplit.hasSplit) {
+                        return symbolRanking.map(renderSymbolRow);
+                      }
+
+                      return (
+                        <>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }} data-testid="symbols-top-heading">
+                            TOP 5 PERFORMERS
+                          </Typography>
+                          {symbolSplit.top.map(renderSymbolRow)}
+                          <Divider data-testid="symbols-split-divider" sx={{ my: 0.5 }}>
+                            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+                              WORST 5 PERFORMERS
+                            </Typography>
+                          </Divider>
+                          {symbolSplit.worst.map(renderSymbolRow)}
+                        </>
                       );
-                    })}
+                    })()}
                   </Stack>
                 </CardContent>
               </Card>
@@ -858,8 +1077,8 @@ export function AnalyticsPage() {
                 </Typography>
               </Box>
             </CardContent>
-            <TableContainer>
-              <Table size="small">
+            <TableContainer sx={{ overflowX: 'auto' }}>
+              <Table size="small" sx={{ '& .MuiTableCell-root': { px: 1.25 } }}>
                 <TableHead>
                   <TableRow>
                     {[
@@ -870,12 +1089,18 @@ export function AnalyticsPage() {
                       { id: 'entry_price', label: 'Entry Price', align: 'right' },
                       { id: 'exit_price', label: 'Exit Price', align: 'right' },
                       { id: 'quantity', label: 'Qty', align: 'right' },
+                      { id: 'fees_usd', label: 'Fees ($)', align: 'right' },
                       { id: 'hold_duration', label: 'Hold Duration' },
                       { id: 'net_realized_pnl_usd', label: 'Net P/L ($)', align: 'right' },
                       { id: 'net_realized_pnl_pct', label: 'Net P/L (%)', align: 'right' },
                       { id: 'exit_trigger', label: 'Exit Trigger' },
                     ].map((col) => (
-                      <TableCell key={col.id} align={col.align || 'left'} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                      <TableCell
+                        key={col.id}
+                        align={col.align || 'left'}
+                        sortDirection={sortBy === col.id ? sortDir : false}
+                        sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}
+                      >
                         <TableSortLabel
                           active={sortBy === col.id}
                           direction={sortBy === col.id ? sortDir : 'asc'}
@@ -921,18 +1146,21 @@ export function AnalyticsPage() {
                             sx={{ height: 20, fontSize: '0.7rem' }}
                           />
                         </TableCell>
-                        <TableCell align="right">${getTradeEntryPrice(trade).toFixed(2)}</TableCell>
-                        <TableCell align="right">${getTradeExitPrice(trade).toFixed(2)}</TableCell>
-                        <TableCell align="right">{trade.quantity ?? 0}</TableCell>
+                        <TableCell align="right" sx={TABULAR_NUMS_SX}>${getTradeEntryPrice(trade).toFixed(2)}</TableCell>
+                        <TableCell align="right" sx={TABULAR_NUMS_SX}>${getTradeExitPrice(trade).toFixed(2)}</TableCell>
+                        <TableCell align="right" sx={TABULAR_NUMS_SX}>{trade.quantity ?? 0}</TableCell>
+                        <TableCell align="right" sx={{ ...TABULAR_NUMS_SX, whiteSpace: 'nowrap', color: 'text.secondary' }}>
+                          {formatUsd(Number.isFinite(Number(trade.fees_usd)) ? Number(trade.fees_usd) : 0)}
+                        </TableCell>
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>{trade.hold_duration || '-'}</TableCell>
-                        <TableCell align="right" sx={{ fontWeight: 700, color: pnlColor, whiteSpace: 'nowrap' }}>
+                        <TableCell align="right" sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, color: pnlColor, whiteSpace: 'nowrap' }}>
                           <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
                             {isWin && <TrendingUpIcon sx={{ fontSize: 15 }} />}
                             {isLoss && <TrendingDownIcon sx={{ fontSize: 15 }} />}
                             {formatUsd(netUsd, true)}
                           </Box>
                         </TableCell>
-                        <TableCell align="right" sx={{ fontWeight: 600, color: pnlColor }}>
+                        <TableCell align="right" sx={{ ...TABULAR_NUMS_SX, fontWeight: 600, color: pnlColor }}>
                           {netPct >= 0 ? '+' : ''}
                           {netPct.toFixed(2)}%
                         </TableCell>
