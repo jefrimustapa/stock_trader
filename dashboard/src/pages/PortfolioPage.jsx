@@ -389,8 +389,6 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     : safeNumber(summary.today_unrealized_pl, 0);
   const todayNetRealizedPl = safeNumber(closedTradesSummary.today_net_realized_pnl, 0);
   const todayBrokerPl = safeNumber(summary.today_broker_pl, 0);
-  const opendStatus = String(data?.opend_status || '').toUpperCase();
-  const isOpendConnected = opendStatus === 'CONNECTED';
   const hasActiveFilters = searchTerm.trim().length > 0 || filterType !== 'ALL';
 
   const renderAttributionChip = (pos) => {
@@ -476,18 +474,6 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 color: data?.env === 'REAL' ? sneatTokens.error.main : sneatTokens.info.main,
               }}
             />
-            {opendStatus && (
-              <Chip
-                size="small"
-                label={`OpenD: ${opendStatus}`}
-                sx={{
-                  fontWeight: 700,
-                  fontSize: '0.7rem',
-                  backgroundColor: isOpendConnected ? sneatTokens.success.soft : sneatTokens.warning.soft,
-                  color: isOpendConnected ? sneatTokens.success.main : sneatTokens.warning.main,
-                }}
-              />
-            )}
           </Box>
           <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5 }}>
             Active holdings, allocation weights, intraday P&amp;L, fees, and completed round-trip trades.
@@ -1158,7 +1144,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                       const grossPlPct = isValidNumber(pos.unrealized_pl_pct)
                         ? safeNumber(pos.unrealized_pl_pct, 0)
                         : (totalCost > 0 ? Number(((grossPl / totalCost) * 100).toFixed(2)) : 0);
-                      const estFees = safeNumber(pos.estimated_fees, 0);
+                      const estFees = Math.max(0, safeNumber(pos.estimated_fees, 0));
                       const netPl = isValidNumber(pos.net_unrealized_pl)
                         ? safeNumber(pos.net_unrealized_pl, 0)
                         : Number((grossPl - estFees).toFixed(2));
@@ -1461,7 +1447,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                 const absQty = isValidNumber(pos.abs_qty) ? safeNumber(pos.abs_qty) : Math.abs(safeNumber(pos.qty));
                 const marketValue = Math.abs(safeNumber(pos.market_value, 0));
                 const grossPl = safeNumber(pos.unrealized_pl, 0);
-                const estFees = safeNumber(pos.estimated_fees, 0);
+                const estFees = Math.max(0, safeNumber(pos.estimated_fees, 0));
                 const netPl = isValidNumber(pos.net_unrealized_pl)
                   ? safeNumber(pos.net_unrealized_pl, 0)
                   : Number((grossPl - estFees).toFixed(2));
