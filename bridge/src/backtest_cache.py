@@ -84,7 +84,7 @@ def _validate_candle(candle: Any) -> Optional[Dict[str, Any]]:
     assert o is not None and h is not None and l is not None and c is not None and v is not None
     if o <= 0.0 or h <= 0.0 or l <= 0.0 or c <= 0.0 or v < 0.0:
         return None
-    if h < l:
+    if h < l or h < max(o, c) or l > min(o, c):
         return None
 
     bar_time = bar_dt.strftime("%Y-%m-%d %H:%M:%S")

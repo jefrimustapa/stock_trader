@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
 DEFAULT_DAY_ENTRY_START = time(9, 45, 0)
 CANCELLED_STATUSES = frozenset({"CANCELLED", "CANCELED", "FAILED", "REJECTED"})
+FILLED_STATUSES = frozenset({"FILLED", "FILLED_ALL", "FILLED_PART", "PARTIAL_FILLED"})
 ALLOWED_SOURCES = ("orders", "candidates")
 ALLOWED_MODES = ("ALL", "DAY", "SWING")
 
@@ -165,7 +166,7 @@ def _apply_slippage(price: float, slippage_bps: float, is_buy: bool) -> float:
     return round(adjusted, 4)
 
 
-def _load_records(db_path: Path | str, cfg: BacktestConfig) -> List[Dict[str, Any]]:
+def _load_records(db_path: Path | str, cfg: BacktestConfig) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     conn = _open_readonly(db_path)
     try:
         if cfg.source == "orders":
@@ -175,7 +176,21 @@ def _load_records(db_path: Path | str, cfg: BacktestConfig) -> List[Dict[str, An
         conn.close()
 
 
-def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> List[Dict[str, Any]]:
+def _is_exit_order_row(item: Dict[str, Any]) -> bool:
+    cycle_id = str(item.get("cycle_id") or "").strip().upper()
+    order_id = str(item.get("order_id") or "").strip().upper()
+    client_order_id = str(item.get("client_order_id") or "").strip().upper()
+    if cycle_id.startswith("EXIT-") or order_id.startswith("ORD-EXIT-") or client_order_id.startswith("EXIT-"):
+        return True
+    side_raw = str(item.get("order_side") or "").strip().upper()
+    sl_val = _parse_finite_float(item.get("stop_loss_price"))
+    tp_val = _parse_finite_float(item.get("take_profit_price"))
+    if side_raw == "SELL" and sl_val == 0.0 and tp_val == 0.0:
+        return True
+    return False
+
+
+def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     rows = conn.execute(
         """
         SELECT id, client_order_id, order_id, cycle_id, symbol, order_side, quantity,
@@ -187,10 +202,14 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> List[D
     ).fetchall()
 
     dedup: Dict[str, Dict[str, Any]] = {}
+    excluded_exit_rows = 0
     for row in rows:
         item = dict(row)
         ny_date = to_ny_date_str(item.get("created_at"))
         if not ny_date or ny_date < cfg.from_date or ny_date > cfg.to_date:
+            continue
+        if _is_exit_order_row(item):
+            excluded_exit_rows += 1
             continue
         item["_ny_date"] = ny_date
         key = str(item.get("order_id") or "").strip() or str(item.get("client_order_id") or "").strip() or f"row-{item['id']}"
@@ -206,13 +225,24 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> List[D
     records: List[Dict[str, Any]] = []
     for item in dedup.values():
         side_raw = str(item.get("order_side") or "").strip().upper()
-        pos_side = "SHORT" if side_raw in ("SELL", "SHORT", "SELL_SHORT") else "LONG"
+        pos_side = "SHORT" if side_raw in ("SHORT", "SELL_SHORT") else "LONG"
         mode = str(item.get("trading_mode") or "DAY").strip().upper()
         if mode not in ("DAY", "SWING"):
             mode = "DAY"
-        qty_dealt = _parse_finite_float(item.get("dealt_qty"), 0.0) or 0.0
+        status_str = str(item.get("status") or "").strip().upper()
+        dealt_qty_raw = item.get("dealt_qty")
+        qty_dealt = _parse_finite_float(dealt_qty_raw)
         qty_ord = _parse_finite_float(item.get("quantity"), 0.0) or 0.0
-        qty = int(qty_dealt if qty_dealt > 0 else qty_ord)
+        if status_str in FILLED_STATUSES:
+            if qty_dealt is not None and qty_dealt > 0.0:
+                qty = int(qty_dealt)
+            elif dealt_qty_raw is None:
+                qty = int(qty_ord)
+            else:
+                qty = 0
+        else:
+            qty = 0
+
         entry_px = _parse_finite_float(item.get("dealt_avg_price"))
         if entry_px is None or entry_px <= 0.0:
             entry_px = _parse_finite_float(item.get("entry_price"))
@@ -226,7 +256,7 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> List[D
                 "symbol": str(item.get("symbol") or "").strip().upper(),
                 "position_side": pos_side,
                 "trading_mode": mode,
-                "status": str(item.get("status") or "").strip().upper(),
+                "status": status_str,
                 "created_at": item.get("created_at"),
                 "ny_date": item["_ny_date"],
                 "quantity": qty,
@@ -237,10 +267,10 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> List[D
                 "rvol_15m": None,
             }
         )
-    return records
+    return records, {"excluded_exit_rows": excluded_exit_rows, "excluded_monitoring_rows": 0}
 
 
-def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> List[Dict[str, Any]]:
+def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     rows = conn.execute(
         """
         SELECT id, cycle_id, symbol, flow_type, candidate_json, status, created_at
@@ -250,6 +280,7 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Li
     ).fetchall()
 
     records: List[Dict[str, Any]] = []
+    excluded_monitoring_rows = 0
     for row in rows:
         item = dict(row)
         ny_date = to_ny_date_str(item.get("created_at"))
@@ -269,7 +300,17 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Li
             malformed = True
 
         flow = str(item.get("flow_type") or payload.get("flow_type") or "BUY").strip().upper()
-        pos_side = "SHORT" if flow in ("SELL", "SHORT", "SELL_SHORT") else "LONG"
+        # In agent_pipeline.py, flow_type == "SELL" and is_monitoring_only mark already-held exits, not SHORT entries.
+        is_monitoring = (
+            flow == "SELL"
+            or bool(payload.get("is_monitoring_only"))
+            or (bool(payload.get("is_held")) and not bool(payload.get("allow_scale_in")))
+        )
+        if not malformed and is_monitoring:
+            excluded_monitoring_rows += 1
+            continue
+
+        pos_side = "SHORT" if flow in ("SHORT", "SELL_SHORT") else "LONG"
         mode = str(payload.get("trading_mode") or "DAY").strip().upper()
         if mode not in ("DAY", "SWING"):
             mode = "DAY"
@@ -294,7 +335,7 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Li
                 "rvol_15m": rvol,
             }
         )
-    return records
+    return records, {"excluded_exit_rows": 0, "excluded_monitoring_rows": excluded_monitoring_rows}
 
 
 def _resolve_sl_tp(rec: Dict[str, Any], entry_fill: float, cfg: BacktestConfig) -> Tuple[float, float]:
@@ -319,6 +360,45 @@ def _resolve_sl_tp(rec: Dict[str, Any], entry_fill: float, cfg: BacktestConfig) 
         tp_price = round(entry_fill * (1.0 + cfg.tp_pct if pos_side == "LONG" else 1.0 - cfg.tp_pct), 4)
 
     return sl_price, tp_price
+
+
+def _check_entry_eligibility(rec: Dict[str, Any], cfg: BacktestConfig) -> Tuple[Optional[str], Optional[datetime]]:
+    """Evaluate all deterministic entry filters before touching K-line cache or OpenD quota."""
+    if rec["status"] in CANCELLED_STATUSES or rec["status"] == "MALFORMED_JSON":
+        return f"FILTERED_OUT:{rec['status']}", None
+
+    if cfg.source == "orders" and rec["status"] not in FILLED_STATUSES:
+        return "FILTERED_OUT:UNFILLED", None
+
+    if cfg.trading_mode != "ALL" and rec["trading_mode"] != cfg.trading_mode:
+        return "FILTERED_OUT:MODE_MISMATCH", None
+
+    if not rec["symbol"]:
+        return "FILTERED_OUT:EMPTY_SYMBOL", None
+
+    entry_dt_utc = parse_iso_datetime(rec["created_at"])
+    if entry_dt_utc is None:
+        return "FILTERED_OUT:INVALID_TIMESTAMP", None
+    entry_dt_ny = entry_dt_utc.astimezone(NY_TZ)
+
+    win_start, win_cutoff = cfg.effective_window(rec["trading_mode"])
+    entry_tod = entry_dt_ny.timetz().replace(tzinfo=None)
+    if entry_tod < win_start or entry_tod >= win_cutoff:
+        return "FILTERED_OUT:OUTSIDE_RULE6_WINDOW", None
+
+    if cfg.min_rvol is not None:
+        rvol_val = rec.get("rvol_15m")
+        if rvol_val is None:
+            return "FILTERED_OUT:MISSING_RVOL", None
+        if rvol_val < cfg.min_rvol:
+            return "FILTERED_OUT:LOW_RVOL", None
+
+    raw_entry = _parse_finite_float(rec.get("entry_price"))
+    qty = rec.get("quantity", 0)
+    if raw_entry is None or raw_entry <= 0.0 or qty <= 0:
+        return "FILTERED_OUT:INVALID_PRICE_OR_QTY", None
+
+    return None, entry_dt_ny
 
 
 def _simulate_single_trade(
@@ -350,39 +430,13 @@ def _simulate_single_trade(
         "net_pnl": 0.0,
     }
 
-    if rec["status"] in CANCELLED_STATUSES or rec["status"] == "MALFORMED_JSON":
-        base["exit_reason"] = f"FILTERED_OUT:{rec['status']}"
+    skip_reason, entry_dt_ny = _check_entry_eligibility(rec, cfg)
+    if skip_reason is not None or entry_dt_ny is None:
+        base["exit_reason"] = skip_reason or "FILTERED_OUT:UNKNOWN"
         return base
 
-    if cfg.trading_mode != "ALL" and rec["trading_mode"] != cfg.trading_mode:
-        base["exit_reason"] = "FILTERED_OUT:MODE_MISMATCH"
-        return base
-
-    if not rec["symbol"]:
-        base["exit_reason"] = "FILTERED_OUT:EMPTY_SYMBOL"
-        return base
-
-    entry_dt_utc = parse_iso_datetime(rec["created_at"])
-    if entry_dt_utc is None:
-        base["exit_reason"] = "FILTERED_OUT:INVALID_TIMESTAMP"
-        return base
-    entry_dt_ny = entry_dt_utc.astimezone(NY_TZ)
-
-    win_start, win_cutoff = cfg.effective_window(rec["trading_mode"])
-    entry_tod = entry_dt_ny.timetz().replace(tzinfo=None)
-    if entry_tod < win_start or entry_tod >= win_cutoff:
-        base["exit_reason"] = "FILTERED_OUT:OUTSIDE_RULE6_WINDOW"
-        return base
-
-    if cfg.min_rvol is not None and rec.get("rvol_15m") is not None and rec["rvol_15m"] < cfg.min_rvol:
-        base["exit_reason"] = "FILTERED_OUT:LOW_RVOL"
-        return base
-
-    raw_entry = _parse_finite_float(rec.get("entry_price"))
-    qty = rec.get("quantity", 0)
-    if raw_entry is None or raw_entry <= 0.0 or qty <= 0:
-        base["exit_reason"] = "FILTERED_OUT:INVALID_PRICE_OR_QTY"
-        return base
+    raw_entry = float(rec["entry_price"])
+    qty = int(rec["quantity"])
 
     is_long = rec["position_side"] == "LONG"
     entry_fill = _apply_slippage(raw_entry, cfg.slippage_bps, is_buy=is_long)
@@ -574,16 +628,15 @@ def run_backtest(
     cache: BacktestKlineCache,
     config: BacktestConfig,
 ) -> Dict[str, Any]:
-    records = _load_records(db_path, config)
+    records, loader_meta = _load_records(db_path, config)
     bars_by_symbol: Dict[str, List[Dict[str, Any]]] = {}
 
     for rec in records:
+        skip_reason, _ = _check_entry_eligibility(rec, config)
+        if skip_reason is not None:
+            continue
         sym = rec["symbol"]
-        if not sym or sym in bars_by_symbol:
-            continue
-        if rec["status"] in CANCELLED_STATUSES or rec["status"] == "MALFORMED_JSON":
-            continue
-        if config.trading_mode != "ALL" and rec["trading_mode"] != config.trading_mode:
+        if sym in bars_by_symbol:
             continue
         bars_by_symbol[sym] = cache.get_bars(sym, config.interval, config.from_date, config.to_date)
 
@@ -593,7 +646,7 @@ def run_backtest(
     bias_note = (
         "Candidate replay has survivorship bias: only symbols that passed the screener are included."
         if config.source == "candidates"
-        else "Order replay reflects historical executed/attempted orders deduplicated by order_id."
+        else "Order replay reflects historical filled/attempted entry orders deduplicated by order_id."
     )
 
     return {
@@ -608,6 +661,8 @@ def run_backtest(
             "min_rvol": config.min_rvol,
             "slippage_bps": config.slippage_bps,
             "eod_cutoff": config.eod_cutoff.strftime("%H:%M:%S"),
+            "excluded_exit_rows": loader_meta.get("excluded_exit_rows", 0),
+            "excluded_monitoring_rows": loader_meta.get("excluded_monitoring_rows", 0),
             "bias_note": bias_note,
             "read_only": True,
         },

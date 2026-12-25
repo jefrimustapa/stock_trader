@@ -75,6 +75,8 @@ class TestBacktestCache(unittest.TestCase):
                     {"time": "2026-12-22 10:00:00", "open": 100, "high": 102, "low": 99, "close": 101, "volume": 1000},
                     {"time": "2026-12-22 10:05:00", "open": float("nan"), "high": 102, "low": 99, "close": 101, "volume": 10},
                     {"time": "2026-12-22 10:10:00", "open": 100, "high": 98, "low": 99, "close": 100, "volume": 10},
+                    {"time": "2026-12-22 10:15:00", "open": 105, "high": 102, "low": 99, "close": 100, "volume": 10},
+                    {"time": "2026-12-22 10:20:00", "open": 100, "high": 105, "low": 101, "close": 100, "volume": 10},
                     {"time": "", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10},
                 ],
             }
@@ -87,7 +89,7 @@ class TestBacktestCache(unittest.TestCase):
             self.assertEqual(len(bars2), 1)
             self.assertEqual(len(calls), 1)
             self.assertEqual(cache.cache_hits, 1)
-            self.assertEqual(cache.dropped_malformed_bars, 3)
+            self.assertEqual(cache.dropped_malformed_bars, 5)
 
     def test_max_new_fetches_and_quota_guard(self) -> None:
         calls = []
@@ -347,6 +349,87 @@ class TestBacktestEngine(unittest.TestCase):
                 ["--db", str(db), "--cache-db", str(cache_db), "--from", "2026-12-25", "--to", "2026-12-20"]
             )
             self.assertEqual(rc_bad, 1)
+
+    def test_gate_b_regressions_exits_monitoring_unfilled_rvol_short_margin(self) -> None:
+        fetch_calls = []
+
+        def spy_fetcher(sym: str, interval: str, s: str, e: str):
+            fetch_calls.append(sym)
+            return {
+                "status": "OK",
+                "candles": [
+                    {"time": "2026-12-22 10:00:00", "open": 100.0, "high": 105.0, "low": 94.0, "close": 100.0, "volume": 1000},
+                    {"time": "2026-12-24 12:00:00", "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 1000},
+                ],
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "src.sqlite"
+            _create_source_db(db)
+            conn = sqlite3.connect(str(db))
+            conn.executemany(
+                """
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                    entry_price, stop_loss_price, take_profit_price, status, created_at,
+                    trading_mode, market_price, dealt_qty, dealt_avg_price, borrowed_amount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    # Closing exit order -> MUST be excluded (not replayed as SHORT!)
+                    ("EXIT-1", "ORD-EXIT-1", "EXIT-20261222", "US.EXIT", "SELL", 10, 100.0, 0.0, 0.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                    # Unfilled pending order -> FILTERED_OUT:UNFILLED (and must NOT fetch K-line!)
+                    ("p1", "op1", "cyc1", "US.PEND", "BUY", 10, 100.0, 98.0, 104.0, "SUBMITTED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 0, 0.0, 0.0),
+                    # SHORT entry same-bar SL (103) + TP (95) touch -> SL first
+                    ("sh1", "os1", "cyc2", "US.SHRT", "SHORT", 10, 100.0, 103.0, 95.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                    # SWING LONG with borrowed_amount -> margin interest > 0
+                    ("sw1", "ow1", "cyc3", "US.MARG", "BUY", 10, 100.0, 80.0, 150.0, "FILLED", "2026-12-22T15:00:00+00:00", "SWING", 100.0, 10, 100.0, 500.0),
+                ],
+            )
+            conn.executemany(
+                """
+                INSERT INTO pipeline_candidates (cycle_id, symbol, flow_type, candidate_json, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    # Held monitoring row -> MUST be excluded (not SHORT entry!)
+                    ("cyc-m", "US.HELD", "SELL", json.dumps({"price": 100.0, "is_held": True, "is_monitoring_only": True, "trading_mode": "DAY"}), "L1_MONITOR", "2026-12-22T15:00:00+00:00"),
+                    # Candidate missing rvol_15m -> rejected when min_rvol is set (no fetch!)
+                    ("cyc-r", "US.NORV", "BUY", json.dumps({"price": 100.0, "trading_mode": "DAY"}), "L1_TECHNICAL", "2026-12-22T15:00:00+00:00"),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            cache = BacktestKlineCache(Path(tmp) / "cache.sqlite", fetcher=spy_fetcher, max_new_fetches=10)
+            res = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-24", source="orders"))
+            self.assertEqual(res["meta"]["excluded_exit_rows"], 1)
+            by_id = {t["ref_id"]: t for t in res["trades"]}
+            self.assertNotIn("ORD-EXIT-1", by_id)
+            self.assertEqual(by_id["op1"]["exit_reason"], "FILTERED_OUT:UNFILLED")
+            self.assertEqual(by_id["os1"]["exit_reason"], "STOP_LOSS")
+            self.assertEqual(by_id["os1"]["exit_price"], 103.0)
+            self.assertEqual(by_id["ow1"]["holding_nights"], 2)
+            self.assertGreater(by_id["ow1"]["interest_fee"], 0.0)
+            self.assertNotIn("US.PEND", fetch_calls)
+            self.assertNotIn("US.EXIT", fetch_calls)
+
+            # min_rvol on orders (where rvol_15m is None) must filter out, never bypass
+            fetch_calls.clear()
+            res_rvol = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-24", source="orders", min_rvol=1.5))
+            self.assertEqual(res_rvol["summary"]["executed_trades"], 0)
+            by_id_rvol = {t["ref_id"]: t for t in res_rvol["trades"]}
+            self.assertEqual(by_id_rvol["op1"]["exit_reason"], "FILTERED_OUT:UNFILLED")
+            self.assertEqual(by_id_rvol["os1"]["exit_reason"], "FILTERED_OUT:MISSING_RVOL")
+            self.assertEqual(by_id_rvol["ow1"]["exit_reason"], "FILTERED_OUT:MISSING_RVOL")
+            self.assertEqual(fetch_calls, [])
+
+            # Candidate monitoring row excluded & missing rvol rejected with 0 fetches
+            res_cand = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-24", source="candidates", min_rvol=1.5))
+            self.assertEqual(res_cand["meta"]["excluded_monitoring_rows"], 1)
+            self.assertEqual(len(res_cand["trades"]), 1)
+            self.assertEqual(res_cand["trades"][0]["exit_reason"], "FILTERED_OUT:MISSING_RVOL")
+            self.assertEqual(fetch_calls, [])
 
 
 if __name__ == "__main__":
