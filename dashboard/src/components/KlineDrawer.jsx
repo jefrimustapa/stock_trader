@@ -4,7 +4,6 @@ import {
   Box,
   Typography,
   IconButton,
-  ButtonGroup,
   Button,
   CircularProgress,
   Chip,
@@ -28,6 +27,7 @@ import axios from 'axios';
 import { createChart, ColorType, CandlestickSeries, HistogramSeries, CrosshairMode, LineStyle } from 'lightweight-charts';
 import { getMoomooTokens, sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
+import SegmentedTabs from './SegmentedTabs';
 
 function formatVol(val) {
   const n = Number(val || 0);
@@ -739,79 +739,37 @@ export function KlineDrawer({ open, onClose, stock }) {
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-          <ButtonGroup size="small" variant="outlined" sx={{ borderRadius: 1.5, height: isSmallHeight ? 26 : 28 }}>
-            {TIMEFRAMES.map((tf) => (
-              <Button
-                key={tf.value}
-                onClick={() => setInterval(tf.value)}
-                variant={interval === tf.value ? 'contained' : 'outlined'}
-                sx={{
-                  fontWeight: 700,
-                  fontSize: '0.75rem',
-                  px: isSmallHeight ? 1 : isMobilePortrait ? 1.1 : 1.25,
-                  py: isSmallHeight ? 0.2 : 0.3,
-                  textTransform: 'none',
-                  whiteSpace: 'nowrap',
-                  minWidth: isSmallHeight ? 36 : 40,
-                  backgroundColor: interval === tf.value ? sneatTokens.primary.main : 'transparent',
-                  color: interval === tf.value ? '#ffffff' : (isDark ? '#ffffff' : '#EA580C'),
-                  borderColor: sneatTokens.primary.main,
-                  '&:hover': {
-                    backgroundColor: interval === tf.value ? sneatTokens.primary.dark : sneatTokens.primary.soft,
-                  },
-                }}
-              >
-                {tf.label}
-              </Button>
-            ))}
-          </ButtonGroup>
+          <SegmentedTabs
+            ariaLabel="Chart timeframe"
+            size="sm"
+            height={isSmallHeight ? 26 : 28}
+            value={interval}
+            onChange={setInterval}
+            options={TIMEFRAMES.map((tf) => ({
+              value: tf.value,
+              label: tf.label,
+              color: 'neutral',
+              minWidth: isSmallHeight ? 36 : 40,
+              sx: {
+                px: isSmallHeight ? 1 : isMobilePortrait ? 1.1 : 1.25,
+                py: isSmallHeight ? 0.2 : 0.3,
+              },
+            }))}
+          />
 
           {!isUnavailable && !errorMsg && (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-              <ButtonGroup
-                size="small"
-                variant="outlined"
-                sx={{
-                  height: isSmallHeight ? 26 : 28,
-                  borderColor: `${sneatTokens.primary.main} !important`,
-                  '& .MuiButtonGroup-grouped': {
-                    borderColor: `${sneatTokens.primary.main} !important`,
-                  },
-                }}
-              >
-                {[
-                  { id: '40', label: '40 Candles', onClick: handleShowRecent, active: zoomMode === '40', tooltip: 'Focus latest 40 candles', minWidth: 'auto' },
-                  { id: 'all', label: 'All', onClick: handleFitAll, active: zoomMode === 'all', tooltip: 'View all candles (Fit All)', minWidth: 'auto' },
-                  { id: 'in', label: '+', onClick: handleZoomIn, active: false, tooltip: 'Zoom in: fewer candles', minWidth: 32 },
-                  { id: 'out', label: '-', onClick: handleZoomOut, active: false, tooltip: 'Zoom out: more candles', minWidth: 32 },
-                ].map((btn) => (
-                  <Tooltip key={btn.id} title={btn.tooltip} arrow>
-                    <Button
-                      data-testid={`kline-zoom-${btn.id}`}
-                      onClick={btn.onClick}
-                      variant={btn.active ? 'contained' : 'outlined'}
-                      sx={{
-                        fontSize: btn.id === 'in' || btn.id === 'out' ? '0.82rem' : '0.72rem',
-                        fontWeight: 700,
-                        textTransform: 'none',
-                        whiteSpace: 'nowrap',
-                        px: 1.25,
-                        minWidth: btn.minWidth,
-                        boxSizing: 'border-box',
-                        backgroundColor: btn.active ? sneatTokens.primary.main : 'transparent',
-                        color: btn.active ? '#ffffff' : (isDark ? '#ffffff' : '#EA580C'),
-                        borderColor: `${sneatTokens.primary.main} !important`,
-                        '&:hover': {
-                          backgroundColor: btn.active ? sneatTokens.primary.dark : sneatTokens.primary.soft,
-                          borderColor: `${sneatTokens.primary.main} !important`,
-                        },
-                      }}
-                    >
-                      {btn.label}
-                    </Button>
-                  </Tooltip>
-                ))}
-              </ButtonGroup>
+              <SegmentedTabs
+                ariaLabel="Chart zoom controls"
+                size="sm"
+                height={isSmallHeight ? 26 : 28}
+                options={[
+                  { value: '40', label: '40 Candles', onClick: handleShowRecent, active: zoomMode === '40', tooltip: 'Focus latest 40 candles', testId: 'kline-zoom-40', minWidth: 'auto', color: 'neutral', sx: { fontSize: '0.72rem', px: 1.25 } },
+                  { value: 'all', label: 'All', onClick: handleFitAll, active: zoomMode === 'all', tooltip: 'View all candles (Fit All)', testId: 'kline-zoom-all', minWidth: 'auto', color: 'neutral', sx: { fontSize: '0.72rem', px: 1.25 } },
+                  { value: 'in', label: '+', onClick: handleZoomIn, active: false, tooltip: 'Zoom in: fewer candles', testId: 'kline-zoom-in', minWidth: 32, color: 'neutral', sx: { fontSize: '0.82rem', px: 1.25 } },
+                  { value: 'out', label: '-', onClick: handleZoomOut, active: false, tooltip: 'Zoom out: more candles', testId: 'kline-zoom-out', minWidth: 32, color: 'neutral', sx: { fontSize: '0.82rem', px: 1.25 } },
+                ]}
+              />
               {klineData?.cached && (
                 <Chip
                   size="small"

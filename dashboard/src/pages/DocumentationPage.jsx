@@ -24,7 +24,6 @@ import {
   InputAdornment,
   IconButton,
   Slider,
-  ButtonGroup,
   useTheme,
 } from '@mui/material';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
@@ -43,6 +42,7 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
+import SegmentedTabs from '../components/SegmentedTabs';
 import { sneatTokens } from '../theme';
 
 export const DOC_TOPICS = [
@@ -1810,22 +1810,20 @@ function Tp1Simulator({ onBranchChange }) {
         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
           Interactive TP1 Scenario Simulator (Entry $100.00 • SL $97.00 • TP1 $106.00)
         </Typography>
-        <ButtonGroup size="small" aria-label="Position share size">
-          <Button
-            id="tp1-qty-1"
-            variant={qty === 1 ? 'contained' : 'outlined'}
-            onClick={() => { setQty(1); setPostTp1(false); setDayEodExit(false); }}
-          >
-            1 share
-          </Button>
-          <Button
-            id="tp1-qty-10"
-            variant={qty === 10 ? 'contained' : 'outlined'}
-            onClick={() => { setQty(10); setDayEodExit(false); }}
-          >
-            10 shares
-          </Button>
-        </ButtonGroup>
+        <SegmentedTabs
+          ariaLabel="Position share size"
+          size="sm"
+          value={qty}
+          onChange={(val) => {
+            setQty(val);
+            if (val === 1) setPostTp1(false);
+            setDayEodExit(false);
+          }}
+          options={[
+            { value: 1, id: 'tp1-qty-1', label: '1 share', color: 'neutral' },
+            { value: 10, id: 'tp1-qty-10', label: '10 shares', color: 'neutral' },
+          ]}
+        />
       </Box>
 
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mb: 1.5 }}>
