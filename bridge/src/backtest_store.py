@@ -480,7 +480,7 @@ class BacktestRunStore:
                     conn.close()
 
         cache_stats = {
-            "cache_db_path": str(self.cache_db_path),
+            "cache_db_path": self.cache_db_path.name,
             "total_bars": total_bars,
             "total_ranges": total_ranges,
         }
@@ -517,6 +517,25 @@ class BacktestRunStore:
 
     def shutdown(self, wait: bool = False, cancel_futures: bool = True) -> None:
         self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+        try:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE backtest_runs
+                        SET status = 'FAILED',
+                            error = 'Cancelled during server shutdown',
+                            finished_at = ?
+                        WHERE status IN ('PENDING', 'RUNNING')
+                        """,
+                        (now_iso,),
+                    )
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.warning("Failed to mark cancelled jobs during shutdown: %s", exc)
 
 
 _store_lock = threading.Lock()

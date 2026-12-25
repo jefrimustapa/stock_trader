@@ -126,6 +126,8 @@ class TestBacktestStoreAndApi(unittest.TestCase):
             _create_source_db(src)
 
             store1 = BacktestRunStore(runs, src, cache, recover_stale=False)
+            store1.shutdown()
+            # Simulate hard crash leaving orphaned RUNNING/PENDING rows in SQLite
             conn = sqlite3.connect(str(runs))
             conn.execute(
                 "INSERT INTO backtest_runs (run_id, status, params_json, created_at) VALUES ('stale-1', 'RUNNING', '{}', '2026-12-22T00:00:00+00:00')"
@@ -135,7 +137,6 @@ class TestBacktestStoreAndApi(unittest.TestCase):
             )
             conn.commit()
             conn.close()
-            store1.shutdown()
 
             store2 = BacktestRunStore(runs, src, cache, recover_stale=True)
             try:

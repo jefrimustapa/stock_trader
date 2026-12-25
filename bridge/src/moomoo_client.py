@@ -1288,6 +1288,8 @@ class MoomooClient:
                 "opend_status": conn_status,
                 "symbol": norm_sym,
                 "candles": [],
+                "is_complete": False,
+                "truncated": False,
                 "error": f"OpenD gateway is not authenticated (status: {conn_status})"
             }
 
@@ -1299,6 +1301,8 @@ class MoomooClient:
                 "opend_status": conn_status,
                 "symbol": norm_sym,
                 "candles": [],
+                "is_complete": False,
+                "truncated": False,
                 "error": "OpenQuoteContext tidak tersedia"
             }
 
@@ -1408,6 +1412,8 @@ class MoomooClient:
                 "opend_status": conn_status,
                 "symbol": norm_sym,
                 "candles": [],
+                "is_complete": False,
+                "truncated": False,
                 "error": str(e)
             }
 
