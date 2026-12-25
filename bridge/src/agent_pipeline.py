@@ -2061,12 +2061,16 @@ class AgentPipeline:
         "ventures", "therapeutics", "pharma", "health", "healthcare",
         "medical", "solar", "auto", "motors", "airlines", "acquisition",
         "resources", "industries", "industrial", "enterprises", "investments",
-        "digital", "media", "communications", "bio", "biosciences",
+        "digital", "media", "communications", "bio", "biosciences", "one",
     })
 
     _NEWS_LEGAL_SUFFIXES = frozenset({
         "inc", "incorporated", "corp", "corporation", "co", "company",
         "ltd", "limited", "plc", "llc", "lp", "nv", "sa", "ag",
+    })
+
+    _NEWS_STRUCTURAL_SUFFIXES = frozenset({
+        "group", "holdings", "holding", "trust", "reit", "etf",
     })
 
     @classmethod
@@ -2081,7 +2085,9 @@ class AgentPipeline:
         if not title_str or not isinstance(items, (list, tuple)):
             return (list(items) if isinstance(items, (list, tuple)) else []), 0, False
 
-        ascii_title = unicodedata.normalize("NFKD", title_str).encode("ascii", "ignore").decode("ascii")
+        # Normalize en-dash/em-dash to ASCII hyphen before stripping non-ASCII chars
+        ascii_source = title_str.replace("\u2013", " - ").replace("\u2014", " - ")
+        ascii_title = unicodedata.normalize("NFKD", ascii_source).encode("ascii", "ignore").decode("ascii")
         # Strip SEC EDGAR jurisdiction/state tags (e.g. \DE\, /MD/, (DE)) and trailing share-class qualifiers
         ascii_title = re.sub(r"\s*[\\/]+[A-Za-z0-9]{2,}[\\/]+\s*", " ", ascii_title)
         ascii_title = re.sub(r"\s*\(\s*[A-Z]{2}\s*\)\s*", " ", ascii_title)
@@ -2105,6 +2111,13 @@ class AgentPipeline:
             w for w in re.split(r"\s+", ascii_title)
             if w and re.sub(r"[^a-zA-Z0-9]", "", w).lower() not in cls._NEWS_LEGAL_SUFFIXES
         ]
+        # Strip trailing structural suffixes (e.g. "American Airlines Group" -> "American Airlines")
+        # only when >= 3 words remain so two-word brands like "On Holding" stay intact.
+        while (
+            len(stripped_words) >= 3
+            and re.sub(r"[^a-zA-Z0-9]", "", stripped_words[-1]).lower() in cls._NEWS_STRUCTURAL_SUFFIXES
+        ):
+            stripped_words.pop()
         cleaned_phrase = " ".join(stripped_words).strip(" ,.-&")
         phrase_patterns: List[re.Pattern[str]] = []
         if cleaned_phrase:
@@ -2413,14 +2426,13 @@ class AgentPipeline:
                     if isinstance(it, dict) and str(it.get("source") or "").strip()
                 })
                 news_source = "+".join(sources_present) if sources_present else "MULTI_SOURCE"
+        elif not isinstance(news_items, (list, tuple)):
+            logger.warning("[Nawwar] Non-list news_items payload for %s: %r", symbol, type(news_items).__name__)
+            news_items = []
         elif isinstance(candidate.get("company_name"), str) and candidate.get("company_name").strip():
-            if isinstance(news_items, (list, tuple)):
-                news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
-                    news_items, clean_ticker, candidate.get("company_name")
-                )
-            else:
-                logger.warning("[Nawwar] Non-list news_items payload for %s: %r", symbol, type(news_items).__name__)
-                news_items = []
+            news_items, filtered_out_count, entity_filter_applied = self._filter_news_by_entity(
+                news_items, clean_ticker, candidate.get("company_name")
+            )
         elif news_items:
             logger.warning("[Nawwar] Payload news_items supplied for %s without company_name; entity filter skipped.", symbol)
 

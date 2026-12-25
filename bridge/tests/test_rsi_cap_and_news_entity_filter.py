@@ -301,6 +301,44 @@ class TestNewsEntityFilter(unittest.TestCase):
         )
         self.assertEqual([x["title"] for x in kept_tmob], ["AT&T raises dividend"])
 
+        # Multi-word generic brands keep headline without trailing GROUP/HOLDINGS suffix
+        kept_aal, _, _ = AgentPipeline._filter_news_by_entity(
+            [
+                {"title": "American Airlines Q4 profit surges", "source": "YAHOO_RSS"},
+                {"title": "Airlines face winter weather delays", "source": "YAHOO_RSS"},
+            ],
+            "AAL",
+            "AMERICAN AIRLINES GROUP INC.",
+        )
+        self.assertEqual([x["title"] for x in kept_aal], ["American Airlines Q4 profit surges"])
+
+        kept_ual, _, _ = AgentPipeline._filter_news_by_entity(
+            [{"title": "United Airlines expands transatlantic routes", "source": "YAHOO_RSS"}],
+            "UAL",
+            "UNITED AIRLINES HOLDINGS, INC.",
+        )
+        self.assertEqual([x["title"] for x in kept_ual], ["United Airlines expands transatlantic routes"])
+
+        # En-dash without spaces before Class A must not corrupt company token
+        kept_dash, _, _ = AgentPipeline._filter_news_by_entity(
+            [{"title": "AcmeCorp reports beat", "source": "YAHOO_RSS"}],
+            "ACME",
+            "AcmeCorp\u2013Class A",
+        )
+        self.assertEqual([x["title"] for x in kept_dash], ["AcmeCorp reports beat"])
+
+        # Non-list news_items without company_name must not crash evaluate_nawwar_sentiment
+        pipeline = AgentPipeline.__new__(AgentPipeline)
+        pipeline.moomoo_client = None
+        pipeline._earnings_cache = {}
+        res_bad = pipeline.evaluate_nawwar_sentiment(
+            {"symbol": "US.MAAS", "price": 25.24, "news_items": "not-a-list"},
+            trading_mode="DAY",
+        )
+        self.assertEqual(res_bad["news_count"], 0)
+        self.assertTrue(res_bad["zero_news_fallback"])
+        self.assertFalse(res_bad["passed"])
+
     def test_nawwar_e2e_mixed_and_all_colliding_headlines(self) -> None:
         pipeline = AgentPipeline.__new__(AgentPipeline)
         pipeline.moomoo_client = None
