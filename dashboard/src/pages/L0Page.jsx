@@ -1,30 +1,54 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Box,
   Typography,
-  Card,
-  CardContent,
   Grid,
   Paper,
   Chip,
   LinearProgress,
+  Alert,
+  AlertTitle,
+  Button,
+  TextField,
+  InputAdornment,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  useTheme,
 } from '@mui/material';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import PauseCircleOutlineIcon from '@mui/icons-material/PauseCircleOutline';
 import FilterAltIcon from '@mui/icons-material/FilterAlt';
-import ViewListIcon from '@mui/icons-material/ViewList';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TuneIcon from '@mui/icons-material/Tune';
 import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import { sneatTokens } from '../theme';
+import SearchIcon from '@mui/icons-material/Search';
+import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
+import DataUsageIcon from '@mui/icons-material/DataUsage';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
+import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
+import { getMoomooTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
 import { formatDurationMmSs, formatIntervalLabel } from '../utils/timeFormat';
+import {
+  formatMarketStatusLabel,
+  normalizeDroppedReasons,
+  toFiniteNumber,
+} from '../utils/l0Helpers';
 import { FunnelStepper } from '../components/FunnelStepper';
 import { WatchlistTable } from '../components/WatchlistTable';
+import SegmentedTabs from '../components/SegmentedTabs';
 
 export function L0Page({ dataPayload, screenerConfig, configLoading, configError, onRefresh }) {
+  const theme = useTheme();
+  const tokens = getMoomooTokens(theme.palette.mode);
+
   const [localConfig, setLocalConfig] = useState(
     screenerConfig || dataPayload?.screenerConfig || null
   );
@@ -34,6 +58,11 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
       : (dataPayload?.screenerConfig ? false : true)
   );
   const [error, setError] = useState(Boolean(configError));
+
+  const [activeTab, setActiveTab] = useState('watchlist');
+  const [laneFilter, setLaneFilter] = useState('ALL');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditStageFilter, setAuditStageFilter] = useState('ALL');
 
   useEffect(() => {
     if (screenerConfig !== undefined) {
@@ -90,9 +119,12 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
     ? watchlist
     : (Array.isArray(watchlist.watchlist) ? watchlist.watchlist : (watchlist.items || []));
 
-  const marketStatus = watchlist.market_status || 'CLOSED';
-  const isMarketOpen = String(marketStatus).toUpperCase() === 'OPEN';
-  const isLive = watchlist.is_live || false;
+  const marketInfo = formatMarketStatusLabel(watchlist.market_status);
+  const isLive = Boolean(watchlist.is_live);
+  const dataSource = String(watchlist.source || '').trim().toUpperCase();
+  const warningText = String(watchlist.warning || '').trim();
+  const showWarningBanner = dataSource === 'OPEND_UNAVAILABLE' || Boolean(warningText);
+
   const rawDataAsOf = watchlist.data_as_of || dataPayload?.timestamp || 'Latest';
   const dataAsOf = typeof rawDataAsOf === 'string' && rawDataAsOf.includes('T')
     ? rawDataAsOf.split('.')[0].replace('T', ' ')
@@ -113,9 +145,51 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   const momentumPercent = totalCount > 0 ? Math.round((momentumCount / totalCount) * 100) : 0;
   const setupPercent = totalCount > 0 ? Math.round((setupCount / totalCount) * 100) : 0;
 
-  // Countdown timer calculation (synced with L0 scan_interval_seconds)
-  const rawScanInterval = Number(localConfig?.scan_interval_seconds);
-  const scanIntervalSeconds = Number.isFinite(rawScanInterval) && rawScanInterval >= 60 ? Math.floor(rawScanInterval) : 300;
+  const quotaStatus = watchlist.quota_status || {};
+  const klineUsedNum = toFiniteNumber(quotaStatus.kline_30d_used);
+  const klineRemainingNum = toFiniteNumber(quotaStatus.kline_30d_remaining);
+  const hasKlineQuota = klineUsedNum !== null && klineRemainingNum !== null && klineUsedNum >= 0 && klineRemainingNum >= 0;
+  const klineUsed = hasKlineQuota ? klineUsedNum : 0;
+  const klineRemaining = hasKlineQuota ? klineRemainingNum : 0;
+  const klineTotal = klineUsed + klineRemaining;
+
+  const realtimeUsedNum = toFiniteNumber(quotaStatus.realtime_subscribed);
+  const realtimeRemainingNum = toFiniteNumber(quotaStatus.realtime_remaining);
+  const hasRealtimeQuota = realtimeUsedNum !== null && realtimeRemainingNum !== null && realtimeUsedNum >= 0 && realtimeRemainingNum >= 0;
+  const realtimeUsed = hasRealtimeQuota ? realtimeUsedNum : 0;
+  const realtimeRemaining = hasRealtimeQuota ? realtimeRemainingNum : 0;
+  const realtimeTotal = realtimeUsed + realtimeRemaining;
+
+  const otcFilteredCount = Number(funnel.otc_filtered_count || 0);
+  const cloudSkippedIncomplete = Number(funnel.cloud_skipped_incomplete || 0);
+
+  const droppedReasons = useMemo(
+    () => normalizeDroppedReasons(funnel.dropped_reasons),
+    [funnel.dropped_reasons]
+  );
+
+  const availableAuditStages = useMemo(() => {
+    const stages = new Set(droppedReasons.map((r) => r.stage));
+    return ['ALL', ...Array.from(stages)];
+  }, [droppedReasons]);
+
+  const filteredDroppedReasons = useMemo(() => {
+    const q = auditSearch.trim().toUpperCase();
+    return droppedReasons.filter((entry) => {
+      if (auditStageFilter !== 'ALL' && entry.stage !== auditStageFilter) return false;
+      if (!q) return true;
+      return (
+        entry.symbol.toUpperCase().includes(q) ||
+        entry.stage.toUpperCase().includes(q) ||
+        entry.reason.toUpperCase().includes(q)
+      );
+    });
+  }, [droppedReasons, auditStageFilter, auditSearch]);
+
+  // Countdown timer calculation (synced with activeConfig scan_interval_seconds)
+  const rawScanInterval = Number(activeConfig?.scan_interval_seconds);
+  const usingDefaultInterval = !(Number.isFinite(rawScanInterval) && rawScanInterval >= 60);
+  const scanIntervalSeconds = !usingDefaultInterval ? Math.floor(rawScanInterval) : 300;
   const [secondsLeft, setSecondsLeft] = useState(() => {
     const rawTime = watchlist.generated_at || watchlist.data_as_of || dataPayload?.timestamp;
     if (!rawTime) return scanIntervalSeconds;
@@ -163,454 +237,636 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   const countdownFormatted = `${formatDurationMmSs(secondsLeft)} (${secondsLeft}s)`;
   const countdownProgressPct = Math.min(100, Math.max(0, Math.round(((scanIntervalSeconds - secondsLeft) / scanIntervalSeconds) * 100)));
 
-  const tradingMode = String(dataPayload?.watchlist?.trading_mode || localConfig?.trading_mode || dataPayload?.trading_mode || 'DAY').toUpperCase();
+  const tradingMode = String(dataPayload?.watchlist?.trading_mode || activeConfig?.trading_mode || dataPayload?.trading_mode || 'DAY').toUpperCase();
   const isSwingMode = tradingMode === 'SWING';
 
+  const marketColor = tokens[marketInfo.color] || tokens.secondary;
+
+  const handleKpiClick = (lane) => {
+    setLaneFilter((prev) => (prev === lane && lane !== 'ALL' ? 'ALL' : lane));
+    if (activeTab !== 'watchlist') {
+      setActiveTab('watchlist');
+    }
+  };
+
   return (
-    <Box id="page-l0" sx={{ display: 'flex', flexDirection: 'column', gap: { xs: 2.5, sm: 3 } }}>
-      {/* Page Header */}
+    <Box id="page-l0" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {/* Compact Page Header Strip (kept as first direct .MuiBox-root child for test_hom305_playwright.js) */}
       <Box
         sx={{
           display: 'flex',
-          flexDirection: { xs: 'column', md: 'row' },
-          alignItems: { xs: 'flex-start', md: 'center' },
+          flexDirection: { xs: 'column', lg: 'row' },
+          alignItems: { xs: 'flex-start', lg: 'center' },
           justifyContent: 'space-between',
-          gap: 2,
+          gap: 1.5,
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.75 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
           <Box
             sx={{
-              width: 44,
-              height: 44,
+              width: 40,
+              height: 40,
               borderRadius: '10px',
-              backgroundColor: sneatTokens.primary.soft,
+              backgroundColor: tokens.primary.soft,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: sneatTokens.primary.main,
-              boxShadow: '0 4px 12px 0 rgba(105, 108, 255, 0.35)',
+              color: tokens.primary.main,
               flexShrink: 0,
             }}
           >
-            <FilterAltIcon sx={{ fontSize: 26 }} />
+            <FilterAltIcon sx={{ fontSize: 23 }} />
           </Box>
           <Box>
             <Typography
               variant="h5"
               sx={{
                 fontWeight: 700,
-                fontSize: { xs: '1.25rem', sm: '1.45rem' },
-                lineHeight: 1.25,
-                letterSpacing: -0.4,
+                fontSize: { xs: '1.15rem', sm: '1.35rem' },
+                lineHeight: 1.2,
+                letterSpacing: -0.3,
               }}
             >
               L0: Stock Screening &amp; Dual-Lane Watchlist
             </Typography>
-            <Typography
-              variant="body2"
-              sx={{
-                color: 'text.secondary',
-                mt: 0.35,
-                fontSize: { xs: '0.8rem', sm: '0.875rem' },
-                lineHeight: 1.4,
-              }}
-            >
-              Hybrid screening architecture (L0 Screener): progressive 5-stage funnel filtering and active MOMENTUM &amp; SETUP stock monitoring.
-            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.75, mt: 0.5 }}>
+              <Chip
+                data-testid="l0-market-status-badge"
+                size="small"
+                icon={<FiberManualRecordIcon sx={{ fontSize: '9px !important' }} />}
+                label={`${marketInfo.raw} (${marketInfo.label})`}
+                sx={{
+                  height: 21,
+                  fontSize: '0.68rem',
+                  fontWeight: 700,
+                  backgroundColor: marketColor.soft,
+                  color: marketColor.main,
+                }}
+              />
+              {isLive && (
+                <Chip
+                  size="small"
+                  label="LIVE"
+                  sx={{
+                    height: 21,
+                    fontSize: '0.65rem',
+                    fontWeight: 800,
+                    backgroundColor: tokens.success.soft,
+                    color: tokens.success.main,
+                  }}
+                />
+              )}
+              <Chip
+                size="small"
+                label={`Mode: ${tradingMode}`}
+                sx={{
+                  height: 21,
+                  fontSize: '0.68rem',
+                  fontWeight: 700,
+                  backgroundColor: isSwingMode ? tokens.info.soft : tokens.warning.soft,
+                  color: isSwingMode ? tokens.info.main : tokens.warning.main,
+                }}
+              />
+              <Chip
+                size="small"
+                label={`Selectivity: ${conversionPct}%`}
+                sx={{
+                  height: 21,
+                  fontSize: '0.68rem',
+                  fontWeight: 700,
+                  backgroundColor: tokens.primary.soft,
+                  color: tokens.primary.main,
+                }}
+              />
+            </Box>
           </Box>
+        </Box>
+
+        {/* Quick Nav Links */}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+          <Button
+            component="a"
+            href="#/agents"
+            size="small"
+            variant="outlined"
+            startIcon={<SmartToyOutlinedIcon sx={{ fontSize: 15 }} />}
+            sx={{ fontSize: '0.74rem', py: 0.4, px: 1.1, borderColor: 'divider', color: 'text.primary' }}
+          >
+            Agents
+          </Button>
+          <Button
+            component="a"
+            href="#/quota"
+            size="small"
+            variant="outlined"
+            startIcon={<DataUsageIcon sx={{ fontSize: 15 }} />}
+            sx={{ fontSize: '0.74rem', py: 0.4, px: 1.1, borderColor: 'divider', color: 'text.primary' }}
+          >
+            Quota
+          </Button>
+          <Button
+            component="a"
+            href="#/settings"
+            size="small"
+            variant="outlined"
+            startIcon={<SettingsOutlinedIcon sx={{ fontSize: 15 }} />}
+            sx={{ fontSize: '0.74rem', py: 0.4, px: 1.1, borderColor: 'divider', color: 'text.primary' }}
+          >
+            Settings
+          </Button>
+          <Button
+            component="a"
+            href="#/logs"
+            size="small"
+            variant="outlined"
+            startIcon={<ReceiptLongOutlinedIcon sx={{ fontSize: 15 }} />}
+            sx={{ fontSize: '0.74rem', py: 0.4, px: 1.1, borderColor: 'divider', color: 'text.primary' }}
+          >
+            Logs
+          </Button>
         </Box>
       </Box>
 
-      {/* 5-Stage Stock Screening Funnel (Funnel Stepper) */}
-      <FunnelStepper
-        dataPayload={dataPayload}
-        screenerConfig={activeConfig}
-        configLoading={loading}
-        configError={error}
-      />
+      {/* OpenD / Screener Warning Banner */}
+      {showWarningBanner && (
+        <Alert
+          id="alert-l0-warning"
+          severity="warning"
+          variant="outlined"
+          sx={{
+            borderRadius: '10px',
+            backgroundColor: tokens.warning.soft,
+            borderColor: `${tokens.warning.main}60`,
+          }}
+        >
+          <AlertTitle sx={{ fontWeight: 700, mb: 0.25 }}>
+            {dataSource === 'OPEND_UNAVAILABLE' ? 'OpenD Unavailable' : 'Screener Warning'}
+          </AlertTitle>
+          {warningText || 'Moomoo OpenD feed is currently unavailable or unauthenticated. Watchlist data may be stale.'}
+        </Alert>
+      )}
 
-      {/* Countdown Card / Bar until Next Watchlist */}
+      {/* Compact Countdown & Quota Bar */}
       <Paper
         id="card-watchlist-countdown"
         elevation={0}
         sx={{
-          p: { xs: 2, sm: 2.5 },
+          px: { xs: 1.75, sm: 2.25 },
+          py: { xs: 1.25, sm: 1.5 },
           borderRadius: '10px',
-          border: (t) => `1px solid ${isL0Disabled ? sneatTokens.secondary.main : t.palette.divider}`,
-          backgroundColor: (t) => isL0Disabled
-            ? 'rgba(133, 146, 163, 0.08)'
-            : (t.palette.mode === 'dark' ? 'rgba(255, 171, 0, 0.06)' : 'rgba(255, 171, 0, 0.04)'),
+          border: (t) => `1px solid ${isL0Disabled ? tokens.secondary.main : t.palette.divider}`,
+          backgroundColor: isL0Disabled
+            ? tokens.secondary.soft
+            : (isSwingMode ? tokens.info.soft : tokens.warning.soft),
           display: 'flex',
           flexDirection: { xs: 'column', md: 'row' },
           alignItems: { xs: 'flex-start', md: 'center' },
           justifyContent: 'space-between',
-          gap: 2,
-          opacity: isL0Disabled ? 0.85 : 1,
+          gap: 1.5,
+          opacity: isL0Disabled ? 0.88 : 1,
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
           <Box
             sx={{
-              width: 48,
-              height: 48,
-              borderRadius: '10px',
-              backgroundColor: isL0Disabled
-                ? 'rgba(133, 146, 163, 0.18)'
-                : (isSwingMode ? 'rgba(105, 108, 255, 0.16)' : sneatTokens.warning.soft),
+              width: 38,
+              height: 38,
+              borderRadius: '8px',
+              backgroundColor: 'background.paper',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: isL0Disabled ? sneatTokens.secondary.main : (isSwingMode ? sneatTokens.primary.main : sneatTokens.warning.main),
-              boxShadow: isL0Disabled
-                ? 'none'
-                : (isSwingMode ? '0 4px 12px 0 rgba(105, 108, 255, 0.25)' : '0 4px 12px 0 rgba(255, 171, 0, 0.25)'),
+              color: isL0Disabled ? tokens.secondary.main : (isSwingMode ? tokens.info.main : tokens.warning.main),
               flexShrink: 0,
             }}
           >
             {!tradingEnabled
-              ? <PowerSettingsNewIcon sx={{ fontSize: 26 }} />
+              ? <PowerSettingsNewIcon sx={{ fontSize: 22 }} />
               : (pauseBuying
-                ? <PauseCircleOutlineIcon sx={{ fontSize: 26 }} />
-                : (isSwingMode ? <ShowChartIcon sx={{ fontSize: 26 }} /> : <TimerOutlinedIcon sx={{ fontSize: 26 }} />))}
+                ? <PauseCircleOutlineIcon sx={{ fontSize: 22 }} />
+                : (isSwingMode ? <ShowChartIcon sx={{ fontSize: 22 }} /> : <TimerOutlinedIcon sx={{ fontSize: 22 }} />))}
           </Box>
-          <Box>
-            <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-              {!tradingEnabled
-                ? 'L0 Screener Halted (Master Trading Switch OFF)'
-                : (pauseBuying
-                  ? 'L0 Screener Disabled (Pause Buying Active)'
-                  : (isSwingMode
-                    ? 'Scheduled & Adaptive Top-Down L0 Radar (Swing Trading)'
-                    : `L0 Screener Scan Countdown (${formatIntervalLabel(scanIntervalSeconds)} Cycle)`))}
-            </Typography>
-            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.5, mt: 0.2 }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 1 }}>
               <Typography
                 id="text-watchlist-countdown"
-                variant="h4"
+                variant="h6"
                 sx={{
                   fontWeight: 800,
-                  color: isL0Disabled ? sneatTokens.secondary.main : (isSwingMode ? sneatTokens.primary.main : sneatTokens.warning.main),
+                  color: isL0Disabled ? tokens.secondary.main : (isSwingMode ? tokens.info.main : tokens.warning.main),
                   fontFamily: 'monospace',
-                  letterSpacing: 1,
-                  lineHeight: 1,
-                  fontSize: { xs: '1.45rem', sm: '1.85rem' },
+                  letterSpacing: 0.5,
+                  lineHeight: 1.1,
                 }}
               >
                 {isL0Disabled ? 'DISABLED' : (isSwingMode ? '09:00, 13:00, 16:30 NY' : countdownFormatted)}
               </Typography>
-              <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
                 {!tradingEnabled
-                  ? 'L0 screening & countdown paused until Trading is switched ON'
+                  ? 'Master Trading Switch OFF'
                   : (pauseBuying
-                    ? 'L0 screening & watchlist generation halted while Pause Buying is ON (L4 monitoring active)'
-                    : (isSwingMode ? '4H/Daily structure schedule + 1H zone trigger' : 'until next watchlist refresh'))}
+                    ? 'Pause Buying Active (L4 monitoring continues)'
+                    : (isSwingMode
+                      ? 'Top-down 4H/Daily radar + 1H trigger'
+                      : `${formatIntervalLabel(scanIntervalSeconds)} cycle until next refresh${error && usingDefaultInterval ? ' (default fallback)' : ''}`))}
               </Typography>
             </Box>
-            <Typography variant="caption" sx={{ color: 'text.secondary', mt: 0.4, display: 'block' }}>
-              Current timestamp: <strong>{dataAsOf}</strong> • Market status: <strong>{marketStatus}</strong> ({isMarketOpen ? 'Open' : 'Closed'}) • Mode: <strong>{tradingMode}</strong>
-            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mt: 0.4 }}>
+              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                Data as of: <strong>{dataAsOf}</strong>
+              </Typography>
+              {hasKlineQuota && (
+                <Chip
+                  data-testid="l0-kline-quota-chip"
+                  size="small"
+                  label={`K-Line 30D: ${klineUsed}/${klineTotal} (${klineRemaining} left)`}
+                  sx={{
+                    height: 20,
+                    fontSize: '0.67rem',
+                    fontWeight: 700,
+                    backgroundColor: 'background.paper',
+                    color: klineRemaining <= 10 ? tokens.error.main : 'text.primary',
+                  }}
+                />
+              )}
+              {hasRealtimeQuota && (
+                <Chip
+                  data-testid="l0-realtime-quota-chip"
+                  size="small"
+                  label={`Realtime: ${realtimeUsed}/${realtimeTotal} (${realtimeRemaining} left)`}
+                  sx={{
+                    height: 20,
+                    fontSize: '0.67rem',
+                    fontWeight: 700,
+                    backgroundColor: 'background.paper',
+                    color: realtimeRemaining <= 10 ? tokens.error.main : 'text.primary',
+                  }}
+                />
+              )}
+            </Box>
           </Box>
         </Box>
 
-        <Box sx={{ width: { xs: '100%', md: 260 }, display: 'flex', flexDirection: 'column', gap: 0.8 }}>
+        <Box sx={{ width: { xs: '100%', md: 210 }, display: 'flex', flexDirection: 'column', gap: 0.5, flexShrink: 0 }}>
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-              {isL0Disabled ? 'L0 Screener Status' : (isSwingMode ? 'Top-Down Radar Status' : 'Scan cycle progress')}
+            <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600, fontSize: '0.68rem' }}>
+              {isL0Disabled ? 'L0 Status' : (isSwingMode ? 'Radar Status' : 'Cycle progress')}
             </Typography>
-            <Typography variant="caption" sx={{ color: isL0Disabled ? sneatTokens.secondary.main : (isSwingMode ? sneatTokens.primary.main : sneatTokens.warning.main), fontWeight: 700 }}>
-              {isL0Disabled ? 'DISABLED' : (isSwingMode ? 'ACTIVE (4H / 1H)' : `${countdownProgressPct}%`)}
+            <Typography
+              variant="caption"
+              sx={{
+                color: isL0Disabled ? tokens.secondary.main : (isSwingMode ? tokens.info.main : tokens.warning.main),
+                fontWeight: 700,
+                fontSize: '0.68rem',
+              }}
+            >
+              {isL0Disabled ? 'DISABLED' : (isSwingMode ? 'ACTIVE' : `${countdownProgressPct}%`)}
             </Typography>
           </Box>
           <LinearProgress
             variant="determinate"
             value={isL0Disabled ? 0 : (isSwingMode ? 100 : countdownProgressPct)}
             sx={{
-              height: 8,
-              borderRadius: 4,
-              backgroundColor: (t) => isL0Disabled
-                ? 'rgba(133, 146, 163, 0.2)'
-                : (t.palette.mode === 'dark'
-                  ? (isSwingMode ? 'rgba(105, 108, 255, 0.15)' : 'rgba(255, 171, 0, 0.15)')
-                  : (isSwingMode ? 'rgba(105, 108, 255, 0.12)' : 'rgba(255, 171, 0, 0.12)')),
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(17,24,39,0.08)',
               '& .MuiLinearProgress-bar': {
-                backgroundColor: isL0Disabled ? sneatTokens.secondary.main : (isSwingMode ? sneatTokens.primary.main : sneatTokens.warning.main),
-                borderRadius: 4,
+                backgroundColor: isL0Disabled ? tokens.secondary.main : (isSwingMode ? tokens.info.main : tokens.warning.main),
+                borderRadius: 3,
               },
             }}
           />
         </Box>
       </Paper>
 
-      {/* Watchlist KPI Metric Cards */}
-      <Grid container spacing={2}>
-        {/* Card 1: Total Watchlist */}
-        <Grid item xs={12} sm={4}>
-          <Paper
-            elevation={0}
-            sx={{
-              p: 2.5,
-              borderRadius: '10px',
-              border: (t) => `1px solid ${t.palette.divider}`,
-              backgroundColor: 'background.paper',
-              boxShadow: (t) => t.palette.mode === 'dark'
-                ? '0 2px 14px 0 rgba(0, 0, 0, 0.28)'
-                : '0 2px 10px 0 rgba(67, 89, 113, 0.08)',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              height: '100%',
-              transition: 'transform 0.2s ease, box-shadow 0.2s ease',
-              '&:hover': {
-                transform: 'translateY(-2px)',
-                boxShadow: (t) => t.palette.mode === 'dark' ? '0 6px 18px rgba(0,0,0,0.4)' : '0 6px 18px rgba(67,89,113,0.14)',
-              },
-            }}
-          >
-            <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', mb: 2 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                <Box
-                  sx={{
-                    width: 42,
-                    height: 42,
-                    borderRadius: '8px',
-                    backgroundColor: sneatTokens.info.soft,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: sneatTokens.info.main,
-                  }}
-                >
-                  <ShowChartIcon sx={{ fontSize: 22 }} />
-                </Box>
-                <Box>
-                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: '0.04em' }}>
-                    TOTAL STOCKS
-                  </Typography>
-                  <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.75rem', mt: 0.2 }}>
-                    Passed 5-stage funnel
-                  </Typography>
-                </Box>
-              </Box>
-              <Chip
-                label="L0 Watchlist"
-                size="small"
+      {/* Interactive KPI Filter Cards */}
+      <Grid container spacing={1.5}>
+        {[
+          {
+            key: 'ALL',
+            testId: 'kpi-card-total',
+            title: 'TOTAL WATCHLIST',
+            subtitle: 'Passed 5-stage funnel',
+            count: totalCount,
+            meta: `${universeCount.toLocaleString()} scanned`,
+            color: tokens.info.main,
+            soft: tokens.info.soft,
+            icon: <ShowChartIcon sx={{ fontSize: 20 }} />,
+            progress: null,
+          },
+          {
+            key: 'MOMENTUM',
+            testId: 'kpi-card-momentum',
+            title: 'MOMENTUM LANE',
+            subtitle: 'Relative strength & high volume',
+            count: momentumCount,
+            meta: `${momentumPercent}% of watchlist`,
+            color: tokens.primary.main,
+            soft: tokens.primary.soft,
+            icon: <TrendingUpIcon sx={{ fontSize: 20 }} />,
+            progress: momentumPercent,
+          },
+          {
+            key: 'SETUP',
+            testId: 'kpi-card-setup',
+            title: 'SETUP LANE',
+            subtitle: 'Pullback & base support',
+            count: setupCount,
+            meta: `${setupPercent}% of watchlist`,
+            color: tokens.warning.main,
+            soft: tokens.warning.soft,
+            icon: <TuneIcon sx={{ fontSize: 20 }} />,
+            progress: setupPercent,
+          },
+        ].map((card) => {
+          const isSelected = laneFilter === card.key && activeTab === 'watchlist';
+          return (
+            <Grid item xs={12} sm={4} key={card.key}>
+              <Paper
+                component="button"
+                type="button"
+                data-testid={card.testId}
+                elevation={0}
+                onClick={() => handleKpiClick(card.key)}
                 sx={{
-                  backgroundColor: sneatTokens.info.soft,
-                  color: sneatTokens.info.main,
-                  fontWeight: 700,
-                  fontSize: '0.72rem',
-                  borderRadius: 1.5,
-                  height: 24,
-                }}
-              />
-            </Box>
-
-            <Box>
-              <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', mb: 1 }}>
-                <Typography variant="h3" sx={{ fontWeight: 800, lineHeight: 1, letterSpacing: -1, color: sneatTokens.info.main }}>
-                  {totalCount}
-                </Typography>
-                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                  From thousands of US stocks
-                </Typography>
-              </Box>
-              <LinearProgress
-                variant="determinate"
-                value={100}
-                sx={{
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: (t) => t.palette.mode === 'dark' ? 'rgba(3, 195, 236, 0.15)' : 'rgba(3, 195, 236, 0.1)',
-                  '& .MuiLinearProgress-bar': {
-                    backgroundColor: sneatTokens.info.main,
-                    borderRadius: 3,
+                  width: '100%',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  px: 2,
+                  py: 1.5,
+                  borderRadius: '10px',
+                  border: `1px solid ${isSelected ? card.color : theme.palette.divider}`,
+                  boxShadow: isSelected ? `0 0 0 1px ${card.color}` : 'none',
+                  backgroundColor: isSelected ? card.soft : 'background.paper',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 1,
+                  transition: 'border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease',
+                  '&:hover': {
+                    borderColor: card.color,
+                    transform: 'translateY(-1px)',
                   },
                 }}
-              />
-            </Box>
-          </Paper>
-        </Grid>
-
-        {/* Card 2: Momentum Lane */}
-        <Grid item xs={12} sm={4}>
-          <Paper
-            elevation={0}
-            sx={{
-              p: 2.5,
-              borderRadius: '10px',
-              border: (t) => `1px solid ${t.palette.divider}`,
-              backgroundColor: 'background.paper',
-              boxShadow: (t) => t.palette.mode === 'dark'
-                ? '0 2px 14px 0 rgba(0, 0, 0, 0.28)'
-                : '0 2px 10px 0 rgba(67, 89, 113, 0.08)',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              height: '100%',
-              transition: 'transform 0.2s ease, box-shadow 0.2s ease',
-              '&:hover': {
-                transform: 'translateY(-2px)',
-                boxShadow: '0 6px 18px rgba(105, 108, 255, 0.2)',
-              },
-            }}
-          >
-            <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', mb: 2 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                <Box
-                  sx={{
-                    width: 42,
-                    height: 42,
-                    borderRadius: '8px',
-                    backgroundColor: sneatTokens.primary.soft,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: sneatTokens.primary.main,
-                  }}
-                >
-                  <TrendingUpIcon sx={{ fontSize: 22 }} />
-                </Box>
-                <Box>
-                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: '0.04em' }}>
-                    MOMENTUM LANE
-                  </Typography>
-                  <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.75rem', mt: 0.2 }}>
-                    Relative strength &amp; high volume
+              >
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+                    <Box
+                      sx={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: '8px',
+                        backgroundColor: isSelected ? 'background.paper' : card.soft,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: card.color,
+                      }}
+                    >
+                      {card.icon}
+                    </Box>
+                    <Box>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: '0.04em', display: 'block', lineHeight: 1.1 }}>
+                        {card.title}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.7rem' }}>
+                        {card.subtitle}
+                      </Typography>
+                    </Box>
+                  </Box>
+                  <Typography variant="h4" sx={{ fontWeight: 800, color: card.color, lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}>
+                    {card.count}
                   </Typography>
                 </Box>
-              </Box>
-              <Chip
-                label="Momentum"
-                size="small"
-                sx={{
-                  backgroundColor: sneatTokens.primary.soft,
-                  color: sneatTokens.primary.main,
-                  fontWeight: 700,
-                  fontSize: '0.72rem',
-                  borderRadius: 1.5,
-                  height: 24,
-                }}
-              />
-            </Box>
 
-            <Box>
-              <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', mb: 1 }}>
-                <Typography variant="h3" sx={{ fontWeight: 800, lineHeight: 1, letterSpacing: -1, color: sneatTokens.primary.main }}>
-                  {momentumCount}
-                </Typography>
-                <Typography variant="caption" sx={{ color: sneatTokens.primary.main, fontWeight: 700 }}>
-                  {momentumPercent}% of watchlist
-                </Typography>
-              </Box>
-              <LinearProgress
-                variant="determinate"
-                value={momentumPercent}
-                sx={{
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: (t) => t.palette.mode === 'dark' ? 'rgba(105, 108, 255, 0.15)' : 'rgba(105, 108, 255, 0.1)',
-                  '& .MuiLinearProgress-bar': {
-                    backgroundColor: sneatTokens.primary.main,
-                    borderRadius: 3,
-                  },
-                }}
-              />
-            </Box>
-          </Paper>
-        </Grid>
-
-        {/* Card 3: Setup Lane */}
-        <Grid item xs={12} sm={4}>
-          <Paper
-            elevation={0}
-            sx={{
-              p: 2.5,
-              borderRadius: '10px',
-              border: (t) => `1px solid ${t.palette.divider}`,
-              backgroundColor: 'background.paper',
-              boxShadow: (t) => t.palette.mode === 'dark'
-                ? '0 2px 14px 0 rgba(0, 0, 0, 0.28)'
-                : '0 2px 10px 0 rgba(67, 89, 113, 0.08)',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              height: '100%',
-              transition: 'transform 0.2s ease, box-shadow 0.2s ease',
-              '&:hover': {
-                transform: 'translateY(-2px)',
-                boxShadow: '0 6px 18px rgba(255, 171, 0, 0.2)',
-              },
-            }}
-          >
-            <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', mb: 2 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                <Box
-                  sx={{
-                    width: 42,
-                    height: 42,
-                    borderRadius: '8px',
-                    backgroundColor: sneatTokens.warning.soft,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: sneatTokens.warning.main,
-                  }}
-                >
-                  <TuneIcon sx={{ fontSize: 22 }} />
-                </Box>
-                <Box>
-                  <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: '0.04em' }}>
-                    SETUP LANE
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
+                  <Typography variant="caption" sx={{ color: isSelected ? card.color : 'text.secondary', fontWeight: 700, fontSize: '0.7rem' }}>
+                    {card.meta}
                   </Typography>
-                  <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.75rem', mt: 0.2 }}>
-                    Technical pullback &amp; base support
-                  </Typography>
+                  {card.progress !== null && (
+                    <LinearProgress
+                      variant="determinate"
+                      value={card.progress}
+                      sx={{
+                        flex: 1,
+                        maxWidth: 120,
+                        height: 5,
+                        borderRadius: 3,
+                        backgroundColor: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(17,24,39,0.08)',
+                        '& .MuiLinearProgress-bar': {
+                          backgroundColor: card.color,
+                          borderRadius: 3,
+                        },
+                      }}
+                    />
+                  )}
                 </Box>
-              </Box>
-              <Chip
-                label="Setup"
-                size="small"
-                sx={{
-                  backgroundColor: sneatTokens.warning.soft,
-                  color: sneatTokens.warning.main,
-                  fontWeight: 700,
-                  fontSize: '0.72rem',
-                  borderRadius: 1.5,
-                  height: 24,
-                }}
-              />
-            </Box>
-
-            <Box>
-              <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', mb: 1 }}>
-                <Typography variant="h3" sx={{ fontWeight: 800, lineHeight: 1, letterSpacing: -1, color: sneatTokens.warning.main }}>
-                  {setupCount}
-                </Typography>
-                <Typography variant="caption" sx={{ color: sneatTokens.warning.main, fontWeight: 700 }}>
-                  {setupPercent}% of watchlist
-                </Typography>
-              </Box>
-              <LinearProgress
-                variant="determinate"
-                value={setupPercent}
-                sx={{
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: (t) => t.palette.mode === 'dark' ? 'rgba(255, 171, 0, 0.15)' : 'rgba(255, 171, 0, 0.1)',
-                  '& .MuiLinearProgress-bar': {
-                    backgroundColor: sneatTokens.warning.main,
-                    borderRadius: 3,
-                  },
-                }}
-              />
-            </Box>
-          </Paper>
-        </Grid>
+              </Paper>
+            </Grid>
+          );
+        })}
       </Grid>
 
-      {/* Main Watchlist Table Component */}
-      <WatchlistTable dataPayload={dataPayload} />
+      {/* Segmented View Switcher */}
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+        <SegmentedTabs
+          value={activeTab}
+          onChange={setActiveTab}
+          ariaLabel="L0 view switcher"
+          dataTestId="l0-segmented-tabs"
+          options={[
+            { value: 'watchlist', label: `Watchlist (${totalCount})`, color: 'primary', testId: 'l0-tab-watchlist' },
+            { value: 'funnel', label: 'Funnel', color: 'info', testId: 'l0-tab-funnel' },
+            { value: 'audit', label: `Audit (${droppedReasons.length})`, color: 'purple', testId: 'l0-tab-audit' },
+          ]}
+        />
+      </Box>
+
+      {/* Active Tab Content (single mounted #funnel-stage2-desc instance across tabs) */}
+      {activeTab === 'watchlist' && (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <FunnelStepper
+            dataPayload={dataPayload}
+            screenerConfig={activeConfig}
+            configLoading={loading}
+            configError={error}
+            compact
+          />
+          <WatchlistTable
+            dataPayload={dataPayload}
+            laneFilter={laneFilter}
+            onLaneFilterChange={setLaneFilter}
+          />
+        </Box>
+      )}
+
+      {activeTab === 'funnel' && (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <FunnelStepper
+            dataPayload={dataPayload}
+            screenerConfig={activeConfig}
+            configLoading={loading}
+            configError={error}
+            showCriteria
+          />
+          <Paper
+            elevation={0}
+            sx={{
+              p: 2,
+              borderRadius: '10px',
+              border: (t) => `1px solid ${t.palette.divider}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 1.5,
+            }}
+          >
+            <Box>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                Ready to inspect final candidates?
+              </Typography>
+              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                {finalCount} symbols passed all 5 funnel stages ({conversionPct}% selectivity from {universeCount.toLocaleString()} scanned).
+              </Typography>
+            </Box>
+            <Button
+              variant="contained"
+              color="primary"
+              size="small"
+              endIcon={<ArrowForwardIcon />}
+              onClick={() => setActiveTab('watchlist')}
+            >
+              Open Watchlist Table
+            </Button>
+          </Paper>
+        </Box>
+      )}
+
+      {activeTab === 'audit' && (
+        <Paper
+          id="l0-audit-panel"
+          elevation={0}
+          sx={{
+            borderRadius: '10px',
+            border: (t) => `1px solid ${t.palette.divider}`,
+            overflow: 'hidden',
+          }}
+        >
+          <Box
+            sx={{
+              p: { xs: 1.5, sm: 2 },
+              borderBottom: 1,
+              borderColor: 'divider',
+              backgroundColor: theme.palette.background.elevated,
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1.5,
+            }}
+          >
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                Dropped Candidates &amp; Filter Audit
+              </Typography>
+              <Chip
+                size="small"
+                label={`OTC filtered: ${otcFilteredCount}`}
+                sx={{ height: 22, fontSize: '0.7rem', fontWeight: 700, backgroundColor: tokens.secondary.soft, color: 'text.secondary' }}
+              />
+              <Chip
+                size="small"
+                label={`Incomplete skipped: ${cloudSkippedIncomplete}`}
+                sx={{ height: 22, fontSize: '0.7rem', fontWeight: 700, backgroundColor: tokens.warning.soft, color: tokens.warning.main }}
+              />
+            </Box>
+
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
+                {availableAuditStages.map((stage) => (
+                  <Chip
+                    key={stage}
+                    size="small"
+                    clickable
+                    label={stage}
+                    onClick={() => setAuditStageFilter(stage)}
+                    sx={{
+                      height: 24,
+                      fontSize: '0.68rem',
+                      fontWeight: 700,
+                      backgroundColor: auditStageFilter === stage ? tokens.primary.soft : 'transparent',
+                      color: auditStageFilter === stage ? tokens.primary.main : 'text.secondary',
+                      border: `1px solid ${auditStageFilter === stage ? tokens.primary.main : theme.palette.divider}`,
+                    }}
+                  />
+                ))}
+              </Box>
+              <TextField
+                size="small"
+                placeholder="Filter symbol or reason..."
+                value={auditSearch}
+                onChange={(e) => setAuditSearch(e.target.value)}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
+                    </InputAdornment>
+                  ),
+                }}
+                sx={{
+                  width: { xs: '100%', sm: 210 },
+                  '& .MuiOutlinedInput-root': { height: 32, fontSize: '0.8rem', backgroundColor: 'background.paper' },
+                }}
+              />
+            </Box>
+          </Box>
+
+          <TableContainer sx={{ maxHeight: 440, overflowX: 'auto' }}>
+            <Table size="small" stickyHeader>
+              <TableHead>
+                <TableRow>
+                  <TableCell>Symbol</TableCell>
+                  <TableCell>Stage</TableCell>
+                  <TableCell>Reason</TableCell>
+                  <TableCell align="right">Actual</TableCell>
+                  <TableCell align="right">Threshold</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {filteredDroppedReasons.length > 0 ? (
+                  filteredDroppedReasons.map((entry, idx) => (
+                    <TableRow key={`${entry.symbol}-${entry.stage}-${idx}`} hover>
+                      <TableCell sx={{ fontWeight: 700, color: tokens.primary.main }}>{entry.symbol}</TableCell>
+                      <TableCell>
+                        <Chip
+                          size="small"
+                          label={entry.stage}
+                          sx={{ height: 20, fontSize: '0.66rem', fontWeight: 700, backgroundColor: tokens.secondary.soft }}
+                        />
+                      </TableCell>
+                      <TableCell sx={{ fontSize: '0.8rem' }}>{entry.reason}</TableCell>
+                      <TableCell align="right" sx={{ fontFamily: 'monospace, sans-serif' }}>
+                        {entry.actual_value !== null ? entry.actual_value.toLocaleString() : '-'}
+                      </TableCell>
+                      <TableCell align="right" sx={{ fontFamily: 'monospace, sans-serif' }}>
+                        {entry.threshold !== null ? entry.threshold.toLocaleString() : '-'}
+                      </TableCell>
+                    </TableRow>
+                  ))
+                ) : (
+                  <TableRow>
+                    <TableCell colSpan={5} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                      {droppedReasons.length === 0
+                        ? 'No dropped candidate logs recorded for the latest scan.'
+                        : 'No dropped candidate entries match the current filter.'}
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </Paper>
+      )}
     </Box>
   );
 }

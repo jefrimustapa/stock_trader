@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Card,
   CardContent,
@@ -10,6 +10,7 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TableSortLabel,
   Chip,
   Paper,
   Tabs,
@@ -18,9 +19,11 @@ import {
   TextField,
   InputAdornment,
   IconButton,
+  Button,
+  LinearProgress,
+  useTheme,
 } from '@mui/material';
 import ViewListIcon from '@mui/icons-material/ViewList';
-import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import SwapHorizIcon from '@mui/icons-material/SwapHoriz';
@@ -29,18 +32,96 @@ import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
-import { sneatTokens } from '../theme';
+import { getMoomooTokens } from '../theme';
 import { KlineDrawer } from './KlineDrawer';
+import {
+  formatAdv,
+  formatExchangeLabel,
+  filterWatchlistItems,
+  sortWatchlistItems,
+  toFiniteNumber,
+  isNear52WeekHigh,
+} from '../utils/l0Helpers';
 
-export function WatchlistTable({ dataPayload }) {
-  const [laneFilter, setLaneFilter] = useState('ALL');
+const SORT_COLUMNS = [
+  { key: 'symbol', label: 'Symbol', align: 'left', sticky: true },
+  { key: null, label: 'Company Name', align: 'left' },
+  { key: 'lane', label: 'Lane', align: 'center' },
+  { key: 'lane_score', label: 'Score', align: 'right' },
+  { key: 'price', label: 'Price', align: 'right' },
+  { key: 'change_pct', label: 'Change %', align: 'right' },
+  { key: 'adv_20', label: 'ADV 20', align: 'right', tooltip: '20-Day Average Daily Volume' },
+  { key: 'rs_spy', label: 'RS vs SPY', align: 'right', tooltip: 'Relative Strength vs SPY (> 1.0 = Outperforming Market)' },
+  { key: 'rvol_15m', label: 'RVOL 15m', align: 'right', tooltip: '15-Minute Relative Volume (> 1.0x = Unusual Volume)' },
+  { key: 'dist_52w_high', label: '52W High Dist', align: 'right', tooltip: 'Percentage distance from 52-Week High' },
+];
+
+function renderSetupTooltipContent(setupMetrics) {
+  if (!setupMetrics || typeof setupMetrics !== 'object') return null;
+  const parts = [];
+  const dist = toFiniteNumber(setupMetrics.dist_to_52w_high_pct);
+  const bb = toFiniteNumber(setupMetrics.bb_width);
+  const atr = toFiniteNumber(setupMetrics.atr_14_pct);
+  const dryVol = toFiniteNumber(setupMetrics.dry_volume_ratio);
+  if (dist !== null) {
+    parts.push(`52W Dist: ${dist.toFixed(2)}%`);
+  }
+  if (bb !== null) {
+    parts.push(`BB Width: ${bb.toFixed(3)}`);
+  }
+  if (atr !== null) {
+    parts.push(`ATR14: ${(atr * 100).toFixed(2)}%`);
+  }
+  if (dryVol !== null) {
+    parts.push(`Dry Vol Ratio: ${dryVol.toFixed(2)}x`);
+  }
+  if (parts.length === 0) return null;
+  return parts.join(' • ');
+}
+
+export function WatchlistTable({
+  dataPayload,
+  laneFilter: controlledLaneFilter,
+  onLaneFilterChange,
+}) {
+  const theme = useTheme();
+  const tokens = getMoomooTokens(theme.palette.mode);
+  const [internalLaneFilter, setInternalLaneFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortKey, setSortKey] = useState('lane_score');
+  const [sortDir, setSortDir] = useState('desc');
   const [selectedStock, setSelectedStock] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const laneFilter = controlledLaneFilter !== undefined ? controlledLaneFilter : internalLaneFilter;
+  const setLaneFilter = (nextLane) => {
+    if (typeof onLaneFilterChange === 'function') {
+      onLaneFilterChange(nextLane);
+    } else {
+      setInternalLaneFilter(nextLane);
+    }
+  };
 
   const handleRowClick = (stock) => {
     setSelectedStock(stock);
     setDrawerOpen(true);
+  };
+
+  const handleSort = (colKey) => {
+    if (!colKey) return;
+    if (sortKey === colKey) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortKey(colKey);
+      setSortDir(colKey === 'symbol' || colKey === 'lane' ? 'asc' : 'desc');
+    }
+  };
+
+  const handleClearFilters = () => {
+    setSearchQuery('');
+    setLaneFilter('ALL');
+    setSortKey('lane_score');
+    setSortDir('desc');
   };
 
   const watchlistData = dataPayload?.watchlist || {};
@@ -48,27 +129,14 @@ export function WatchlistTable({ dataPayload }) {
     ? watchlistData
     : (Array.isArray(watchlistData.watchlist) ? watchlistData.watchlist : (watchlistData.items || []));
 
-  const filteredItems = rawItems.filter((item) => {
-    const matchesLane = laneFilter === 'ALL' || String(item.lane || '').toUpperCase() === laneFilter;
-    if (!matchesLane) return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.trim().toUpperCase();
-    const sym = (item.symbol || '').toUpperCase();
-    const name = (item.name || item.company || '').toUpperCase();
-    return sym.includes(q) || name.includes(q);
-  });
+  const sortedItems = useMemo(() => {
+    const filtered = filterWatchlistItems(rawItems, laneFilter, searchQuery);
+    return sortWatchlistItems(filtered, sortKey, sortDir);
+  }, [rawItems, laneFilter, searchQuery, sortKey, sortDir]);
 
-  const momentumCount = rawItems.filter(i => (i.lane || '').toUpperCase() === 'MOMENTUM').length;
-  const setupCount = rawItems.filter(i => (i.lane || '').toUpperCase() === 'SETUP').length;
-
-  const formatAdv = (val) => {
-    if (val === undefined || val === null || isNaN(val)) return '-';
-    const num = Number(val);
-    if (num > 10000) {
-      return `${(num / 1000000).toFixed(1)}M`;
-    }
-    return `${num.toFixed(1)}M`;
-  };
+  const momentumCount = rawItems.filter((i) => String(i?.lane || '').toUpperCase() === 'MOMENTUM').length;
+  const setupCount = rawItems.filter((i) => String(i?.lane || '').toUpperCase() === 'SETUP').length;
+  const hasActiveFilters = Boolean(searchQuery.trim()) || laneFilter !== 'ALL';
 
   return (
     <Box id="watchlist" sx={{ width: '100%', mb: 2 }}>
@@ -76,14 +144,11 @@ export function WatchlistTable({ dataPayload }) {
         sx={{
           borderRadius: '10px',
           border: (t) => `1px solid ${t.palette.divider}`,
-          boxShadow: (t) => t.palette.mode === 'dark'
-            ? '0 2px 14px 0 rgba(0, 0, 0, 0.28)'
-            : '0 2px 10px 0 rgba(67, 89, 113, 0.08)',
           overflow: 'hidden',
           backgroundColor: 'background.paper',
         }}
       >
-        {/* Card Toolbar with Filter Tabs, Hint Chip, and Search Bar */}
+        {/* Card Toolbar */}
         <Box
           sx={{
             px: { xs: 1.5, sm: 2.5 },
@@ -95,7 +160,7 @@ export function WatchlistTable({ dataPayload }) {
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 1.5,
-            backgroundColor: (t) => t.palette.mode === 'dark' ? 'rgba(255,255,255,0.02)' : '#FAFAFC',
+            backgroundColor: theme.palette.background.elevated,
           }}
         >
           <Tabs
@@ -107,40 +172,38 @@ export function WatchlistTable({ dataPayload }) {
             textColor="primary"
             indicatorColor="primary"
             sx={{
-              minHeight: 44,
+              minHeight: 40,
               '& .MuiTab-root': {
-                minHeight: 44,
+                minHeight: 40,
                 fontWeight: 600,
-                fontSize: { xs: '0.82rem', sm: '0.875rem' },
+                fontSize: { xs: '0.8rem', sm: '0.85rem' },
                 textTransform: 'none',
-                px: { xs: 1.5, sm: 2.25 },
+                px: { xs: 1.25, sm: 2 },
                 borderRadius: '8px',
-                transition: 'all 0.15s ease',
               },
             }}
           >
             <Tab
               label={`All (${rawItems.length})`}
               value="ALL"
-              icon={<ViewListIcon sx={{ fontSize: 18 }} />}
+              icon={<ViewListIcon sx={{ fontSize: 17 }} />}
               iconPosition="start"
             />
             <Tab
               label={`Momentum (${momentumCount})`}
               value="MOMENTUM"
-              icon={<TrendingUpIcon sx={{ fontSize: 18 }} />}
+              icon={<TrendingUpIcon sx={{ fontSize: 17 }} />}
               iconPosition="start"
             />
             <Tab
               label={`Setup (${setupCount})`}
               value="SETUP"
-              icon={<TuneIcon sx={{ fontSize: 18 }} />}
+              icon={<TuneIcon sx={{ fontSize: 17 }} />}
               iconPosition="start"
             />
           </Tabs>
 
-          {/* Search Box, Hint Chip & Quick Counter Count */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexGrow: { xs: 1, md: 0 } }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexGrow: { xs: 1, md: 0 }, flexWrap: 'wrap' }}>
             <Chip
               size="small"
               icon={<ShowChartIcon sx={{ fontSize: '13px !important' }} />}
@@ -148,55 +211,60 @@ export function WatchlistTable({ dataPayload }) {
               sx={{
                 fontWeight: 600,
                 fontSize: '0.72rem',
-                backgroundColor: sneatTokens.primary.soft,
-                color: sneatTokens.primary.main,
+                backgroundColor: tokens.primary.soft,
+                color: tokens.primary.main,
                 borderRadius: 1.5,
-                height: 28,
-                display: { xs: 'none', sm: 'inline-flex' },
+                height: 26,
+                display: { xs: 'none', lg: 'inline-flex' },
               }}
             />
 
             <TextField
               id="input-search-watchlist"
               size="small"
-              placeholder="Search symbol / company..."
+              placeholder="Search symbol, name, exchange, zone..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               InputProps={{
                 startAdornment: (
                   <InputAdornment position="start">
-                    <SearchIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
+                    <SearchIcon sx={{ fontSize: 17, color: 'text.secondary' }} />
                   </InputAdornment>
                 ),
                 endAdornment: searchQuery ? (
                   <InputAdornment position="end">
-                    <IconButton size="small" onClick={() => setSearchQuery('')} sx={{ p: 0.5 }}>
-                      <ClearIcon sx={{ fontSize: 16 }} />
+                    <IconButton
+                      size="small"
+                      aria-label="Clear search"
+                      onClick={() => setSearchQuery('')}
+                      sx={{ p: 0.5 }}
+                    >
+                      <ClearIcon sx={{ fontSize: 15 }} />
                     </IconButton>
                   </InputAdornment>
                 ) : null,
               }}
               sx={{
-                width: { xs: '100%', sm: 220 },
+                width: { xs: '100%', sm: 250 },
                 '& .MuiOutlinedInput-root': {
                   borderRadius: '8px',
                   fontSize: '0.82rem',
-                  height: 36,
-                  backgroundColor: (t) => t.palette.mode === 'dark' ? 'rgba(255,255,255,0.05)' : '#FFFFFF',
+                  height: 34,
+                  backgroundColor: 'background.paper',
                 },
               }}
             />
 
             <Chip
               size="small"
-              label={`${filteredItems.length} symbols`}
+              label={`${sortedItems.length} symbols`}
               sx={{
                 fontWeight: 600,
                 fontSize: '0.72rem',
-                backgroundColor: sneatTokens.primary.soft,
-                color: sneatTokens.primary.main,
+                backgroundColor: tokens.primary.soft,
+                color: tokens.primary.main,
                 borderRadius: 1.5,
-                height: 28,
+                height: 26,
                 display: { xs: 'none', sm: 'inline-flex' },
               }}
             />
@@ -210,20 +278,20 @@ export function WatchlistTable({ dataPayload }) {
             alignItems: 'center',
             justifyContent: 'space-between',
             px: 2,
-            py: 1,
-            backgroundColor: (t) => t.palette.mode === 'dark' ? 'rgba(105, 108, 255, 0.12)' : 'rgba(105, 108, 255, 0.06)',
+            py: 0.85,
+            backgroundColor: tokens.primary.soft,
             borderBottom: 1,
             borderColor: 'divider',
           }}
         >
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-            <SwapHorizIcon sx={{ color: sneatTokens.primary.main, fontSize: 18 }} />
-            <Typography variant="caption" sx={{ color: sneatTokens.primary.main, fontWeight: 700, fontSize: '0.75rem' }}>
-              Swipe horizontally for full metrics (ADV20, RS, RVOL, 52W)
+            <SwapHorizIcon sx={{ color: tokens.primary.main, fontSize: 17 }} />
+            <Typography variant="caption" sx={{ color: tokens.primary.main, fontWeight: 700, fontSize: '0.72rem' }}>
+              Swipe horizontally for full metrics (ADV 20, RS, RVOL, 52W)
             </Typography>
           </Box>
           <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.7rem', fontWeight: 600 }}>
-            {filteredItems.length} symbols
+            {sortedItems.length}
           </Typography>
         </Box>
 
@@ -239,194 +307,83 @@ export function WatchlistTable({ dataPayload }) {
               WebkitOverflowScrolling: 'touch',
             }}
           >
-            <Table size="small" sx={{ minWidth: 840 }}>
+            <Table size="small" sx={{ minWidth: 800 }}>
               <TableHead>
-                <TableRow
-                  sx={{
-                    backgroundColor: 'var(--mm-bg-elevated)',
-                  }}
-                >
-                  <TableCell
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      position: 'sticky',
-                      left: 0,
-                      zIndex: 3,
-                      backgroundColor: 'var(--mm-bg-elevated)',
-                      boxShadow: (theme) => theme.palette.mode === 'dark'
-                        ? '2px 0 5px -2px rgba(0,0,0,0.5)'
-                        : '2px 0 5px -2px rgba(67,89,113,0.15)',
-                      pl: 2.5,
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    Symbol
-                  </TableCell>
-                  <TableCell
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    Company Name
-                  </TableCell>
-                  <TableCell
-                    align="center"
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    Lane
-                  </TableCell>
-                  <TableCell
-                    align="right"
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    Score
-                  </TableCell>
-                  <TableCell
-                    align="right"
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    Price
-                  </TableCell>
-                  <TableCell
-                    align="right"
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    Change %
-                  </TableCell>
-                  <TableCell
-                    align="right"
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    <Tooltip title="20-Day Average Daily Volume" arrow placement="top">
-                      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
-                        ADV 20 (M)
-                        <InfoOutlinedIcon sx={{ fontSize: 13, opacity: 0.6 }} />
-                      </Box>
-                    </Tooltip>
-                  </TableCell>
-                  <TableCell
-                    align="right"
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    <Tooltip title="Relative Strength vs SPY (> 1.0 = Outperforming Market)" arrow placement="top">
-                      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
-                        RS vs SPY
-                        <InfoOutlinedIcon sx={{ fontSize: 13, opacity: 0.6 }} />
-                      </Box>
-                    </Tooltip>
-                  </TableCell>
-                  <TableCell
-                    align="right"
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                    }}
-                  >
-                    <Tooltip title="15-Minute Relative Volume (> 1.0x = Unusual Volume)" arrow placement="top">
-                      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
-                        RVOL 15m
-                        <InfoOutlinedIcon sx={{ fontSize: 13, opacity: 0.6 }} />
-                      </Box>
-                    </Tooltip>
-                  </TableCell>
-                  <TableCell
-                    align="right"
-                    sx={{
-                      whiteSpace: 'nowrap',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      letterSpacing: '0.5px',
-                      textTransform: 'uppercase',
-                      color: 'text.secondary',
-                      py: 1.5,
-                      pr: 2.5,
-                    }}
-                  >
-                    <Tooltip title="Percentage distance from 52-Week High" arrow placement="top">
-                      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
-                        52W High Dist
-                        <InfoOutlinedIcon sx={{ fontSize: 13, opacity: 0.6 }} />
-                      </Box>
-                    </Tooltip>
-                  </TableCell>
+                <TableRow sx={{ backgroundColor: theme.palette.background.elevated }}>
+                  {SORT_COLUMNS.map((col, idx) => {
+                    const isActive = Boolean(col.key) && sortKey === col.key;
+                    const isLast = idx === SORT_COLUMNS.length - 1;
+                    const labelNode = col.tooltip ? (
+                      <Tooltip title={col.tooltip} arrow placement="top">
+                        <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.35 }}>
+                          {col.label}
+                          <InfoOutlinedIcon sx={{ fontSize: 13, opacity: 0.65 }} />
+                        </Box>
+                      </Tooltip>
+                    ) : col.label;
+
+                    return (
+                      <TableCell
+                        key={col.label}
+                        align={col.align}
+                        sortDirection={isActive ? sortDir : false}
+                        sx={{
+                          whiteSpace: 'nowrap',
+                          fontWeight: 700,
+                          fontSize: '0.72rem',
+                          letterSpacing: '0.04em',
+                          textTransform: 'uppercase',
+                          color: 'text.secondary',
+                          py: 1.2,
+                          px: 1.25,
+                          ...(col.sticky ? {
+                            position: 'sticky',
+                            left: 0,
+                            zIndex: 3,
+                            backgroundColor: theme.palette.background.elevated,
+                            boxShadow: theme.palette.mode === 'dark'
+                              ? '2px 0 5px -2px rgba(0,0,0,0.5)'
+                              : '2px 0 5px -2px rgba(17,24,39,0.12)',
+                            pl: 2,
+                          } : {}),
+                          ...(isLast ? { pr: 2 } : {}),
+                        }}
+                      >
+                        {col.key ? (
+                          <TableSortLabel
+                            active={isActive}
+                            direction={isActive ? sortDir : 'asc'}
+                            onClick={() => handleSort(col.key)}
+                            data-testid={`sort-${col.key}`}
+                          >
+                            {labelNode}
+                          </TableSortLabel>
+                        ) : (
+                          labelNode
+                        )}
+                      </TableCell>
+                    );
+                  })}
                 </TableRow>
               </TableHead>
               <TableBody>
-                {filteredItems.length > 0 ? (
-                  filteredItems.map((row, idx) => {
+                {sortedItems.length > 0 ? (
+                  sortedItems.map((row, idx) => {
                     const isMomentum = String(row.lane || '').toUpperCase() === 'MOMENTUM';
-                    const changeVal = Number(row.change_pct ?? row.change ?? 0);
-                    const isPositive = changeVal > 0;
-                    const isZero = changeVal === 0;
+                    const priceVal = toFiniteNumber(row.price ?? row.last_price);
+                    const changeVal = toFiniteNumber(row.change_pct ?? row.change);
+                    const isPositive = changeVal !== null && changeVal > 0;
+                    const isZero = changeVal === null || changeVal === 0;
                     const advVal = row.adv_20 ?? row.adv20 ?? row.adv;
-                    const dist52w = row.setup_metrics?.dist_to_52w_high_pct ?? row.dist_to_52w_high_pct ?? row.dist_52w_high;
-                    const rsVal = row.rs_spy ?? row.rs_vs_spy ?? row.rs;
-                    const rvolVal = row.rvol_15m ?? row.rvol15m ?? row.rvol;
+                    const dist52w = toFiniteNumber(row.setup_metrics?.dist_to_52w_high_pct ?? row.dist_to_52w_high_pct ?? row.dist_52w_high);
+                    const near52wHigh = isNear52WeekHigh(dist52w, 5.0);
+                    const rsVal = toFiniteNumber(row.rs_spy ?? row.rs_vs_spy ?? row.rs);
+                    const rvolVal = toFiniteNumber(row.rvol_15m ?? row.rvol15m ?? row.rvol);
                     const companyName = row.name || row.company || row.symbol;
+                    const exchangeLabel = formatExchangeLabel(row.exchange);
+                    const setupTooltip = renderSetupTooltipContent(row.setup_metrics);
+                    const scoreNum = toFiniteNumber(row.lane_score);
+                    const scoreBarPct = scoreNum !== null ? Math.min(100, Math.max(0, scoreNum)) : 0;
 
                     return (
                       <TableRow
@@ -437,9 +394,7 @@ export function WatchlistTable({ dataPayload }) {
                           cursor: 'pointer',
                           transition: 'background-color 0.15s',
                           '&:hover': {
-                            backgroundColor: (theme) => theme.palette.mode === 'dark'
-                              ? 'rgba(105, 108, 255, 0.08)'
-                              : 'rgba(105, 108, 255, 0.04)',
+                            backgroundColor: tokens.primary.soft,
                           },
                           '&:last-child td, &:last-child th': { border: 0 },
                         }}
@@ -452,53 +407,83 @@ export function WatchlistTable({ dataPayload }) {
                             position: 'sticky',
                             left: 0,
                             zIndex: 2,
-                            backgroundColor: 'var(--mm-bg-surface)',
-                            boxShadow: (theme) => theme.palette.mode === 'dark'
+                            backgroundColor: 'background.paper',
+                            boxShadow: theme.palette.mode === 'dark'
                               ? '2px 0 5px -2px rgba(0,0,0,0.5)'
-                              : '2px 0 5px -2px rgba(67,89,113,0.15)',
-                            pl: 2.5,
-                            py: 1.5,
+                              : '2px 0 5px -2px rgba(17,24,39,0.1)',
+                            pl: 2,
+                            pr: 1.25,
+                            py: 1.15,
                           }}
                         >
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                            <Typography
-                              variant="subtitle2"
-                              sx={{
-                                fontWeight: 700,
-                                color: sneatTokens.primary.main,
-                                letterSpacing: '0.02em',
-                                fontSize: '0.875rem',
-                              }}
-                            >
-                              {row.symbol}
-                            </Typography>
-                            {Boolean(row.symbol && row.symbol.replace(/^US\./, '').length === 5 && (row.symbol.endsWith('Y') || row.symbol.endsWith('F'))) && (
-                              <Tooltip title="US Over-The-Counter (OTC) symbol (No Moomoo K-line feed)">
+                          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.35 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                              <Typography
+                                variant="subtitle2"
+                                sx={{
+                                  fontWeight: 700,
+                                  color: tokens.primary.main,
+                                  letterSpacing: '0.02em',
+                                  fontSize: '0.875rem',
+                                }}
+                              >
+                                {row.symbol}
+                              </Typography>
+                              {exchangeLabel && (
                                 <Chip
                                   size="small"
-                                  label="OTC"
+                                  label={exchangeLabel}
                                   sx={{
-                                    height: 18,
-                                    fontSize: '0.62rem',
+                                    height: 17,
+                                    fontSize: '0.58rem',
                                     fontWeight: 700,
-                                    backgroundColor: sneatTokens.info.soft,
-                                    color: sneatTokens.info.main,
-                                    cursor: 'help',
+                                    backgroundColor: tokens.secondary.soft,
+                                    color: 'text.secondary',
                                   }}
                                 />
-                              </Tooltip>
+                              )}
+                              {Boolean(row.symbol && row.symbol.replace(/^US\./, '').length === 5 && (row.symbol.endsWith('Y') || row.symbol.endsWith('F'))) && (
+                                <Tooltip title="US Over-The-Counter (OTC) symbol (No Moomoo K-line feed)">
+                                  <Chip
+                                    size="small"
+                                    label="OTC"
+                                    sx={{
+                                      height: 17,
+                                      fontSize: '0.58rem',
+                                      fontWeight: 700,
+                                      backgroundColor: tokens.info.soft,
+                                      color: tokens.info.main,
+                                      cursor: 'help',
+                                    }}
+                                  />
+                                </Tooltip>
+                              )}
+                            </Box>
+                            {row.interest_zone && (
+                              <Chip
+                                size="small"
+                                label={row.interest_zone}
+                                sx={{
+                                  height: 17,
+                                  width: 'fit-content',
+                                  fontSize: '0.6rem',
+                                  fontWeight: 600,
+                                  backgroundColor: tokens.info.soft,
+                                  color: tokens.info.main,
+                                }}
+                              />
                             )}
                           </Box>
                         </TableCell>
 
-                        {/* Company Name with single-line truncation + tooltip */}
-                        <TableCell sx={{ py: 1.5 }}>
+                        {/* Company Name */}
+                        <TableCell sx={{ py: 1.15, px: 1.25 }}>
                           <Tooltip title={companyName} arrow placement="top-start">
                             <Typography
                               variant="body2"
                               sx={{
                                 fontWeight: 500,
-                                maxWidth: { xs: 180, sm: 260 },
+                                maxWidth: { xs: 150, sm: 185 },
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                                 whiteSpace: 'nowrap',
@@ -510,7 +495,7 @@ export function WatchlistTable({ dataPayload }) {
                         </TableCell>
 
                         {/* Lane Chip */}
-                        <TableCell align="center" sx={{ py: 1.5 }}>
+                        <TableCell align="center" sx={{ py: 1.15, px: 1 }}>
                           <Chip
                             size="small"
                             icon={isMomentum ? <TrendingUpIcon sx={{ fontSize: '13px !important' }} /> : <TuneIcon sx={{ fontSize: '13px !important' }} />}
@@ -518,132 +503,176 @@ export function WatchlistTable({ dataPayload }) {
                             sx={{
                               fontWeight: 700,
                               fontSize: '0.68rem',
-                              backgroundColor: isMomentum ? sneatTokens.primary.soft : sneatTokens.warning.soft,
-                              color: isMomentum ? sneatTokens.primary.main : sneatTokens.warning.main,
+                              backgroundColor: isMomentum ? tokens.primary.soft : tokens.warning.soft,
+                              color: isMomentum ? tokens.primary.main : tokens.warning.main,
                               borderRadius: 1.5,
                               px: 0.5,
-                              height: 24,
+                              height: 23,
                             }}
                           />
                         </TableCell>
 
-                        {/* Lane Score */}
-                        <TableCell align="right" sx={{ py: 1.5 }}>
-                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                            {row.lane_score !== undefined && row.lane_score !== null ? Number(row.lane_score).toFixed(1) : '-'}
-                          </Typography>
+                        {/* Lane Score + visual bar */}
+                        <TableCell align="right" sx={{ py: 1.15, px: 1.25, minWidth: 74 }}>
+                          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.4 }}>
+                            <Typography variant="body2" sx={{ fontWeight: 700, lineHeight: 1.1 }}>
+                              {scoreNum !== null ? scoreNum.toFixed(1) : '-'}
+                            </Typography>
+                            {scoreNum !== null && (
+                              <LinearProgress
+                                variant="determinate"
+                                value={scoreBarPct}
+                                sx={{
+                                  width: 52,
+                                  height: 4,
+                                  borderRadius: 2,
+                                  backgroundColor: isMomentum ? tokens.primary.soft : tokens.warning.soft,
+                                  '& .MuiLinearProgress-bar': {
+                                    borderRadius: 2,
+                                    backgroundColor: isMomentum ? tokens.primary.main : tokens.warning.main,
+                                  },
+                                }}
+                              />
+                            )}
+                          </Box>
                         </TableCell>
 
                         {/* Price */}
-                        <TableCell align="right" sx={{ py: 1.5 }}>
+                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
                           <Typography variant="body2" sx={{ fontWeight: 700, fontFamily: 'monospace, sans-serif' }}>
-                            ${Number(row.price || row.last_price || 0).toFixed(2)}
+                            {priceVal !== null ? `$${priceVal.toFixed(2)}` : '-'}
                           </Typography>
                         </TableCell>
 
                         {/* Change % */}
-                        <TableCell align="right" sx={{ py: 1.5 }}>
-                          <Box
-                            sx={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 0.4,
-                              color: isZero
-                                ? 'text.secondary'
-                                : (isPositive ? sneatTokens.success.main : sneatTokens.error.main),
-                              fontWeight: 700,
-                              backgroundColor: isZero
-                                ? 'action.hover'
-                                : (isPositive ? sneatTokens.success.soft : sneatTokens.error.soft),
-                              px: 0.9,
-                              py: 0.3,
-                              borderRadius: 1.25,
-                              fontSize: '0.75rem',
-                              lineHeight: 1,
-                            }}
-                          >
-                            {!isZero && (
-                              isPositive ? <TrendingUpIcon sx={{ fontSize: 13 }} /> : <TrendingDownIcon sx={{ fontSize: 13 }} />
-                            )}
-                            {isPositive ? '+' : ''}{changeVal.toFixed(2)}%
-                          </Box>
+                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
+                          {changeVal !== null ? (
+                            <Box
+                              sx={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 0.4,
+                                color: isZero
+                                  ? 'text.secondary'
+                                  : (isPositive ? tokens.success.main : tokens.error.main),
+                                fontWeight: 700,
+                                backgroundColor: isZero
+                                  ? 'action.hover'
+                                  : (isPositive ? tokens.success.soft : tokens.error.soft),
+                                px: 0.85,
+                                py: 0.3,
+                                borderRadius: 1.25,
+                                fontSize: '0.75rem',
+                                lineHeight: 1,
+                              }}
+                            >
+                              {!isZero && (
+                                isPositive ? <TrendingUpIcon sx={{ fontSize: 13 }} /> : <TrendingDownIcon sx={{ fontSize: 13 }} />
+                              )}
+                              {`${isPositive ? '+' : ''}${changeVal.toFixed(2)}%`}
+                            </Box>
+                          ) : (
+                            <Typography variant="body2" sx={{ color: 'text.secondary' }}>-</Typography>
+                          )}
                         </TableCell>
 
-                        {/* ADV 20 (M) */}
-                        <TableCell align="right" sx={{ py: 1.5 }}>
+                        {/* ADV 20 */}
+                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
                           <Typography variant="body2" sx={{ fontWeight: 500, fontFamily: 'monospace, sans-serif' }}>
                             {formatAdv(advVal)}
                           </Typography>
                         </TableCell>
 
                         {/* RS vs SPY */}
-                        <TableCell align="right" sx={{ py: 1.5 }}>
+                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
                           <Typography
                             variant="body2"
                             sx={{
                               fontWeight: 600,
                               fontFamily: 'monospace, sans-serif',
-                              color: (rsVal !== undefined && rsVal !== null && Number(rsVal) > 1.0)
-                                ? sneatTokens.success.main
+                              color: (rsVal !== null && rsVal > 1.0)
+                                ? tokens.success.main
                                 : 'text.primary',
                             }}
                           >
-                            {rsVal !== undefined && rsVal !== null && !isNaN(rsVal) ? Number(rsVal).toFixed(2) : '-'}
+                            {rsVal !== null ? rsVal.toFixed(2) : '-'}
                           </Typography>
                         </TableCell>
 
                         {/* RVOL 15m */}
-                        <TableCell align="right" sx={{ py: 1.5 }}>
+                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
                           <Typography variant="body2" sx={{ fontWeight: 500, fontFamily: 'monospace, sans-serif' }}>
-                            {rvolVal !== undefined && rvolVal !== null && !isNaN(rvolVal) ? `${Number(rvolVal).toFixed(2)}x` : '-'}
+                            {rvolVal !== null ? `${rvolVal.toFixed(2)}x` : '-'}
                           </Typography>
                         </TableCell>
 
-                        {/* Dist 52W High */}
-                        <TableCell align="right" sx={{ pr: 2.5, py: 1.5 }}>
-                          <Typography
-                            variant="body2"
-                            sx={{
-                              fontFamily: 'monospace, sans-serif',
-                              color: (dist52w !== undefined && dist52w !== null && Number(dist52w) >= -5.0)
-                                ? sneatTokens.success.main
-                                : 'text.secondary',
-                              fontWeight: (dist52w !== undefined && dist52w !== null && Number(dist52w) >= -5.0)
-                                ? 600
-                                : 400,
-                            }}
-                          >
-                            {dist52w !== undefined && dist52w !== null && !isNaN(dist52w) ? `${Number(dist52w).toFixed(1)}%` : '-'}
-                          </Typography>
+                        {/* Dist 52W High + setup_metrics tooltip */}
+                        <TableCell align="right" sx={{ pl: 1.25, pr: 2, py: 1.15 }}>
+                          <Box sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 0.5 }}>
+                            <Typography
+                              data-testid={`dist52w-${row.symbol || idx}`}
+                              variant="body2"
+                              sx={{
+                                fontFamily: 'monospace, sans-serif',
+                                color: near52wHigh
+                                  ? tokens.success.main
+                                  : 'text.secondary',
+                                fontWeight: near52wHigh
+                                  ? 600
+                                  : 400,
+                              }}
+                            >
+                              {dist52w !== null ? `${dist52w.toFixed(1)}%` : '-'}
+                            </Typography>
+                            {setupTooltip && (
+                              <Tooltip title={setupTooltip} arrow placement="top-end">
+                                <InfoOutlinedIcon
+                                  sx={{ fontSize: 14, color: 'text.secondary', opacity: 0.8, cursor: 'help' }}
+                                  onClick={(e) => e.stopPropagation()}
+                                />
+                              </Tooltip>
+                            )}
+                          </Box>
                         </TableCell>
                       </TableRow>
                     );
                   })
                 ) : (
                   <TableRow>
-                    <TableCell colSpan={10} align="center" sx={{ py: 6, color: 'text.secondary' }}>
-                      <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
+                    <TableCell colSpan={10} align="center" sx={{ py: 5, color: 'text.secondary' }}>
+                      <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.25 }}>
                         <Box
                           sx={{
-                            width: 52,
-                            height: 52,
+                            width: 48,
+                            height: 48,
                             borderRadius: '12px',
-                            backgroundColor: (t) => t.palette.mode === 'dark' ? 'rgba(255,255,255,0.05)' : 'rgba(67, 89, 113, 0.05)',
+                            backgroundColor: tokens.secondary.soft,
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
                           }}
                         >
-                          <TuneIcon sx={{ fontSize: 28, opacity: 0.5 }} />
+                          <TuneIcon sx={{ fontSize: 24, opacity: 0.6 }} />
                         </Box>
                         <Typography variant="subtitle2" sx={{ fontWeight: 600, color: 'text.primary' }}>
                           No Stocks Found
                         </Typography>
                         <Typography variant="body2" sx={{ fontSize: '0.8rem', maxWidth: 400 }}>
                           {searchQuery
-                            ? `No symbols match "${searchQuery}". Try another symbol or name.`
-                            : 'No symbols in the watchlist for this category currently.'}
+                            ? `No symbols match "${searchQuery}". Try another symbol, company, exchange, or zone.`
+                            : 'No symbols in the watchlist for this lane currently.'}
                         </Typography>
+                        {hasActiveFilters && (
+                          <Button
+                            id="btn-clear-watchlist-filters"
+                            size="small"
+                            variant="outlined"
+                            onClick={handleClearFilters}
+                            sx={{ mt: 0.5 }}
+                          >
+                            Clear Filters
+                          </Button>
+                        )}
                       </Box>
                     </TableCell>
                   </TableRow>
@@ -652,11 +681,10 @@ export function WatchlistTable({ dataPayload }) {
             </Table>
           </TableContainer>
 
-          {/* Table Footer Status Info */}
           <Box
             sx={{
               px: { xs: 2, sm: 2.5 },
-              py: 1.5,
+              py: 1.25,
               borderTop: 1,
               borderColor: 'divider',
               display: 'flex',
@@ -664,14 +692,15 @@ export function WatchlistTable({ dataPayload }) {
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 1,
-              backgroundColor: (t) => t.palette.mode === 'dark' ? 'rgba(255,255,255,0.01)' : '#FAFAFC',
+              backgroundColor: theme.palette.background.elevated,
             }}
           >
             <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500 }}>
-              Showing {filteredItems.length} of {rawItems.length} active stocks
+              Showing {sortedItems.length} of {rawItems.length} active stocks
+              {sortKey ? ` • Sorted by ${SORT_COLUMNS.find((c) => c.key === sortKey)?.label || sortKey} (${sortDir})` : ''}
             </Typography>
             <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.72rem' }}>
-              Funnel ranking prioritizes composite scores of technical momentum &amp; support setups
+              Click any row for K-line chart &amp; technical breakdown
             </Typography>
           </Box>
         </CardContent>
