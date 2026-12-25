@@ -498,7 +498,10 @@ export function AnalyticsPage() {
     URL.revokeObjectURL(url);
   };
 
-  const maxSymbolAbs = Math.max(1, ...symbolRanking.map((s) => Math.abs(s.pnl)));
+  const maxSymbolAbs = useMemo(
+    () => Math.max(1, ...symbolRanking.map((s) => Math.abs(s.pnl))),
+    [symbolRanking]
+  );
   const symbolSplit = useMemo(() => splitTopWorstSymbols(symbolRanking, 5), [symbolRanking]);
 
   return (
@@ -554,6 +557,7 @@ export function AnalyticsPage() {
                   dataTestId="filter-date-presets"
                   value={datePreset}
                   onChange={setDatePreset}
+                  sx={{ flexWrap: { xs: 'wrap', sm: 'nowrap' } }}
                   options={DATE_PRESETS.map((p) => ({
                     value: p.id,
                     label: p.label,
@@ -959,7 +963,7 @@ export function AnalyticsPage() {
                               <Typography variant="body2" sx={{ fontWeight: 600 }}>
                                 {item.symbol}{' '}
                                 <Typography component="span" variant="caption" color="text.secondary">
-                                  ({item.tradesCount} trades)
+                                  ({item.tradesCount} {item.tradesCount === 1 ? 'trade' : 'trades'})
                                 </Typography>
                               </Typography>
                               <Typography
@@ -1078,7 +1082,7 @@ export function AnalyticsPage() {
               </Box>
             </CardContent>
             <TableContainer sx={{ overflowX: 'auto' }}>
-              <Table size="small" sx={{ '& .MuiTableCell-root': { px: 1.25 } }}>
+              <Table size="small" sx={{ '& .MuiTableCell-root': { px: 1, py: 0.9, fontSize: '0.78rem' } }}>
                 <TableHead>
                   <TableRow>
                     {[
@@ -1086,20 +1090,18 @@ export function AnalyticsPage() {
                       { id: 'symbol', label: 'Symbol' },
                       { id: 'trading_mode', label: 'Mode' },
                       { id: 'source', label: 'Source' },
-                      { id: 'entry_price', label: 'Entry Price', align: 'right' },
-                      { id: 'exit_price', label: 'Exit Price', align: 'right' },
+                      { id: 'entry_price', label: 'Entry / Exit', align: 'right' },
                       { id: 'quantity', label: 'Qty', align: 'right' },
                       { id: 'fees_usd', label: 'Fees ($)', align: 'right' },
-                      { id: 'hold_duration', label: 'Hold Duration' },
-                      { id: 'net_realized_pnl_usd', label: 'Net P/L ($)', align: 'right' },
-                      { id: 'net_realized_pnl_pct', label: 'Net P/L (%)', align: 'right' },
+                      { id: 'hold_duration', label: 'Hold' },
+                      { id: 'net_realized_pnl_usd', label: 'Net P/L ($ / %)', align: 'right' },
                       { id: 'exit_trigger', label: 'Exit Trigger' },
                     ].map((col) => (
                       <TableCell
                         key={col.id}
                         align={col.align || 'left'}
                         sortDirection={sortBy === col.id ? sortDir : false}
-                        sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}
+                        sx={{ fontWeight: 700, whiteSpace: 'nowrap', fontSize: '0.72rem' }}
                       >
                         <TableSortLabel
                           active={sortBy === col.id}
@@ -1126,7 +1128,7 @@ export function AnalyticsPage() {
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatDateTime(trade.exit_date || trade.entry_date)}</TableCell>
                         <TableCell sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                           {trade.symbol}{' '}
-                          <Chip label={trade.side || 'LONG'} size="small" variant="outlined" sx={{ ml: 0.5, height: 18, fontSize: '0.65rem' }} />
+                          <Chip label={trade.side || 'LONG'} size="small" variant="outlined" sx={{ ml: 0.25, height: 17, fontSize: '0.62rem' }} />
                         </TableCell>
                         <TableCell>
                           <Chip
@@ -1134,35 +1136,37 @@ export function AnalyticsPage() {
                             size="small"
                             variant={getTradeMode(trade) === 'UNKNOWN' ? 'outlined' : 'filled'}
                             color={getTradeMode(trade) === 'SWING' ? 'info' : 'default'}
-                            sx={{ height: 20, fontSize: '0.7rem' }}
+                            sx={{ height: 19, fontSize: '0.66rem' }}
                           />
                         </TableCell>
                         <TableCell>
                           <Chip
-                            label={srcCat === 'MANUAL' ? 'Manual Moomoo' : 'Automated'}
+                            label={srcCat === 'MANUAL' ? 'Manual' : 'Auto'}
                             size="small"
                             variant="outlined"
                             color={srcCat === 'MANUAL' ? 'warning' : 'primary'}
-                            sx={{ height: 20, fontSize: '0.7rem' }}
+                            sx={{ height: 19, fontSize: '0.66rem' }}
                           />
                         </TableCell>
-                        <TableCell align="right" sx={TABULAR_NUMS_SX}>${getTradeEntryPrice(trade).toFixed(2)}</TableCell>
-                        <TableCell align="right" sx={TABULAR_NUMS_SX}>${getTradeExitPrice(trade).toFixed(2)}</TableCell>
+                        <TableCell align="right" sx={{ ...TABULAR_NUMS_SX, whiteSpace: 'nowrap' }}>
+                          ${getTradeEntryPrice(trade).toFixed(2)}
+                          <Typography component="span" variant="caption" color="text.secondary" sx={{ mx: 0.5 }}>/</Typography>
+                          ${getTradeExitPrice(trade).toFixed(2)}
+                        </TableCell>
                         <TableCell align="right" sx={TABULAR_NUMS_SX}>{trade.quantity ?? 0}</TableCell>
                         <TableCell align="right" sx={{ ...TABULAR_NUMS_SX, whiteSpace: 'nowrap', color: 'text.secondary' }}>
                           {formatUsd(Number.isFinite(Number(trade.fees_usd)) ? Number(trade.fees_usd) : 0)}
                         </TableCell>
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>{trade.hold_duration || '-'}</TableCell>
                         <TableCell align="right" sx={{ ...TABULAR_NUMS_SX, fontWeight: 700, color: pnlColor, whiteSpace: 'nowrap' }}>
-                          <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
-                            {isWin && <TrendingUpIcon sx={{ fontSize: 15 }} />}
-                            {isLoss && <TrendingDownIcon sx={{ fontSize: 15 }} />}
+                          <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4 }}>
+                            {isWin && <TrendingUpIcon sx={{ fontSize: 14 }} />}
+                            {isLoss && <TrendingDownIcon sx={{ fontSize: 14 }} />}
                             {formatUsd(netUsd, true)}
                           </Box>
-                        </TableCell>
-                        <TableCell align="right" sx={{ ...TABULAR_NUMS_SX, fontWeight: 600, color: pnlColor }}>
-                          {netPct >= 0 ? '+' : ''}
-                          {netPct.toFixed(2)}%
+                          <Typography component="span" variant="caption" sx={{ ...TABULAR_NUMS_SX, fontWeight: 600, color: pnlColor, ml: 0.5 }}>
+                            ({netPct >= 0 ? '+' : ''}{netPct.toFixed(2)}%)
+                          </Typography>
                         </TableCell>
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>{getTradeExitTrigger(trade)}</TableCell>
                       </TableRow>

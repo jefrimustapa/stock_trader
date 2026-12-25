@@ -3,6 +3,7 @@ const assert = require('assert');
 
 const TARGET_URL = process.env.BETA_URL || 'https://hom-662-stock-trader-beta.julietmike.net/#/analytics';
 const SCREENSHOT_PATH = process.env.SCREENSHOT_PATH || '/qa/hom662_analytics_beta.png';
+const MOBILE_SCREENSHOT_PATH = process.env.MOBILE_SCREENSHOT_PATH || '/tmp/analytics_phase1_mobile.png';
 
 (async () => {
   const browser = await chromium.launch({ headless: true });
@@ -65,12 +66,22 @@ const SCREENSHOT_PATH = process.env.SCREENSHOT_PATH || '/qa/hom662_analytics_bet
     const feesSortBtn = feesHeader.locator('.MuiTableSortLabel-root');
     await feesSortBtn.click();
     assert.strictEqual(await feesHeader.getAttribute('aria-sort'), 'descending', 'Expected Fees ($) descending sort');
-    const firstDescFee = parseFloat((await page.locator('[data-testid="trade-ledger-table"] tbody tr').first().locator('td').nth(7).innerText()).replace(/[^0-9.-]/g, ''));
+    const firstDescFee = parseFloat((await page.locator('[data-testid="trade-ledger-table"] tbody tr').first().locator('td').nth(6).innerText()).replace(/[^0-9.-]/g, ''));
     await feesSortBtn.click();
     assert.strictEqual(await feesHeader.getAttribute('aria-sort'), 'ascending', 'Expected Fees ($) ascending sort');
-    const firstAscFee = parseFloat((await page.locator('[data-testid="trade-ledger-table"] tbody tr').first().locator('td').nth(7).innerText()).replace(/[^0-9.-]/g, ''));
+    const firstAscFee = parseFloat((await page.locator('[data-testid="trade-ledger-table"] tbody tr').first().locator('td').nth(6).innerText()).replace(/[^0-9.-]/g, ''));
     assert.ok(firstDescFee >= firstAscFee, `Expected desc fee (${firstDescFee}) >= asc fee (${firstAscFee})`);
     console.log(`[E2E] Fees ($) sort verified: desc=$${firstDescFee.toFixed(2)}, asc=$${firstAscFee.toFixed(2)}`);
+
+    // 3b. Verify Exit Trigger pluralization & Trade Ledger fits 1440px without horizontal overflow
+    const symbolText = await page.locator('[data-testid="chart-symbol-pnl"]').innerText();
+    assert.ok(!symbolText.includes('(1 trades)'), 'Expected singular (1 trade) pluralization');
+    const tableWrapBox = await page.locator('[data-testid="trade-ledger-table"] .MuiTableContainer-root').evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    console.log(`[E2E] Trade Ledger desktop width: scroll=${tableWrapBox.scrollWidth}px, client=${tableWrapBox.clientWidth}px`);
+    assert.ok(tableWrapBox.scrollWidth <= tableWrapBox.clientWidth + 4, `Expected ledger to fit desktop width without overflow (${tableWrapBox.scrollWidth} > ${tableWrapBox.clientWidth})`);
 
     // 4. Test CSV export download
     const [download] = await Promise.all([
@@ -92,18 +103,25 @@ const SCREENSHOT_PATH = process.env.SCREENSHOT_PATH || '/qa/hom662_analytics_bet
     assert.ok(sideSelectText.includes('LONG'), `Expected Side select to display LONG after reload, got: ${sideSelectText}`);
     console.log('[E2E] Side filter URL hash reload persistence verified.');
 
-    // 6. Test Exit Trigger filter dropdown
+    // 6. Test Exit Trigger filter dropdown, matching count update, and Reset clearing hash
     await page.click('[data-testid="filter-reset-btn"]');
+    const beforeExitChip = await page.locator('[data-testid="matching-trades-chip"]').innerText();
     await page.click('[data-testid="filter-exit-trigger-select"]');
     const options = page.getByRole('option');
     const optCount = await options.count();
     if (optCount > 1) {
       await options.nth(1).click();
       await page.waitForFunction(() => window.location.hash.includes('exit='), { timeout: 5000 });
+      const afterExitChip = await page.locator('[data-testid="matching-trades-chip"]').innerText();
+      assert.notStrictEqual(afterExitChip, beforeExitChip, `Expected matching count to update on Exit Trigger filter (${afterExitChip})`);
+      console.log(`[E2E] Exit Trigger filter updated count: ${beforeExitChip} -> ${afterExitChip}`);
     } else {
       await options.nth(0).click();
     }
     await page.click('[data-testid="filter-reset-btn"]');
+    await page.waitForFunction(() => !window.location.hash.includes('?'), { timeout: 5000 });
+    assert.strictEqual(await page.locator('[data-testid="matching-trades-chip"]').innerText(), beforeExitChip, 'Expected Reset to restore matching trades count');
+    console.log('[E2E] Reset Filters cleared URL hash query string and restored count.');
 
     // 7. Test date preset toggle (7D -> All Time)
     await page.click('[data-testid="filter-date-7d"]');
@@ -123,6 +141,14 @@ const SCREENSHOT_PATH = process.env.SCREENSHOT_PATH || '/qa/hom662_analytics_bet
 
   // Reset filters
   await page.click('[data-testid="filter-reset-btn"]');
+
+  // 8. Mobile viewport check (390x844) + screenshot
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  const customBtnVisible = await page.locator('[data-testid="filter-date-custom"]').isVisible();
+  assert.strictEqual(customBtnVisible, true, 'Expected Custom date preset to remain visible on mobile');
+  await page.screenshot({ path: MOBILE_SCREENSHOT_PATH, fullPage: true });
+  console.log(`[E2E] Mobile screenshot saved to ${MOBILE_SCREENSHOT_PATH}`);
 
   assert.strictEqual(consoleErrors.length, 0, `Unexpected console errors: ${consoleErrors.join('; ')}`);
   console.log('[E2E] ALL PLAYWRIGHT E2E CHECKS PASSED!');
