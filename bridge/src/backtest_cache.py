@@ -135,6 +135,7 @@ class BacktestKlineCache:
     def _init_db(self) -> None:
         conn = self._connect()
         try:
+            conn.execute("PRAGMA journal_mode=WAL")
             with conn:
                 conn.execute(
                     """
@@ -264,16 +265,24 @@ class BacktestKlineCache:
                         """,
                         valid_rows,
                     )
-                conn.execute(
-                    """
-                    INSERT INTO fetch_log (symbol, interval, start_date, end_date, bar_count, fetched_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(symbol, interval, start_date, end_date) DO UPDATE SET
-                        bar_count = excluded.bar_count,
-                        fetched_at = excluded.fetched_at
-                    """,
-                    (norm_sym, norm_int, s_date, e_date, len(valid_rows), now_iso),
-                )
+                    conn.execute(
+                        """
+                        INSERT INTO fetch_log (symbol, interval, start_date, end_date, bar_count, fetched_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(symbol, interval, start_date, end_date) DO UPDATE SET
+                            bar_count = excluded.bar_count,
+                            fetched_at = excluded.fetched_at
+                        """,
+                        (norm_sym, norm_int, s_date, e_date, len(valid_rows), now_iso),
+                    )
+                else:
+                    logger.warning(
+                        "Skipping fetch_log entry for %s %s (%s..%s): 0 valid bars returned",
+                        norm_sym,
+                        norm_int,
+                        s_date,
+                        e_date,
+                    )
         finally:
             conn.close()
         return len(valid_rows)

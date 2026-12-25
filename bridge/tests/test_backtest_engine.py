@@ -431,6 +431,75 @@ class TestBacktestEngine(unittest.TestCase):
             self.assertEqual(res_cand["trades"][0]["exit_reason"], "FILTERED_OUT:MISSING_RVOL")
             self.assertEqual(fetch_calls, [])
 
+    def test_gate_b_round2_regressions(self) -> None:
+        # 1. One-sided inverted entry window rejected
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", entry_start="15:00:00")
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", entry_cutoff="09:00:00")
+
+        # 2. Empty OK fetch does NOT poison fetch_log
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = BacktestKlineCache(
+                Path(tmp) / "empty.sqlite",
+                fetcher=lambda sym, interval, s, e: {"status": "OK", "candles": []},
+                max_new_fetches=5,
+            )
+            cache.get_bars("US.EMPTY", "5m", "2026-12-22", "2026-12-22")
+            self.assertFalse(cache.has_covering_range("US.EMPTY", "5m", "2026-12-22", "2026-12-22"))
+
+        # 3. Same-day K_DAY bar with 00:00:00, gap-through SL fill, losing fee_drag_pct,
+        #    non-EXIT SELL row excluded, placeholder order_id dedup safety, CLI fetcher=None fails loudly
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "src.sqlite"
+            cache_db = Path(tmp) / "cache.sqlite"
+            _create_source_db(db)
+            conn = sqlite3.connect(str(db))
+            conn.executemany(
+                """
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                    entry_price, stop_loss_price, take_profit_price, status, created_at,
+                    trading_mode, market_price, dealt_qty, dealt_avg_price, borrowed_amount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    # Plain SELL with non-zero SL/TP must be excluded as exit (never sign-flipped to LONG)
+                    ("s-plain", "ord-plain-sell", "cyc-1", "US.GAP", "SELL", 10, 100.0, 105.0, 90.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                    # Two distinct orders sharing placeholder order_id="N/A" must NOT collapse
+                    ("c-na-1", "N/A", "cyc-2", "US.GAP", "BUY", 10, 100.0, 98.0, 110.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                    ("c-na-2", "N/A", "cyc-3", "US.GAP", "BUY", 10, 100.0, 98.0, 110.0, "FILLED", "2026-12-22T15:05:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            cache = BacktestKlineCache(cache_db, allow_fetch=False)
+            cache.store_bars(
+                "US.GAP",
+                "day",
+                [
+                    # Daily bar opens at 95 (gapped below SL 98) and has 00:00:00 timestamp
+                    {"time": "2026-12-22 00:00:00", "open": 95.0, "high": 97.0, "low": 94.0, "close": 96.0, "volume": 10000},
+                ],
+                "2026-12-22",
+                "2026-12-22",
+            )
+            res = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", interval="day"))
+            self.assertEqual(res["meta"]["excluded_exit_rows"], 1)
+            self.assertEqual(res["summary"]["total_records"], 2)
+            self.assertEqual(res["summary"]["executed_trades"], 2)
+            for t in res["trades"]:
+                self.assertEqual(t["exit_reason"], "STOP_LOSS")
+                self.assertEqual(t["exit_price"], 95.0)
+            self.assertLess(res["summary"]["gross_pnl"], 0.0)
+            self.assertGreater(res["summary"]["fee_drag_pct"], 0.0)
+
+            rc_no_fetcher = backtest_main(
+                ["--db", str(db), "--cache-db", str(cache_db), "--from", "2026-12-22", "--to", "2026-12-22"]
+            )
+            self.assertEqual(rc_no_fetcher, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

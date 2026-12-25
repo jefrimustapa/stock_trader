@@ -37,6 +37,7 @@ NY_TZ = ZoneInfo("America/New_York")
 DEFAULT_DAY_ENTRY_START = time(9, 45, 0)
 CANCELLED_STATUSES = frozenset({"CANCELLED", "CANCELED", "FAILED", "REJECTED"})
 FILLED_STATUSES = frozenset({"FILLED", "FILLED_ALL", "FILLED_PART", "PARTIAL_FILLED"})
+PLACEHOLDER_IDS = frozenset({"", "NONE", "N/A", "NULL", "PENDING", "UNKNOWN"})
 ALLOWED_SOURCES = ("orders", "candidates")
 ALLOWED_MODES = ("ALL", "DAY", "SWING")
 
@@ -106,6 +107,14 @@ class BacktestConfig:
         if self.entry_start is not None and self.entry_cutoff is not None and self.entry_start >= self.entry_cutoff:
             raise ValueError(f"entry_start ({self.entry_start}) must be < entry_cutoff ({self.entry_cutoff})")
 
+        modes_to_check = ("DAY", "SWING") if self.trading_mode == "ALL" else (self.trading_mode,)
+        for mode_name in modes_to_check:
+            eff_start, eff_cutoff = self.effective_window(mode_name)
+            if eff_start >= eff_cutoff:
+                raise ValueError(
+                    f"Effective {mode_name} entry window is inverted: start={eff_start} >= cutoff={eff_cutoff}"
+                )
+
         if self.min_rvol is not None:
             val = _parse_finite_float(self.min_rvol)
             if val is None or val < 0.0:
@@ -143,6 +152,24 @@ class BacktestConfig:
         start = self.entry_start if self.entry_start is not None else DEFAULT_DAY_ENTRY_START
         cutoff = self.entry_cutoff if self.entry_cutoff is not None else DEFAULT_DAY_ENTRY_CUTOFF
         return start, cutoff
+
+
+@dataclass
+class BacktestResult:
+    meta: Dict[str, Any]
+    summary: Dict[str, Any]
+    cache: Dict[str, Any]
+    equity_curve: List[Dict[str, Any]]
+    trades: List[Dict[str, Any]]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "meta": self.meta,
+            "summary": self.summary,
+            "cache": self.cache,
+            "equity_curve": self.equity_curve,
+            "trades": self.trades,
+        }
 
 
 def _compute_roundtrip_fees(entry_price: float, exit_price: float, quantity: int, position_side: str) -> float:
@@ -183,11 +210,20 @@ def _is_exit_order_row(item: Dict[str, Any]) -> bool:
     if cycle_id.startswith("EXIT-") or order_id.startswith("ORD-EXIT-") or client_order_id.startswith("EXIT-"):
         return True
     side_raw = str(item.get("order_side") or "").strip().upper()
-    sl_val = _parse_finite_float(item.get("stop_loss_price"))
-    tp_val = _parse_finite_float(item.get("take_profit_price"))
-    if side_raw == "SELL" and sl_val == 0.0 and tp_val == 0.0:
+    # In paper_orders, plain SELL rows are position exits; short entries use SHORT / SELL_SHORT.
+    if side_raw == "SELL":
         return True
     return False
+
+
+def _order_dedup_key(item: Dict[str, Any]) -> str:
+    oid = str(item.get("order_id") or "").strip()
+    if oid.upper() not in PLACEHOLDER_IDS:
+        return f"oid:{oid}"
+    cid = str(item.get("client_order_id") or "").strip()
+    if cid.upper() not in PLACEHOLDER_IDS:
+        return f"cid:{cid}"
+    return f"row:{item['id']}"
 
 
 def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
@@ -212,7 +248,7 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[
             excluded_exit_rows += 1
             continue
         item["_ny_date"] = ny_date
-        key = str(item.get("order_id") or "").strip() or str(item.get("client_order_id") or "").strip() or f"row-{item['id']}"
+        key = _order_dedup_key(item)
         existing = dedup.get(key)
         if existing is None:
             dedup[key] = item
@@ -446,12 +482,16 @@ def _simulate_single_trade(
     base["tp_price"] = tp_price
 
     # Prevent look-ahead bias: only scan bars starting at or after entry timestamp.
+    # For daily bars (often timestamped 00:00:00), compare by trade date so same-day bar is included.
     eligible_bars: List[Tuple[datetime, Dict[str, Any]]] = []
     for bar in bars:
         bar_dt = _parse_bar_timestamp_ny(bar.get("time"))
         if bar_dt is None:
             continue
-        if bar_dt < entry_dt_ny:
+        if cfg.interval == "day":
+            if bar_dt.date() < entry_dt_ny.date():
+                continue
+        elif bar_dt < entry_dt_ny:
             continue
         if rec["trading_mode"] == "DAY" and bar_dt.strftime("%Y-%m-%d") != rec["ny_date"]:
             continue
@@ -468,6 +508,7 @@ def _simulate_single_trade(
     mae = 0.0
 
     for bar_dt, bar in eligible_bars:
+        bar_open = float(bar["open"])
         bar_high = float(bar["high"])
         bar_low = float(bar["low"])
         bar_close = float(bar["close"])
@@ -475,9 +516,9 @@ def _simulate_single_trade(
         if is_long:
             mfe = max(mfe, bar_high - entry_fill)
             mae = min(mae, bar_low - entry_fill)
-            # Pessimistic SL-first precedence on same-bar touch.
+            # Pessimistic SL-first precedence with gap-through open fill.
             if bar_low <= sl_price:
-                raw_exit, exit_dt_ny, exit_reason = sl_price, bar_dt, "STOP_LOSS"
+                raw_exit, exit_dt_ny, exit_reason = min(bar_open, sl_price), bar_dt, "STOP_LOSS"
                 break
             if bar_high >= tp_price:
                 raw_exit, exit_dt_ny, exit_reason = tp_price, bar_dt, "TAKE_PROFIT"
@@ -486,13 +527,13 @@ def _simulate_single_trade(
             mfe = max(mfe, entry_fill - bar_low)
             mae = min(mae, entry_fill - bar_high)
             if bar_high >= sl_price:
-                raw_exit, exit_dt_ny, exit_reason = sl_price, bar_dt, "STOP_LOSS"
+                raw_exit, exit_dt_ny, exit_reason = max(bar_open, sl_price), bar_dt, "STOP_LOSS"
                 break
             if bar_low <= tp_price:
                 raw_exit, exit_dt_ny, exit_reason = tp_price, bar_dt, "TAKE_PROFIT"
                 break
 
-        if rec["trading_mode"] == "DAY":
+        if rec["trading_mode"] == "DAY" and cfg.interval != "day":
             bar_tod = bar_dt.timetz().replace(tzinfo=None)
             if bar_tod >= cfg.eod_cutoff:
                 raw_exit, exit_dt_ny, exit_reason = bar_close, bar_dt, "EOD_CUTOFF"
@@ -571,7 +612,8 @@ def _compute_summary(trades: List[Dict[str, Any]], starting_equity: float) -> Tu
         profit_factor = None
 
     total_cost_drag = est_fees + interest_fees
-    fee_drag_pct = round((total_cost_drag / gross_pnl) * 100.0, 2) if gross_pnl > 0.0 else 0.0
+    total_notional = sum(float(t["entry_price"]) * int(t["quantity"]) for t in executed)
+    fee_drag_pct = round((total_cost_drag / total_notional) * 100.0, 4) if total_notional > 0.0 else 0.0
 
     # Equity curve & max drawdown in USD
     ordered_exec = sorted(executed, key=lambda t: str(t.get("exit_time") or t.get("entry_time") or ""))
@@ -649,8 +691,8 @@ def run_backtest(
         else "Order replay reflects historical filled/attempted entry orders deduplicated by order_id."
     )
 
-    return {
-        "meta": {
+    return BacktestResult(
+        meta={
             "from_date": config.from_date,
             "to_date": config.to_date,
             "source": config.source,
@@ -666,11 +708,11 @@ def run_backtest(
             "bias_note": bias_note,
             "read_only": True,
         },
-        "summary": summary,
-        "cache": cache.stats(),
-        "equity_curve": equity_curve,
-        "trades": trades,
-    }
+        summary=summary,
+        cache=cache.stats(),
+        equity_curve=equity_curve,
+        trades=trades,
+    ).to_dict()
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -721,6 +763,10 @@ def main(
             default_quantity=args.default_qty,
             starting_equity=args.starting_equity,
         )
+        if not args.no_fetch and fetcher is None:
+            raise ValueError(
+                "Live OpenD fetcher is not wired in Phase 1 CLI yet; pass --no-fetch for cache-only replay."
+            )
         cache = BacktestKlineCache(
             cache_db_path=args.cache_db,
             fetcher=fetcher,
