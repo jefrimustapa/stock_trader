@@ -58,9 +58,9 @@ export function FunnelStepper({
     max_rvol: funnel.max_rvol ?? screenerConfig?.max_rvol,
   };
   const hasFunnelThresholds = (
-    funnel.min_price !== undefined ||
-    funnel.min_market_cap !== undefined ||
-    funnel.min_volume !== undefined
+    funnel.min_price != null ||
+    funnel.min_market_cap != null ||
+    funnel.min_volume != null
   );
   const status = configLoading && !hasFunnelThresholds
     ? 'loading'
@@ -297,9 +297,9 @@ export function FunnelStepper({
                     sx={{
                       fontSize: '0.64rem',
                       color: 'text.secondary',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
+                      lineHeight: 1.28,
+                      whiteSpace: 'normal',
+                      wordBreak: 'break-word',
                     }}
                   >
                     {step.desc}

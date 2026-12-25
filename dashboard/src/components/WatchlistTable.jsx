@@ -51,9 +51,9 @@ const SORT_COLUMNS = [
   { key: 'price', label: 'Price', align: 'right' },
   { key: 'change_pct', label: 'Change %', align: 'right' },
   { key: 'adv_20', label: 'ADV 20', align: 'right', tooltip: '20-Day Average Daily Volume' },
-  { key: 'rs_spy', label: 'RS vs SPY', align: 'right', tooltip: 'Relative Strength vs SPY (> 1.0 = Outperforming Market)' },
-  { key: 'rvol_15m', label: 'RVOL 15m', align: 'right', tooltip: '15-Minute Relative Volume (> 1.0x = Unusual Volume)' },
-  { key: 'dist_52w_high', label: '52W High Dist', align: 'right', tooltip: 'Percentage distance from 52-Week High' },
+  { key: 'rs_spy', label: 'RS/SPY', align: 'right', tooltip: 'Relative Strength vs SPY (change% − SPY change%; > 0.0 = Outperforming Market)' },
+  { key: 'rvol_15m', label: 'RVOL', align: 'right', tooltip: '15-Minute Relative Volume (> 1.0x = Unusual Volume)' },
+  { key: 'dist_52w_high', label: '52W Dist', align: 'right', tooltip: 'Percentage distance from 52-Week High' },
 ];
 
 function renderSetupTooltipContent(setupMetrics) {
@@ -307,7 +307,7 @@ export function WatchlistTable({
               WebkitOverflowScrolling: 'touch',
             }}
           >
-            <Table size="small" sx={{ minWidth: 800 }}>
+            <Table size="small" sx={{ minWidth: 700 }}>
               <TableHead>
                 <TableRow sx={{ backgroundColor: theme.palette.background.elevated }}>
                   {SORT_COLUMNS.map((col, idx) => {
@@ -334,8 +334,8 @@ export function WatchlistTable({
                           letterSpacing: '0.04em',
                           textTransform: 'uppercase',
                           color: 'text.secondary',
-                          py: 1.2,
-                          px: 1.25,
+                          py: 1.1,
+                          px: 0.9,
                           ...(col.sticky ? {
                             position: 'sticky',
                             left: 0,
@@ -344,9 +344,9 @@ export function WatchlistTable({
                             boxShadow: theme.palette.mode === 'dark'
                               ? '2px 0 5px -2px rgba(0,0,0,0.5)'
                               : '2px 0 5px -2px rgba(17,24,39,0.12)',
-                            pl: 2,
+                            pl: 1.75,
                           } : {}),
-                          ...(isLast ? { pr: 2 } : {}),
+                          ...(isLast ? { pr: 1.75 } : {}),
                         }}
                       >
                         {col.key ? (
@@ -411,9 +411,9 @@ export function WatchlistTable({
                             boxShadow: theme.palette.mode === 'dark'
                               ? '2px 0 5px -2px rgba(0,0,0,0.5)'
                               : '2px 0 5px -2px rgba(17,24,39,0.1)',
-                            pl: 2,
-                            pr: 1.25,
-                            py: 1.15,
+                            pl: 1.75,
+                            pr: 0.9,
+                            py: 1.05,
                           }}
                         >
                           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.35 }}>
@@ -477,13 +477,13 @@ export function WatchlistTable({
                         </TableCell>
 
                         {/* Company Name */}
-                        <TableCell sx={{ py: 1.15, px: 1.25 }}>
+                        <TableCell sx={{ py: 1.05, px: 0.9 }}>
                           <Tooltip title={companyName} arrow placement="top-start">
                             <Typography
                               variant="body2"
                               sx={{
                                 fontWeight: 500,
-                                maxWidth: { xs: 150, sm: 185 },
+                                maxWidth: { xs: 120, sm: 125, xl: 190 },
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                                 whiteSpace: 'nowrap',
@@ -495,26 +495,26 @@ export function WatchlistTable({
                         </TableCell>
 
                         {/* Lane Chip */}
-                        <TableCell align="center" sx={{ py: 1.15, px: 1 }}>
+                        <TableCell align="center" sx={{ py: 1.05, px: 0.75 }}>
                           <Chip
                             size="small"
-                            icon={isMomentum ? <TrendingUpIcon sx={{ fontSize: '13px !important' }} /> : <TuneIcon sx={{ fontSize: '13px !important' }} />}
+                            icon={isMomentum ? <TrendingUpIcon sx={{ fontSize: '12px !important' }} /> : <TuneIcon sx={{ fontSize: '12px !important' }} />}
                             label={isMomentum ? 'MOMENTUM' : 'SETUP'}
                             sx={{
                               fontWeight: 700,
-                              fontSize: '0.68rem',
+                              fontSize: '0.64rem',
                               backgroundColor: isMomentum ? tokens.primary.soft : tokens.warning.soft,
                               color: isMomentum ? tokens.primary.main : tokens.warning.main,
                               borderRadius: 1.5,
-                              px: 0.5,
-                              height: 23,
+                              px: 0.35,
+                              height: 22,
                             }}
                           />
                         </TableCell>
 
                         {/* Lane Score + visual bar */}
-                        <TableCell align="right" sx={{ py: 1.15, px: 1.25, minWidth: 74 }}>
-                          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.4 }}>
+                        <TableCell align="right" sx={{ py: 1.05, px: 0.9, minWidth: 62 }}>
+                          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.35 }}>
                             <Typography variant="body2" sx={{ fontWeight: 700, lineHeight: 1.1 }}>
                               {scoreNum !== null ? scoreNum.toFixed(1) : '-'}
                             </Typography>
@@ -523,7 +523,7 @@ export function WatchlistTable({
                                 variant="determinate"
                                 value={scoreBarPct}
                                 sx={{
-                                  width: 52,
+                                  width: 44,
                                   height: 4,
                                   borderRadius: 2,
                                   backgroundColor: isMomentum ? tokens.primary.soft : tokens.warning.soft,
@@ -538,20 +538,20 @@ export function WatchlistTable({
                         </TableCell>
 
                         {/* Price */}
-                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
+                        <TableCell align="right" sx={{ py: 1.05, px: 0.9 }}>
                           <Typography variant="body2" sx={{ fontWeight: 700, fontFamily: 'monospace, sans-serif' }}>
                             {priceVal !== null ? `$${priceVal.toFixed(2)}` : '-'}
                           </Typography>
                         </TableCell>
 
                         {/* Change % */}
-                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
+                        <TableCell align="right" sx={{ py: 1.05, px: 0.9 }}>
                           {changeVal !== null ? (
                             <Box
                               sx={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: 0.4,
+                                gap: 0.35,
                                 color: isZero
                                   ? 'text.secondary'
                                   : (isPositive ? tokens.success.main : tokens.error.main),
@@ -559,15 +559,15 @@ export function WatchlistTable({
                                 backgroundColor: isZero
                                   ? 'action.hover'
                                   : (isPositive ? tokens.success.soft : tokens.error.soft),
-                                px: 0.85,
-                                py: 0.3,
+                                px: 0.7,
+                                py: 0.25,
                                 borderRadius: 1.25,
-                                fontSize: '0.75rem',
+                                fontSize: '0.72rem',
                                 lineHeight: 1,
                               }}
                             >
                               {!isZero && (
-                                isPositive ? <TrendingUpIcon sx={{ fontSize: 13 }} /> : <TrendingDownIcon sx={{ fontSize: 13 }} />
+                                isPositive ? <TrendingUpIcon sx={{ fontSize: 12 }} /> : <TrendingDownIcon sx={{ fontSize: 12 }} />
                               )}
                               {`${isPositive ? '+' : ''}${changeVal.toFixed(2)}%`}
                             </Box>
@@ -577,20 +577,21 @@ export function WatchlistTable({
                         </TableCell>
 
                         {/* ADV 20 */}
-                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
+                        <TableCell align="right" sx={{ py: 1.05, px: 0.9 }}>
                           <Typography variant="body2" sx={{ fontWeight: 500, fontFamily: 'monospace, sans-serif' }}>
                             {formatAdv(advVal)}
                           </Typography>
                         </TableCell>
 
-                        {/* RS vs SPY */}
-                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
+                        {/* RS vs SPY (> 0.0 matches cloud_screener.py change_pct - spy_change_pct) */}
+                        <TableCell align="right" sx={{ py: 1.05, px: 0.9 }}>
                           <Typography
+                            data-testid={`rs-spy-${row.symbol || idx}`}
                             variant="body2"
                             sx={{
                               fontWeight: 600,
                               fontFamily: 'monospace, sans-serif',
-                              color: (rsVal !== null && rsVal > 1.0)
+                              color: (rsVal !== null && rsVal > 0.0)
                                 ? tokens.success.main
                                 : 'text.primary',
                             }}
@@ -600,14 +601,14 @@ export function WatchlistTable({
                         </TableCell>
 
                         {/* RVOL 15m */}
-                        <TableCell align="right" sx={{ py: 1.15, px: 1.25 }}>
+                        <TableCell align="right" sx={{ py: 1.05, px: 0.9 }}>
                           <Typography variant="body2" sx={{ fontWeight: 500, fontFamily: 'monospace, sans-serif' }}>
                             {rvolVal !== null ? `${rvolVal.toFixed(2)}x` : '-'}
                           </Typography>
                         </TableCell>
 
                         {/* Dist 52W High + setup_metrics tooltip */}
-                        <TableCell align="right" sx={{ pl: 1.25, pr: 2, py: 1.15 }}>
+                        <TableCell align="right" sx={{ pl: 0.9, pr: 1.75, py: 1.05 }}>
                           <Box sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 0.5 }}>
                             <Typography
                               data-testid={`dist52w-${row.symbol || idx}`}

@@ -173,10 +173,20 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
     return ['ALL', ...Array.from(stages)];
   }, [droppedReasons]);
 
+  const effectiveAuditStageFilter = availableAuditStages.includes(auditStageFilter)
+    ? auditStageFilter
+    : 'ALL';
+
+  useEffect(() => {
+    if (!availableAuditStages.includes(auditStageFilter)) {
+      setAuditStageFilter('ALL');
+    }
+  }, [availableAuditStages, auditStageFilter]);
+
   const filteredDroppedReasons = useMemo(() => {
     const q = auditSearch.trim().toUpperCase();
     return droppedReasons.filter((entry) => {
-      if (auditStageFilter !== 'ALL' && entry.stage !== auditStageFilter) return false;
+      if (effectiveAuditStageFilter !== 'ALL' && entry.stage !== effectiveAuditStageFilter) return false;
       if (!q) return true;
       return (
         entry.symbol.toUpperCase().includes(q) ||
@@ -184,7 +194,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
         entry.reason.toUpperCase().includes(q)
       );
     });
-  }, [droppedReasons, auditStageFilter, auditSearch]);
+  }, [droppedReasons, effectiveAuditStageFilter, auditSearch]);
 
   // Countdown timer calculation (synced with activeConfig scan_interval_seconds)
   const rawScanInterval = Number(activeConfig?.scan_interval_seconds);
@@ -243,8 +253,10 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   const marketColor = tokens[marketInfo.color] || tokens.secondary;
 
   const handleKpiClick = (lane) => {
-    setLaneFilter((prev) => (prev === lane && lane !== 'ALL' ? 'ALL' : lane));
-    if (activeTab !== 'watchlist') {
+    if (activeTab === 'watchlist') {
+      setLaneFilter((prev) => (prev === lane && lane !== 'ALL' ? 'ALL' : lane));
+    } else {
+      setLaneFilter(lane);
       setActiveTab('watchlist');
     }
   };
@@ -794,9 +806,9 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
                       height: 24,
                       fontSize: '0.68rem',
                       fontWeight: 700,
-                      backgroundColor: auditStageFilter === stage ? tokens.primary.soft : 'transparent',
-                      color: auditStageFilter === stage ? tokens.primary.main : 'text.secondary',
-                      border: `1px solid ${auditStageFilter === stage ? tokens.primary.main : theme.palette.divider}`,
+                      backgroundColor: effectiveAuditStageFilter === stage ? tokens.primary.soft : 'transparent',
+                      color: effectiveAuditStageFilter === stage ? tokens.primary.main : 'text.secondary',
+                      border: `1px solid ${effectiveAuditStageFilter === stage ? tokens.primary.main : theme.palette.divider}`,
                     }}
                   />
                 ))}

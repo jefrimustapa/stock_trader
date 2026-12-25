@@ -97,7 +97,7 @@ const MOCK_DATA = {
         price: 215.3,
         change_pct: -0.92,
         adv_20: 9100000,
-        rs_spy: 0.94,
+        rs_spy: -0.94,
         rvol_15m: 1.1,
         lane: 'SETUP',
         lane_score: 72.0,
@@ -231,9 +231,24 @@ function setupRoutes(page) {
     // Switch back to Watchlist & verify dist52w color semantics + no desktop overflow
     await page.click('[data-testid="l0-tab-watchlist"]');
     await page.waitForTimeout(150);
+    // Verify dist_to_52w_high_pct color semantics (1.8% is green, 25.0% is NOT green)
     const nvdaDistColor = await page.locator('[data-testid="dist52w-US.NVDA"]').evaluate((el) => getComputedStyle(el).color);
     const jpmDistColor = await page.locator('[data-testid="dist52w-US.JPM"]').evaluate((el) => getComputedStyle(el).color);
     assert.notStrictEqual(nvdaDistColor, jpmDistColor, '1.8% near-high and 25.0% far-from-high must have distinct colors');
+    // Verify rs_spy > 0.0 semantics (positive rs_spy is green, <= 0.0 is neutral)
+    const msftRsColor = await page.locator('[data-testid="rs-spy-US.MSFT"]').evaluate((el) => getComputedStyle(el).color);
+    assert.strictEqual(msftRsColor, nvdaDistColor, 'rs_spy > 0.0 (1.12) must use success green color');
+
+    // Verify KPI click from non-watchlist tab selects that lane without toggling off
+    await page.click('[data-testid="kpi-card-momentum"]');
+    await page.waitForTimeout(100);
+    await page.click('[data-testid="l0-tab-funnel"]');
+    await page.waitForTimeout(100);
+    await page.click('[data-testid="kpi-card-momentum"]');
+    await page.waitForTimeout(150);
+    assert.strictEqual(await page.locator('#watchlist tbody tr').count(), 1, 'Clicking active Momentum KPI from Funnel tab must keep Momentum filter (1 row)');
+    await page.click('[data-testid="kpi-card-total"]');
+    await page.waitForTimeout(100);
     const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     assert.strictEqual(desktopOverflow, false, 'Desktop must have zero horizontal overflow');
 
