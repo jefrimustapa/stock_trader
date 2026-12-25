@@ -1,0 +1,466 @@
+"""
+Dedicated SQLite run store, serialized background job runner, and OpenD
+K-line fetcher adapter for Backtest API (Phase 2).
+
+Never writes to live trading databases (`agent_activity.sqlite`) and never
+submits broker orders.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from .backtest_cache import BacktestKlineCache
+from .backtest_engine import BacktestConfig, _is_same_or_sidecar, run_backtest
+from .config import BridgeConfig
+from .moomoo_client import get_moomoo_client
+
+logger = logging.getLogger(__name__)
+
+HISTORY_KLINE_PAGE_LIMIT = 1000
+MAX_FETCH_LIMIT = 50
+ACTIVE_STATUSES = ("PENDING", "RUNNING")
+
+
+def _assert_store_paths_distinct(
+    source_db_path: Path,
+    cache_db_path: Path,
+    runs_db_path: Path,
+) -> None:
+    """Ensure runs DB, cache DB, and read-only source DB (plus sidecars) are pairwise distinct."""
+    src = source_db_path.resolve()
+    cache = cache_db_path.resolve()
+    runs = runs_db_path.resolve()
+    if _is_same_or_sidecar(runs, src):
+        raise ValueError(f"runs_db ({runs}) must be distinct from read-only source db ({src}) and its sidecars")
+    if _is_same_or_sidecar(cache, src):
+        raise ValueError(f"cache_db ({cache}) must be distinct from read-only source db ({src}) and its sidecars")
+    if _is_same_or_sidecar(runs, cache):
+        raise ValueError(f"runs_db ({runs}) must be distinct from cache_db ({cache}) and its sidecars")
+
+
+def _serialize_config(cfg: BacktestConfig, allow_fetch: bool, max_new_fetches: int) -> Dict[str, Any]:
+    return {
+        "from_date": cfg.from_date,
+        "to_date": cfg.to_date,
+        "source": cfg.source,
+        "trading_mode": cfg.trading_mode,
+        "interval": cfg.interval,
+        "entry_start": cfg.entry_start.strftime("%H:%M:%S") if cfg.entry_start else None,
+        "entry_cutoff": cfg.entry_cutoff.strftime("%H:%M:%S") if cfg.entry_cutoff else None,
+        "eod_cutoff": cfg.eod_cutoff.strftime("%H:%M:%S"),
+        "min_rvol": cfg.min_rvol,
+        "sl_pct": cfg.sl_pct,
+        "tp_pct": cfg.tp_pct,
+        "slippage_bps": cfg.slippage_bps,
+        "default_quantity": cfg.default_quantity,
+        "starting_equity": cfg.starting_equity,
+        "allow_fetch": bool(allow_fetch),
+        "max_new_fetches": int(max_new_fetches),
+    }
+
+
+def build_opend_fetcher(client: Any) -> Callable[[str, str, str, str], Dict[str, Any]]:
+    """
+    Adapt MoomooClient.get_history_kline() to BacktestKlineCache's fetcher contract.
+    Marks `is_complete=True` only when the call succeeds and returns fewer than
+    HISTORY_KLINE_PAGE_LIMIT bars so capped responses never poison fetch_log.
+    """
+
+    def _fetch(symbol: str, interval: str, start_date: str, end_date: str) -> Dict[str, Any]:
+        resp = client.get_history_kline(
+            symbol=symbol,
+            interval=interval,
+            num=HISTORY_KLINE_PAGE_LIMIT,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        if not isinstance(resp, dict) or resp.get("status") != "OK":
+            err = resp.get("error") if isinstance(resp, dict) else resp
+            return {"status": "ERROR", "candles": [], "is_complete": False, "error": str(err)}
+        candles = resp.get("candles")
+        if not isinstance(candles, (list, tuple)):
+            return {
+                "status": "ERROR",
+                "candles": [],
+                "is_complete": False,
+                "error": f"Non-sequence candles returned: {type(candles).__name__}",
+            }
+        is_complete = len(candles) < HISTORY_KLINE_PAGE_LIMIT and not bool(resp.get("truncated"))
+        return {
+            "status": "OK",
+            "candles": list(candles),
+            "is_complete": is_complete,
+            "error": None,
+        }
+
+    return _fetch
+
+
+def _safe_json_loads(raw: Any) -> Any:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+class BacktestRunStore:
+    """
+    Manages backtest run persistence in `backtest_runs.sqlite` and executes
+    queued runs sequentially via a single-worker ThreadPoolExecutor.
+    """
+
+    def __init__(
+        self,
+        runs_db_path: Path | str,
+        source_db_path: Path | str,
+        cache_db_path: Path | str,
+        client_provider: Optional[Callable[[], Any]] = None,
+        recover_stale: bool = True,
+    ) -> None:
+        self.runs_db_path = Path(runs_db_path)
+        self.source_db_path = Path(source_db_path)
+        self.cache_db_path = Path(cache_db_path)
+        _assert_store_paths_distinct(self.source_db_path, self.cache_db_path, self.runs_db_path)
+        self._client_provider = client_provider or get_moomoo_client
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backtest-job")
+        self._init_db(recover_stale=recover_stale)
+
+    def _connect(self) -> sqlite3.Connection:
+        self.runs_db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.runs_db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self, recover_stale: bool = True) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            with conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS backtest_runs (
+                        run_id TEXT PRIMARY KEY,
+                        status TEXT NOT NULL,
+                        params_json TEXT NOT NULL,
+                        summary_json TEXT,
+                        result_json TEXT,
+                        error TEXT,
+                        caller TEXT,
+                        created_at TEXT NOT NULL,
+                        started_at TEXT,
+                        finished_at TEXT
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_backtest_runs_created_at
+                    ON backtest_runs (created_at DESC)
+                    """
+                )
+                if recover_stale:
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    conn.execute(
+                        """
+                        UPDATE backtest_runs
+                        SET status = 'FAILED',
+                            error = 'Interrupted by server restart',
+                            finished_at = ?
+                        WHERE status IN ('PENDING', 'RUNNING')
+                        """,
+                        (now_iso,),
+                    )
+        finally:
+            conn.close()
+
+    def submit_run(
+        self,
+        config: BacktestConfig,
+        allow_fetch: bool = False,
+        max_new_fetches: int = 20,
+        caller: str = "",
+    ) -> Dict[str, Any]:
+        if isinstance(allow_fetch, bool) is False:
+            raise ValueError(f"allow_fetch must be a boolean, got {allow_fetch!r}")
+        if (
+            isinstance(max_new_fetches, bool)
+            or not isinstance(max_new_fetches, int)
+            or max_new_fetches < 0
+            or max_new_fetches > MAX_FETCH_LIMIT
+        ):
+            raise ValueError(f"max_new_fetches must be an integer in [0, {MAX_FETCH_LIMIT}], got {max_new_fetches!r}")
+        _assert_store_paths_distinct(self.source_db_path, self.cache_db_path, self.runs_db_path)
+
+        run_id = f"bt-{uuid.uuid4().hex[:12]}"
+        created_at = datetime.now(timezone.utc).isoformat()
+        params = _serialize_config(config, allow_fetch=allow_fetch, max_new_fetches=max_new_fetches)
+        params_json = json.dumps(params, allow_nan=False)
+
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO backtest_runs (run_id, status, params_json, caller, created_at)
+                    VALUES (?, 'PENDING', ?, ?, ?)
+                    """,
+                    (run_id, params_json, str(caller or ""), created_at),
+                )
+        finally:
+            conn.close()
+
+        self._executor.submit(
+            self._execute_job,
+            run_id,
+            config,
+            allow_fetch,
+            max_new_fetches,
+        )
+        return {
+            "run_id": run_id,
+            "status": "PENDING",
+            "params": params,
+            "caller": str(caller or ""),
+            "created_at": created_at,
+        }
+
+    def _execute_job(
+        self,
+        run_id: str,
+        config: BacktestConfig,
+        allow_fetch: bool,
+        max_new_fetches: int,
+    ) -> None:
+        started_at = datetime.now(timezone.utc).isoformat()
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE backtest_runs SET status = 'RUNNING', started_at = ? WHERE run_id = ?",
+                    (started_at, run_id),
+                )
+        finally:
+            conn.close()
+
+        try:
+            fetcher: Optional[Callable[[str, str, str, str], Dict[str, Any]]] = None
+            quota_fn: Optional[Callable[[], Any]] = None
+            if allow_fetch:
+                client = self._client_provider()
+                if client is None:
+                    raise RuntimeError("Moomoo OpenD client unavailable for live K-line fetch")
+                fetcher = build_opend_fetcher(client)
+                quota_fn = client.get_kline_quota
+
+            cache = BacktestKlineCache(
+                cache_db_path=self.cache_db_path,
+                fetcher=fetcher,
+                quota_fn=quota_fn,
+                max_new_fetches=max_new_fetches,
+                allow_fetch=allow_fetch,
+            )
+            result = run_backtest(self.source_db_path, cache, config)
+            summary_json = json.dumps(result.get("summary", {}), allow_nan=False)
+            result_json = json.dumps(result, allow_nan=False)
+            finished_at = datetime.now(timezone.utc).isoformat()
+
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE backtest_runs
+                        SET status = 'COMPLETED',
+                            summary_json = ?,
+                            result_json = ?,
+                            error = NULL,
+                            finished_at = ?
+                        WHERE run_id = ?
+                        """,
+                        (summary_json, result_json, finished_at, run_id),
+                    )
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.exception("Backtest run %s failed: %s", run_id, exc)
+            finished_at = datetime.now(timezone.utc).isoformat()
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE backtest_runs
+                        SET status = 'FAILED',
+                            error = ?,
+                            finished_at = ?
+                        WHERE run_id = ?
+                        """,
+                        (str(exc), finished_at, run_id),
+                    )
+            finally:
+                conn.close()
+
+    def list_runs(self, limit: int = 20, offset: int = 0) -> Dict[str, Any]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 100:
+            raise ValueError(f"limit must be an integer in [1, 100], got {limit!r}")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError(f"offset must be a non-negative integer, got {offset!r}")
+
+        conn = self._connect()
+        try:
+            total = int(conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0])
+            rows = conn.execute(
+                """
+                SELECT run_id, status, params_json, summary_json, error, caller,
+                       created_at, started_at, finished_at
+                FROM backtest_runs
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        items: List[Dict[str, Any]] = []
+        for r in rows:
+            items.append(
+                {
+                    "run_id": r["run_id"],
+                    "status": r["status"],
+                    "params": _safe_json_loads(r["params_json"]),
+                    "summary": _safe_json_loads(r["summary_json"]),
+                    "error": r["error"],
+                    "caller": r["caller"],
+                    "created_at": r["created_at"],
+                    "started_at": r["started_at"],
+                    "finished_at": r["finished_at"],
+                }
+            )
+        return {"total": total, "limit": limit, "offset": offset, "runs": items}
+
+    def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        clean_id = str(run_id or "").strip()
+        if not clean_id:
+            return None
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT run_id, status, params_json, summary_json, result_json,
+                       error, caller, created_at, started_at, finished_at
+                FROM backtest_runs
+                WHERE run_id = ?
+                """,
+                (clean_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        return {
+            "run_id": row["run_id"],
+            "status": row["status"],
+            "params": _safe_json_loads(row["params_json"]),
+            "summary": _safe_json_loads(row["summary_json"]),
+            "result": _safe_json_loads(row["result_json"]),
+            "error": row["error"],
+            "caller": row["caller"],
+            "created_at": row["created_at"],
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+        }
+
+    def delete_run(self, run_id: str) -> str:
+        clean_id = str(run_id or "").strip()
+        if not clean_id:
+            return "NOT_FOUND"
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status FROM backtest_runs WHERE run_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return "NOT_FOUND"
+            if str(row["status"]) in ACTIVE_STATUSES:
+                conn.rollback()
+                return "ACTIVE"
+            conn.execute("DELETE FROM backtest_runs WHERE run_id = ?", (clean_id,))
+            conn.commit()
+            return "DELETED"
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def cache_status(self) -> Dict[str, Any]:
+        cache_stats = BacktestKlineCache(cache_db_path=self.cache_db_path, allow_fetch=False).stats()
+        quota: Dict[str, Any]
+        try:
+            client = self._client_provider()
+            raw_quota = client.get_kline_quota() if client is not None else None
+            if isinstance(raw_quota, dict):
+                quota = {
+                    "status": raw_quota.get("status", "UNAVAILABLE"),
+                    "connected": bool(raw_quota.get("connected", False)),
+                    "used_quota": raw_quota.get("used_quota"),
+                    "remain_quota": raw_quota.get("remain_quota"),
+                    "error": raw_quota.get("error"),
+                }
+            else:
+                quota = {
+                    "status": "UNAVAILABLE",
+                    "connected": False,
+                    "used_quota": None,
+                    "remain_quota": None,
+                    "error": "Invalid quota response",
+                }
+        except Exception as exc:
+            logger.warning("Failed to read OpenD K-line quota for cache-status: %s", exc)
+            quota = {
+                "status": "UNAVAILABLE",
+                "connected": False,
+                "used_quota": None,
+                "remain_quota": None,
+                "error": str(exc),
+            }
+        return {"cache": cache_stats, "quota": quota}
+
+    def shutdown(self, wait: bool = True) -> None:
+        self._executor.shutdown(wait=wait)
+
+
+_store_lock = threading.Lock()
+_store_instance: Optional[BacktestRunStore] = None
+
+
+def get_backtest_store() -> BacktestRunStore:
+    global _store_instance
+    if _store_instance is not None:
+        return _store_instance
+    with _store_lock:
+        if _store_instance is None:
+            shared = BridgeConfig.SHARED_DATA_DIR
+            _store_instance = BacktestRunStore(
+                runs_db_path=shared / "backtest_runs.sqlite",
+                source_db_path=BridgeConfig.AGENT_ACTIVITY_DB,
+                cache_db_path=shared / "backtest_cache.sqlite",
+            )
+    return _store_instance

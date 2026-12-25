@@ -10,7 +10,7 @@ from .config import BridgeConfig
 from .persistent_logs import SanitizingRotatingFileHandler, UTCRFC3339Formatter
 from .reconciliation import PositionReconciler
 from .moomoo_client import get_moomoo_client
-from .routes import health, trade, telnet, kline, agents, market, logs
+from .routes import health, trade, telnet, kline, agents, market, logs, backtest
 
 
 class FlushingStreamHandler(logging.StreamHandler):
@@ -297,6 +297,7 @@ app.include_router(kline.router)
 app.include_router(agents.router)
 app.include_router(market.router)
 app.include_router(logs.router)
+app.include_router(backtest.router)
 
 
 if __name__ == "__main__":

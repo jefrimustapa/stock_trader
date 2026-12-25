@@ -1,0 +1,287 @@
+"""Unit, BVA, auth, concurrency, stale recovery, and FastAPI E2E tests for Phase 2 Backtest API."""
+
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from bridge.src.backtest_store import (
+    HISTORY_KLINE_PAGE_LIMIT,
+    BacktestRunStore,
+    build_opend_fetcher,
+)
+from bridge.src.routes import backtest as backtest_routes
+from bridge.src.security import authenticate_request
+
+
+def _create_source_db(path: Path) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE paper_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_order_id TEXT,
+                order_id TEXT,
+                cycle_id TEXT,
+                symbol TEXT,
+                order_side TEXT,
+                quantity REAL,
+                entry_price REAL,
+                stop_loss_price REAL,
+                take_profit_price REAL,
+                status TEXT,
+                source TEXT,
+                created_at TEXT,
+                trading_mode TEXT,
+                market_price REAL,
+                dealt_qty REAL,
+                dealt_avg_price REAL,
+                borrowed_amount REAL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO paper_orders (
+                client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                entry_price, stop_loss_price, take_profit_price, status, source, created_at,
+                trading_mode, market_price, dealt_qty, dealt_avg_price, borrowed_amount
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "c1",
+                "o1",
+                "CYC-1",
+                "US.AAPL",
+                "BUY",
+                10,
+                100.0,
+                98.0,
+                104.0,
+                "FILLED",
+                "AGENT",
+                "2026-12-22T15:00:00+00:00",
+                "DAY",
+                100.0,
+                10,
+                100.0,
+                0.0,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class _FakeClient:
+    def __init__(self, candles=None, status="OK", quota_err=False):
+        self._candles = candles if candles is not None else []
+        self._status = status
+        self._quota_err = quota_err
+        self.fetch_calls = []
+
+    def get_history_kline(self, symbol, interval, num, start_date, end_date):
+        self.fetch_calls.append((symbol, interval, num, start_date, end_date))
+        return {"status": self._status, "candles": self._candles, "count": len(self._candles), "error": None if self._status == "OK" else "boom"}
+
+    def get_kline_quota(self):
+        if self._quota_err:
+            raise RuntimeError("opend down")
+        return {"status": "HEALTHY", "connected": True, "used_quota": 5, "remain_quota": 95, "error": None}
+
+
+class TestBacktestStoreAndApi(unittest.TestCase):
+    def test_store_path_collision_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "agent_activity.sqlite"
+            cache = Path(tmp) / "backtest_cache.sqlite"
+            runs = Path(tmp) / "backtest_runs.sqlite"
+            _create_source_db(src)
+            with self.assertRaises(ValueError):
+                BacktestRunStore(runs_db_path=src, source_db_path=src, cache_db_path=cache)
+            with self.assertRaises(ValueError):
+                BacktestRunStore(runs_db_path=f"{src}-wal", source_db_path=src, cache_db_path=cache)
+            with self.assertRaises(ValueError):
+                BacktestRunStore(runs_db_path=cache, source_db_path=src, cache_db_path=cache)
+
+    def test_stale_pending_running_recovered_on_init(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "agent_activity.sqlite"
+            cache = Path(tmp) / "backtest_cache.sqlite"
+            runs = Path(tmp) / "backtest_runs.sqlite"
+            _create_source_db(src)
+
+            store1 = BacktestRunStore(runs, src, cache, recover_stale=False)
+            conn = sqlite3.connect(str(runs))
+            conn.execute(
+                "INSERT INTO backtest_runs (run_id, status, params_json, created_at) VALUES ('stale-1', 'RUNNING', '{}', '2026-12-22T00:00:00+00:00')"
+            )
+            conn.execute(
+                "INSERT INTO backtest_runs (run_id, status, params_json, created_at) VALUES ('stale-2', 'PENDING', '{}', '2026-12-22T00:01:00+00:00')"
+            )
+            conn.commit()
+            conn.close()
+            store1.shutdown()
+
+            store2 = BacktestRunStore(runs, src, cache, recover_stale=True)
+            try:
+                r1 = store2.get_run("stale-1")
+                r2 = store2.get_run("stale-2")
+                self.assertEqual(r1["status"], "FAILED")
+                self.assertEqual(r2["status"], "FAILED")
+                self.assertIn("restart", r1["error"])
+            finally:
+                store2.shutdown()
+
+    def test_opend_fetcher_is_complete_guard(self) -> None:
+        few = [{"time": "2026-12-22 10:00:00", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}]
+        c_ok = _FakeClient(candles=few, status="OK")
+        res_ok = build_opend_fetcher(c_ok)("US.AAPL", "5m", "2026-12-22", "2026-12-22")
+        self.assertEqual(res_ok["status"], "OK")
+        self.assertTrue(res_ok["is_complete"])
+
+        capped = list(few) * HISTORY_KLINE_PAGE_LIMIT
+        c_cap = _FakeClient(candles=capped, status="OK")
+        res_cap = build_opend_fetcher(c_cap)("US.AAPL", "5m", "2026-12-22", "2026-12-22")
+        self.assertFalse(res_cap["is_complete"])
+
+        c_err = _FakeClient(candles=[], status="ERROR")
+        res_err = build_opend_fetcher(c_err)("US.AAPL", "5m", "2026-12-22", "2026-12-22")
+        self.assertEqual(res_err["status"], "ERROR")
+        self.assertFalse(res_err["is_complete"])
+
+    def test_api_auth_validation_e2e_and_delete_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "agent_activity.sqlite"
+            cache = Path(tmp) / "backtest_cache.sqlite"
+            runs = Path(tmp) / "backtest_runs.sqlite"
+            _create_source_db(src)
+
+            fake_client = _FakeClient(
+                candles=[
+                    {"time": "2026-12-22 10:00:00", "open": 100.0, "high": 105.0, "low": 99.5, "close": 104.0, "volume": 500}
+                ]
+            )
+            store = BacktestRunStore(runs, src, cache, client_provider=lambda: fake_client)
+
+            app = FastAPI()
+            app.include_router(backtest_routes.router)
+            client_no_auth = TestClient(app)
+
+            # 1. All 5 endpoints MUST reject unauthenticated requests
+            with patch("bridge.src.routes.backtest.get_backtest_store", return_value=store):
+                self.assertIn(client_no_auth.post("/api/v1/backtest/run", json={"from_date": "2026-12-22", "to_date": "2026-12-22"}).status_code, (401, 403))
+                self.assertIn(client_no_auth.get("/api/v1/backtest/runs").status_code, (401, 403))
+                self.assertIn(client_no_auth.get("/api/v1/backtest/runs/x").status_code, (401, 403))
+                self.assertIn(client_no_auth.delete("/api/v1/backtest/runs/x").status_code, (401, 403))
+                self.assertIn(client_no_auth.get("/api/v1/backtest/cache-status").status_code, (401, 403))
+
+            app.dependency_overrides[authenticate_request] = lambda: "qa-tester"
+            api = TestClient(app)
+            try:
+                with patch("bridge.src.routes.backtest.get_backtest_store", return_value=store):
+                    # 2. BVA validation errors return 422
+                    self.assertEqual(
+                        api.post("/api/v1/backtest/run", json={"from_date": "2026-12-25", "to_date": "2026-12-20"}).status_code,
+                        422,
+                    )
+                    self.assertEqual(
+                        api.post("/api/v1/backtest/run", json={"from_date": "2026-12-22", "to_date": "2026-12-22", "trading_mode": "DAY", "interval": "day"}).status_code,
+                        422,
+                    )
+                    self.assertEqual(api.get("/api/v1/backtest/runs?limit=101").status_code, 422)
+                    self.assertEqual(api.get("/api/v1/backtest/runs?offset=-1").status_code, 422)
+
+                    # 3. Unknown run -> 404
+                    self.assertEqual(api.get("/api/v1/backtest/runs/missing").status_code, 404)
+                    self.assertEqual(api.delete("/api/v1/backtest/runs/missing").status_code, 404)
+
+                    # 4. Active run cannot be deleted -> 409
+                    conn = sqlite3.connect(str(runs))
+                    conn.execute(
+                        "INSERT INTO backtest_runs (run_id, status, params_json, created_at) VALUES ('active-1', 'RUNNING', '{}', '2026-12-22T00:00:00+00:00')"
+                    )
+                    conn.commit()
+                    conn.close()
+                    self.assertEqual(api.delete("/api/v1/backtest/runs/active-1").status_code, 409)
+
+                    # 5. Full E2E run (allow_fetch=True with mocked OpenD client)
+                    r_post = api.post(
+                        "/api/v1/backtest/run",
+                        json={"from_date": "2026-12-22", "to_date": "2026-12-22", "allow_fetch": True, "max_new_fetches": 5},
+                    )
+                    self.assertEqual(r_post.status_code, 202)
+                    run_id = r_post.json()["run_id"]
+
+                    # Queue a second concurrent job (allow_fetch=False)
+                    r_post2 = api.post(
+                        "/api/v1/backtest/run",
+                        json={"from_date": "2026-12-22", "to_date": "2026-12-22", "allow_fetch": False},
+                    )
+                    self.assertEqual(r_post2.status_code, 202)
+                    run_id2 = r_post2.json()["run_id"]
+
+                    deadline = time.time() + 5.0
+                    detail = None
+                    while time.time() < deadline:
+                        r_det = api.get(f"/api/v1/backtest/runs/{run_id}")
+                        self.assertEqual(r_det.status_code, 200)
+                        if r_det.json()["status"] in ("COMPLETED", "FAILED"):
+                            detail = r_det.json()
+                            break
+                        time.sleep(0.05)
+
+                    self.assertIsNotNone(detail)
+                    self.assertEqual(detail["status"], "COMPLETED")
+                    self.assertEqual(detail["result"]["summary"]["executed_trades"], 1)
+                    self.assertEqual(detail["result"]["trades"][0]["exit_reason"], "TAKE_PROFIT")
+                    self.assertEqual(len(fake_client.fetch_calls), 1)
+
+                    # Second run completes cleanly using cached bars
+                    deadline = time.time() + 5.0
+                    detail2 = None
+                    while time.time() < deadline:
+                        r_det2 = api.get(f"/api/v1/backtest/runs/{run_id2}")
+                        if r_det2.json()["status"] in ("COMPLETED", "FAILED"):
+                            detail2 = r_det2.json()
+                            break
+                        time.sleep(0.05)
+                    self.assertIsNotNone(detail2)
+                    self.assertEqual(detail2["status"], "COMPLETED")
+                    self.assertEqual(len(fake_client.fetch_calls), 1)
+
+                    # 6. List runs returns summaries without full result payload
+                    r_list = api.get("/api/v1/backtest/runs?limit=10&offset=0")
+                    self.assertEqual(r_list.status_code, 200)
+                    self.assertGreaterEqual(r_list.json()["total"], 2)
+                    for item in r_list.json()["runs"]:
+                        self.assertNotIn("result", item)
+
+                    # 7. Cache-status healthy & fail-closed on quota error
+                    r_cache = api.get("/api/v1/backtest/cache-status")
+                    self.assertEqual(r_cache.status_code, 200)
+                    self.assertEqual(r_cache.json()["quota"]["remain_quota"], 95)
+
+                    fake_client._quota_err = True
+                    r_cache_err = api.get("/api/v1/backtest/cache-status")
+                    self.assertEqual(r_cache_err.status_code, 200)
+                    self.assertEqual(r_cache_err.json()["quota"]["status"], "UNAVAILABLE")
+                    self.assertIsNone(r_cache_err.json()["quota"]["remain_quota"])
+
+                    # 8. Delete completed runs
+                    self.assertEqual(api.delete(f"/api/v1/backtest/runs/{run_id}").status_code, 200)
+                    self.assertEqual(api.get(f"/api/v1/backtest/runs/{run_id}").status_code, 404)
+            finally:
+                store.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()
