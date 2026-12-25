@@ -1831,25 +1831,25 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                   size="small"
                   stickyHeader
                   sx={{
-                    '& th, & td': { px: 0.9, py: 0.9, fontSize: '0.74rem' },
-                    '& th': { fontSize: '0.66rem', lineHeight: 1.2 },
+                    '& th, & td': { px: 0.65, py: 0.85, fontSize: '0.73rem' },
+                    '& th': { fontSize: '0.64rem', lineHeight: 1.2, whiteSpace: 'normal' },
                   }}
                 >
                   <TableHead>
                     <TableRow>
                       <TableCell sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>SYMBOL</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>QTY</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>BUY PRICE</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>BUY MKT PRICE (SNAPSHOT)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>SELL PRICE</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>SELL MKT PRICE (SNAPSHOT)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>GROSS P&amp;L ($)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>FEES ($)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>NET P&amp;L ($)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>NET RETURN (%)</TableCell>
-                      <TableCell sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>HOLD DURATION</TableCell>
-                      <TableCell sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>EXIT DATE</TableCell>
-                      <TableCell sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>ACTION THESIS</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>QTY</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 68 }}>BUY PRICE</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 92 }}>BUY MKT PRICE (SNAPSHOT)</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 68 }}>SELL PRICE</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 92 }}>SELL MKT PRICE (SNAPSHOT)</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 74 }}>GROSS P&amp;L ($)</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 58 }}>FEES ($)</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 70 }}>NET P&amp;L ($)</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 76 }}>NET RETURN (%)</TableCell>
+                      <TableCell sx={{ fontWeight: 700, maxWidth: 72 }}>HOLD DURATION</TableCell>
+                      <TableCell sx={{ fontWeight: 700, maxWidth: 118 }}>EXIT DATE</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>ACTION THESIS</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -1926,7 +1926,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                           <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary', whiteSpace: 'nowrap' }}>
                             {formatDateTime(trade.exit_date)}
                           </TableCell>
-                          <TableCell sx={{ maxWidth: 220 }}>
+                          <TableCell sx={{ maxWidth: 185 }}>
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                               <Tooltip title={trade.thesis || 'Closed Trade'}>
                                 <Typography
@@ -1937,7 +1937,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
                                     whiteSpace: 'nowrap',
-                                    maxWidth: 180,
+                                    maxWidth: 145,
                                     color: 'text.primary',
                                   }}
                                 >
