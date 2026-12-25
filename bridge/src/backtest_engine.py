@@ -259,9 +259,7 @@ def _compute_roundtrip_fees(entry_price: float, exit_price: float, quantity: int
 def _apply_slippage(price: float, slippage_bps: float, is_buy: bool) -> float:
     if price <= 0.0 or not math.isfinite(price):
         raise ValueError(f"Cannot apply slippage to non-positive/non-finite price: {price!r}")
-    if slippage_bps <= 0.0:
-        return round(price, 4)
-    factor = slippage_bps / 10000.0
+    factor = max(0.0, slippage_bps) / 10000.0
     adjusted = round(price * (1.0 + factor) if is_buy else price * (1.0 - factor), 4)
     if adjusted <= 0.0:
         raise ValueError(f"Slippage {slippage_bps} bps produced non-positive fill price {adjusted}")
@@ -531,6 +529,9 @@ def _check_entry_eligibility(
 
     if cfg.trading_mode != "ALL" and rec["trading_mode"] != cfg.trading_mode:
         return "FILTERED_OUT:MODE_MISMATCH", None
+
+    if cfg.interval == "day" and rec["trading_mode"] == "DAY":
+        return "FILTERED_OUT:DAILY_BARS_UNSUPPORTED_FOR_DAY", None
 
     if not rec["symbol"]:
         return "FILTERED_OUT:EMPTY_SYMBOL", None

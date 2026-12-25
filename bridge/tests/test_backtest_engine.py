@@ -621,6 +621,31 @@ class TestBacktestEngine(unittest.TestCase):
                 ["--db", str(db), "--cache-db", f"{db}-wal", "--from", "2026-12-22", "--to", "2026-12-22", "--no-fetch"]
             )
             self.assertEqual(rc_wal_collision, 1)
+
+            # trading_mode="ALL" + interval="day" filters DAY orders BEFORE fetching K-line
+            day_fetch_calls = []
+            conn_d = sqlite3.connect(str(db))
+            conn_d.execute(
+                """
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                    entry_price, stop_loss_price, take_profit_price, status, created_at,
+                    trading_mode, market_price, dealt_qty, dealt_avg_price, borrowed_amount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("d-only", "ord-d-only", "cyc-d", "US.DAYONLY", "BUY", 10, 100.0, 98.0, 104.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+            )
+            conn_d.commit()
+            conn_d.close()
+            cache_day = BacktestKlineCache(
+                Path(tmp) / "cache_day.sqlite",
+                fetcher=lambda sym, interval, s, e: (day_fetch_calls.append(sym), {"status": "OK", "is_complete": True, "candles": []})[1],
+                max_new_fetches=5,
+            )
+            res_all_day = run_backtest(db, cache_day, BacktestConfig(from_date="2026-12-22", to_date="2026-12-23", interval="day", trading_mode="ALL"))
+            by_id_day = {t["ref_id"]: t for t in res_all_day["trades"]}
+            self.assertEqual(by_id_day["ord-d-only"]["exit_reason"], "FILTERED_OUT:DAILY_BARS_UNSUPPORTED_FOR_DAY")
+            self.assertNotIn("US.DAYONLY", day_fetch_calls)
             # Ensure source DB was NOT polluted with cache tables
             src_conn = sqlite3.connect(str(db))
             tables = {r[0] for r in src_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
