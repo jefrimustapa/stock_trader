@@ -60,13 +60,30 @@ def _parse_time_arg(value: Any, name: str) -> time:
     return parsed
 
 
-def _is_same_or_sidecar(candidate: Path, protected: Path) -> bool:
-    for suffix in ("", "-wal", "-shm", "-journal"):
-        target = Path(f"{protected}{suffix}")
-        if candidate == target:
-            return True
-        if candidate.exists() and target.exists() and os.path.samefile(candidate, target):
-            return True
+def _normalize_iso_z(raw: Any) -> Any:
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.endswith("z"):
+            return f"{stripped[:-1]}Z"
+    return raw
+
+
+def _parse_iso_utc(raw: Any) -> Optional[datetime]:
+    return parse_iso_datetime(_normalize_iso_z(raw))
+
+
+def _to_ny_date(raw: Any) -> Optional[str]:
+    return to_ny_date_str(_normalize_iso_z(raw))
+
+
+def _is_same_or_sidecar(a: Path, b: Path) -> bool:
+    for first, second in ((a, b), (b, a)):
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            target = Path(f"{second}{suffix}")
+            if first == target:
+                return True
+            if first.exists() and target.exists() and os.path.samefile(first, target):
+                return True
     return False
 
 
@@ -302,7 +319,7 @@ def _load_order_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tuple[
     excluded_exit_rows = 0
     for row in rows:
         item = dict(row)
-        ny_date = to_ny_date_str(item.get("created_at"))
+        ny_date = _to_ny_date(item.get("created_at"))
         if not ny_date or ny_date < cfg.from_date or ny_date > cfg.to_date:
             continue
         if _is_exit_order_row(item):
@@ -385,7 +402,7 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tu
     excluded_monitoring_rows = 0
     for row in rows:
         item = dict(row)
-        ny_date = to_ny_date_str(item.get("created_at"))
+        ny_date = _to_ny_date(item.get("created_at"))
         if not ny_date or ny_date < cfg.from_date or ny_date > cfg.to_date:
             continue
 
@@ -480,7 +497,7 @@ def _check_entry_eligibility(rec: Dict[str, Any], cfg: BacktestConfig) -> Tuple[
     if not rec["symbol"]:
         return "FILTERED_OUT:EMPTY_SYMBOL", None
 
-    entry_dt_utc = parse_iso_datetime(rec["created_at"])
+    entry_dt_utc = _parse_iso_utc(rec["created_at"])
     if entry_dt_utc is None:
         return "FILTERED_OUT:INVALID_TIMESTAMP", None
     entry_dt_ny = entry_dt_utc.astimezone(NY_TZ)
@@ -544,7 +561,11 @@ def _simulate_single_trade(
 
     is_long = rec["position_side"] == "LONG"
     entry_fill = _apply_slippage(raw_entry, cfg.slippage_bps, is_buy=is_long)
-    sl_price, tp_price = _resolve_sl_tp(rec, entry_fill, cfg)
+    try:
+        sl_price, tp_price = _resolve_sl_tp(rec, entry_fill, cfg)
+    except ValueError:
+        base["exit_reason"] = "FILTERED_OUT:INVALID_SL_TP"
+        return base
     base["entry_price"] = entry_fill
     base["sl_price"] = sl_price
     base["tp_price"] = tp_price
@@ -581,6 +602,14 @@ def _simulate_single_trade(
         bar_low = float(bar["low"])
         bar_close = float(bar["close"])
 
+        # Evaluate DAY EOD cutoff at bar_open BEFORE updating MFE/MAE or checking SL/TP,
+        # so price action occurring after eod_cutoff cannot leak into the exit.
+        if rec["trading_mode"] == "DAY" and cfg.interval != "day":
+            bar_tod = bar_dt.timetz().replace(tzinfo=None)
+            if bar_tod >= cfg.eod_cutoff:
+                raw_exit, exit_dt_ny, exit_reason = bar_open, bar_dt, "EOD_CUTOFF"
+                break
+
         if is_long:
             mfe = max(mfe, bar_high - entry_fill)
             mae = min(mae, bar_low - entry_fill)
@@ -599,13 +628,6 @@ def _simulate_single_trade(
                 break
             if bar_low <= tp_price:
                 raw_exit, exit_dt_ny, exit_reason = tp_price, bar_dt, "TAKE_PROFIT"
-                break
-
-        if rec["trading_mode"] == "DAY" and cfg.interval != "day":
-            bar_tod = bar_dt.timetz().replace(tzinfo=None)
-            if bar_tod >= cfg.eod_cutoff:
-                # Open-time keyed bars exit at bar_open so fills do not drift past eod_cutoff.
-                raw_exit, exit_dt_ny, exit_reason = bar_open, bar_dt, "EOD_CUTOFF"
                 break
 
     if raw_exit is None or exit_dt_ny is None:

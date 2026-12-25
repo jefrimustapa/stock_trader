@@ -314,7 +314,8 @@ class TestBacktestEngine(unittest.TestCase):
                 "5m",
                 [
                     {"time": "2026-12-22 10:00:00", "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 500},
-                    {"time": "2026-12-22 15:50:00", "open": 103.0, "high": 104.0, "low": 102.0, "close": 103.0, "volume": 500},
+                    # Cutoff bar has wild low (80) & high (130) after 15:50 open -> MUST exit at open (103), not SL/TP
+                    {"time": "2026-12-22 15:50:00", "open": 103.0, "high": 130.0, "low": 80.0, "close": 103.0, "volume": 500},
                     {"time": "2026-12-22 15:55:00", "open": 105.0, "high": 106.0, "low": 104.0, "close": 105.0, "volume": 500},
                 ],
                 "2026-12-22",
