@@ -37,6 +37,7 @@ The system consists of core components orchestrated via Docker Compose:
    - Event-driven L1–L3 dispatch triggered immediately when L0 writes a new `watchlist.json` (`generated_at` change), while L4 Exit Sentinel runs every 60s.
    - Bound exclusively to host loopback (`127.0.0.1:8005`).
    - Ensures secure Paperclip agent communication.
+   - Persists sanitized application logs to `shared_data/logs/bridge.log` (`RotatingFileHandler`, default `BRIDGE_LOG_MAX_BYTES=10485760` × `BRIDGE_LOG_BACKUP_COUNT=10`, max ~110 MB including active file) so **All Time** bridge logs survive container recreations; `/api/v1/system/logs` reads persisted logs first and falls back to Docker Engine API when unavailable or empty.
 
 4. **Trading Dashboard (`trading-dashboard`)**:
    - Visual web dashboard built with React, Vite, and Express.js.

@@ -89,11 +89,13 @@ check('server.js forwards time-range, cursor, limit, and agent_tier params', () 
   assert(code.includes('limit = 300'), 'Should default limit to 300');
 });
 
-// 5. Verify bridge routes/logs.py exists and handles security
+// 5. Verify bridge routes/logs.py and persistent_logs.py enforce security
 check('bridge/src/routes/logs.py enforces secret sanitization and container whitelisting', () => {
   const code = fs.readFileSync(path.join(__dirname, '../bridge/src/routes/logs.py'), 'utf8');
-  assert(code.includes('def sanitize_log_text'), 'Should define sanitize_log_text function');
-  assert(code.includes('[REDACTED'), 'Should use [REDACTED] tokens');
+  const persistentCode = fs.readFileSync(path.join(__dirname, '../bridge/src/persistent_logs.py'), 'utf8');
+  assert(persistentCode.includes('def sanitize_log_text'), 'Should define sanitize_log_text function');
+  assert(persistentCode.includes('[REDACTED'), 'Should use [REDACTED] tokens');
+  assert(code.includes('sanitize_log_text'), 'routes/logs.py should import/use sanitize_log_text');
   assert(code.includes('CONTAINER_MAP'), 'Should define CONTAINER_MAP whitelist');
   assert(code.includes('demux_docker_stream'), 'Should demux Docker 8-byte frames');
   assert(code.includes('authenticate_request'), 'Should enforce authenticate_request security dependency');

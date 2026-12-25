@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from ..config import BridgeConfig
 from ..opend_manager import UnixSocketHTTPConnection
+from ..persistent_logs import read_persistent_log_records, sanitize_log_text
 from ..security import authenticate_request
 
 logger = logging.getLogger(__name__)
@@ -66,51 +67,6 @@ AVAILABLE_SERVICES = [
         "description": "Broker Gateway",
     },
 ]
-
-
-def sanitize_log_text(text: str) -> str:
-    """
-    Sanitizes sensitive tokens, passwords, and keys from raw log text.
-    Replaces credentials with [REDACTED] markers.
-    """
-    if not text:
-        return ""
-
-    # 1. Direct environment secrets replacement
-    env_secrets = [
-        BridgeConfig.BRIDGE_SERVICE_TOKEN,
-        BridgeConfig.PAPERCLIP_BRIDGE_SECRET,
-        BridgeConfig.PAPERCLIP_API_KEY,
-        os.getenv("PERSONAL_GITHUB_PAT", ""),
-        os.getenv("FORWARD_AUTH_SECRET", ""),
-        os.getenv("MOOMOO_LOGIN_PWD_MD5", ""),
-        os.getenv("MOOMOO_LOGIN_ACCOUNT", ""),
-    ]
-    for s in env_secrets:
-        if s and len(s) >= 4:
-            text = text.replace(s, "[REDACTED_SECRET]")
-
-    # 2. Bearer tokens
-    text = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9_\-\.]{8,}", r"\1[REDACTED_TOKEN]", text)
-
-    # 3. JWT string patterns (eyJ...)
-    text = re.sub(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*", "[REDACTED_JWT]", text)
-
-    # 4. JSON password / secret fields
-    text = re.sub(
-        r'(?i)("?(?:password|pwd|secret|api_key|token|pat|auth_token)"?\s*[:=]\s*["\'])(?:(?!\1).)+?(["\'])',
-        r"\1[REDACTED]\2",
-        text,
-    )
-
-    # 5. Key-value credentials (e.g. password=XYZ)
-    text = re.sub(r"(?i)(password|pwd|token|secret|pat)=[^&\s]+", r"\1=[REDACTED]", text)
-
-    # Strip ANSI escape codes
-    ansi_escape = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-    text = ansi_escape.sub("", text)
-
-    return text
 
 
 def detect_log_level(line: str) -> str:
@@ -224,9 +180,9 @@ def parse_iso_timestamp(value: str, param_name: str) -> Tuple[datetime, int]:
 
 
 def parse_rfc3339_timestamp(line: str) -> tuple[Optional[str], str]:
-    """Extracts leading RFC3339 timestamp prepended by Docker when timestamps=true."""
-    # Pattern: 2026-11-27T00:22:19.964681288Z <rest of line>
-    match = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s+(.*)$", line)
+    """Extracts leading RFC3339 timestamp prepended by Docker or persistent file handler."""
+    # Pattern: 2026-11-27T00:22:19.964681288Z <rest of line (including multiline tracebacks)>
+    match = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s+(.*)$", line, re.DOTALL)
     if match:
         return match.group(1), match.group(2)
     return None, line
@@ -315,51 +271,65 @@ def get_container_logs(
     if before and before.strip():
         _, before_ns = parse_iso_timestamp(before, "before")
 
-    docker_socket = BridgeConfig.DOCKER_SOCKET_PATH
-    if not os.path.exists(docker_socket):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Docker socket '{docker_socket}' is not accessible on host.",
-        )
+    stream_records: List[Dict[str, Any]] = []
+    log_source = "docker"
 
-    since_sec = int(start_dt.timestamp()) if start_dt else None
-    until_sec = int(end_dt.timestamp()) + 1
-    endpoint = _build_docker_logs_endpoint(target_container_name, since_sec, until_sec)
+    if target_container_name == "stock_mcp_bridge":
+        try:
+            persisted = read_persistent_log_records()
+            if persisted:
+                stream_records = persisted
+                log_source = "persistent"
+        except (OSError, PermissionError) as exc:
+            logger.warning("Failed to read persistent bridge logs; falling back to Docker API: %s", exc)
 
-    try:
-        conn = UnixSocketHTTPConnection(docker_socket)
-        conn.request("GET", endpoint)
-        res = conn.getresponse()
+    if log_source != "persistent":
+        docker_socket = BridgeConfig.DOCKER_SOCKET_PATH
+        if not os.path.exists(docker_socket):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Docker socket '{docker_socket}' is not accessible on host.",
+            )
 
-        if res.status == 404 and target_container_name == "stock_trading_dashboard":
-            conn.close()
+        since_sec = int(start_dt.timestamp()) if start_dt else None
+        until_sec = int(end_dt.timestamp()) + 1
+        endpoint = _build_docker_logs_endpoint(target_container_name, since_sec, until_sec)
+
+        try:
             conn = UnixSocketHTTPConnection(docker_socket)
-            target_container_name = "stock_trading_dashboard_beta"
-            endpoint = _build_docker_logs_endpoint(target_container_name, since_sec, until_sec)
             conn.request("GET", endpoint)
             res = conn.getresponse()
 
-        if res.status != 200:
-            err_body = res.read().decode("utf-8", errors="replace")
+            if res.status == 404 and target_container_name == "stock_trading_dashboard":
+                conn.close()
+                conn = UnixSocketHTTPConnection(docker_socket)
+                target_container_name = "stock_trading_dashboard_beta"
+                endpoint = _build_docker_logs_endpoint(target_container_name, since_sec, until_sec)
+                conn.request("GET", endpoint)
+                res = conn.getresponse()
+
+            if res.status != 200:
+                err_body = res.read().decode("utf-8", errors="replace")
+                conn.close()
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Docker Engine returned status {res.status} for container '{target_container_name}': {err_body}",
+                )
+
+            raw_data = res.read()
             conn.close()
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Failed to read logs from Docker API: %s", e)
             raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Docker Engine returned status {res.status} for container '{target_container_name}': {err_body}",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to communicate with Docker Engine API: {str(e)}",
             )
 
-        raw_data = res.read()
-        conn.close()
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Failed to read logs from Docker API: %s", e)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to communicate with Docker Engine API: {str(e)}",
-        )
+        stream_records = demux_docker_stream(raw_data)
 
-    # Demux frames and apply all filters server-side before slicing by limit
-    stream_records = demux_docker_stream(raw_data)
+    # Apply all filters server-side before slicing by limit
 
     norm_level = level.strip().upper()
     search_keyword = search.strip().lower() if search and search.strip() else None
@@ -433,6 +403,7 @@ def get_container_logs(
     return {
         "container": target_container_name,
         "service_id": norm_container,
+        "log_source": log_source,
         "total_lines": total_matching,
         "total_matching": total_matching,
         "returned_lines": len(sliced_logs),
