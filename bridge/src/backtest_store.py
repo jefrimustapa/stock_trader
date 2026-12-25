@@ -77,8 +77,8 @@ def _serialize_config(cfg: BacktestConfig, allow_fetch: bool, max_new_fetches: i
 def build_opend_fetcher(client: Any) -> Callable[[str, str, str, str], Dict[str, Any]]:
     """
     Adapt MoomooClient.get_history_kline() to BacktestKlineCache's fetcher contract.
-    Marks `is_complete=True` only when the call succeeds and returns fewer than
-    HISTORY_KLINE_PAGE_LIMIT bars so capped responses never poison fetch_log.
+    Requires explicit `is_complete=True`, `truncated` falsy, and fewer than
+    HISTORY_KLINE_PAGE_LIMIT bars before allowing fetch_log caching.
     """
 
     def _fetch(symbol: str, interval: str, start_date: str, end_date: str) -> Dict[str, Any]:
@@ -218,8 +218,8 @@ class BacktestRunStore:
         span_days = (
             datetime.fromisoformat(config.to_date).date() - datetime.fromisoformat(config.from_date).date()
         ).days
-        if span_days > MAX_DATE_RANGE_DAYS:
-            raise ValueError(f"Date range ({span_days} days) exceeds maximum allowed ({MAX_DATE_RANGE_DAYS} days)")
+        if span_days < 0 or span_days > MAX_DATE_RANGE_DAYS:
+            raise ValueError(f"Date range ({span_days} days) must be in [0, {MAX_DATE_RANGE_DAYS}] days")
         _assert_store_paths_distinct(self.source_db_path, self.cache_db_path, self.runs_db_path)
 
         run_id = f"bt-{uuid.uuid4().hex[:12]}"
@@ -345,6 +345,7 @@ class BacktestRunStore:
         except Exception as exc:
             logger.exception("Backtest run %s failed: %s", run_id, exc)
             finished_at = datetime.now(timezone.utc).isoformat()
+            safe_error = f"Backtest execution failed ({type(exc).__name__})"
             conn = self._connect()
             try:
                 with conn:
@@ -356,7 +357,7 @@ class BacktestRunStore:
                             finished_at = ?
                         WHERE run_id = ?
                         """,
-                        (str(exc), finished_at, run_id),
+                        (safe_error, finished_at, run_id),
                     )
             finally:
                 conn.close()
@@ -464,8 +465,9 @@ class BacktestRunStore:
         total_ranges = 0
         if self.cache_db_path.is_file():
             uri = f"{self.cache_db_path.resolve().as_uri()}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+            conn: Optional[sqlite3.Connection] = None
             try:
+                conn = sqlite3.connect(uri, uri=True, timeout=5.0)
                 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                 if "kline_bars" in tables:
                     total_bars = int(conn.execute("SELECT COUNT(*) FROM kline_bars").fetchone()[0])
@@ -474,7 +476,8 @@ class BacktestRunStore:
             except Exception as exc:
                 logger.warning("Failed to read backtest cache stats: %s", exc)
             finally:
-                conn.close()
+                if conn is not None:
+                    conn.close()
 
         cache_stats = {
             "cache_db_path": str(self.cache_db_path),

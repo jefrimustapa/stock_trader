@@ -1329,7 +1329,8 @@ class MoomooClient:
             all_candles = []
             page_req_key = None
             max_pages = 50
-            for _ in range(max_pages):
+            truncated = False
+            for page_idx in range(max_pages):
                 req_kwargs = {
                     "code": norm_sym,
                     "start": start_date,
@@ -1354,8 +1355,11 @@ class MoomooClient:
                             "opend_status": conn_status,
                             "symbol": norm_sym,
                             "candles": [],
+                            "is_complete": False,
+                            "truncated": False,
                             "error": str(data)
                         }
+                    truncated = True
                     break
 
                 if hasattr(data, "iterrows"):
@@ -1374,9 +1378,15 @@ class MoomooClient:
 
                 if not next_page_key:
                     break
+                if page_idx == max_pages - 1:
+                    truncated = True
                 page_req_key = next_page_key
 
-            candles = all_candles[-num:] if num > 0 else all_candles
+            if num > 0 and len(all_candles) > num:
+                truncated = True
+                candles = all_candles[-num:]
+            else:
+                candles = all_candles
 
             return {
                 "status": "OK",
@@ -1386,6 +1396,8 @@ class MoomooClient:
                 "interval": interval,
                 "candles": candles,
                 "count": len(candles),
+                "is_complete": not truncated,
+                "truncated": truncated,
                 "error": None
             }
         except Exception as e:

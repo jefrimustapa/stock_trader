@@ -78,6 +78,12 @@ def start_backtest_run(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(exc),
         ) from exc
+    except RuntimeError as exc:
+        logger.error("Backtest executor unavailable: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Backtest executor unavailable",
+        ) from exc
     except ValueError as exc:
         logger.error("Backtest configuration/store error: %s", exc)
         raise HTTPException(

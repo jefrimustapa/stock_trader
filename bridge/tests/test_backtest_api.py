@@ -172,6 +172,50 @@ class TestBacktestStoreAndApi(unittest.TestCase):
         self.assertEqual(res_err["status"], "ERROR")
         self.assertFalse(res_err["is_complete"])
 
+    def test_real_moomoo_client_get_history_kline_completeness_flags(self) -> None:
+        from bridge.src.moomoo_client import MoomooClient
+
+        class _FakeCtx:
+            def __init__(self, pages):
+                self._pages = list(pages)
+
+            def request_history_kline(self, **kwargs):
+                return self._pages.pop(0)
+
+        client = MoomooClient.__new__(MoomooClient)
+        client._connected = True
+        client.get_connection_status = lambda: "CONNECTED"
+
+        # Case 1: clean single page -> is_complete=True, truncated=False
+        client.get_quote_context = lambda: _FakeCtx(
+            [(0, [{"time": "2026-12-22 10:00:00", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}], None)]
+        )
+        ok_resp = client.get_history_kline("US.AAPL", interval="5m", num=100, start_date="2026-12-22", end_date="2026-12-22")
+        self.assertEqual(ok_resp["status"], "OK")
+        self.assertTrue(ok_resp["is_complete"])
+        self.assertFalse(ok_resp["truncated"])
+
+        # Case 2: mid-pagination failure after page 1 -> is_complete=False, truncated=True
+        client.get_quote_context = lambda: _FakeCtx(
+            [
+                (0, [{"time": "2026-12-22 10:00:00", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}], b"page2"),
+                (-1, "timeout", None),
+            ]
+        )
+        partial_resp = client.get_history_kline("US.AAPL", interval="5m", num=100, start_date="2026-12-22", end_date="2026-12-22")
+        self.assertEqual(partial_resp["status"], "OK")
+        self.assertFalse(partial_resp["is_complete"])
+        self.assertTrue(partial_resp["truncated"])
+        # Wired through build_opend_fetcher, partial response stays is_complete=False
+        adapted = build_opend_fetcher(client)
+        client.get_quote_context = lambda: _FakeCtx(
+            [
+                (0, [{"time": "2026-12-22 10:00:00", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}], b"page2"),
+                (-1, "timeout", None),
+            ]
+        )
+        self.assertFalse(adapted("US.AAPL", "5m", "2026-12-22", "2026-12-22")["is_complete"])
+
     def test_api_auth_validation_e2e_and_delete_conflict(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "agent_activity.sqlite"
