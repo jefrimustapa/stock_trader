@@ -100,9 +100,17 @@ export const getDanialDisplayState = (danial) => {
     return {
       chipLabel: scoreBadge,
       chipColor: hasMismatch ? 'warning' : 'success',
-      modalStatus: totalCount > 0 ? `PASSED ${passedCount}/${totalCount} CHECKS` : 'PASSED',
+      modalStatus: totalCount > 0
+        ? (hasMismatch ? `PARTIAL ${passedCount}/${totalCount} CHECKS` : `PASSED ${passedCount}/${totalCount} CHECKS`)
+        : 'PASSED',
       borderColor: sneatTokens.warning.main,
-      notes: danial.notes || (totalCount > 0 ? `Passed ${passedCount}/${totalCount} Danial Risk Audit checks.` : 'Passed Danial Risk Audit.'),
+      notes: danial.notes || (
+        totalCount > 0
+          ? (hasMismatch
+              ? `Partial ${passedCount}/${totalCount} Danial Risk Audit checks passed.`
+              : `Passed ${passedCount}/${totalCount} Danial Risk Audit checks.`)
+          : 'Passed Danial Risk Audit.'
+      ),
       emptyRowText: 'No individual rule check rows recorded.',
     };
   }
@@ -457,8 +465,8 @@ export const buildDeliberationSummary = (delib, mode = 'SWING', nawwarThreshold 
           : danial.passed === true
           ? 'success'
           : 'error',
-        scoreText: hasDanial && !danialSkipped && danial.passed === true
-          ? (danialTotal > 0 ? `${danialPassedCount}/${danialTotal}` : 'PASS')
+        scoreText: hasDanial && !danialSkipped && danial.passed === true && danialTotal > 0
+          ? `${danialPassedCount}/${danialTotal}`
           : '-',
       };
     })(),

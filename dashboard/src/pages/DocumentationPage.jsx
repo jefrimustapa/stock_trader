@@ -1082,7 +1082,7 @@ export const DOC_TOPICS = [
             [
               'Orders Blocked (HTTP 422 / 409 / 503)',
               'One of the Danial Risk Audit checks stopped the order (e.g., outside OpenD session hours, < $5 stock, > 5% daily loss, duplicate order ID, fee drag, or unverified equity).',
-              'Check the Logs page or Agents page for the exact rule code (RULE_1 through RULE_8) explaining why the safety gate triggered.',
+              'Check the Logs page or Agents page for the exact rule code (RULE_1 through RULE_8) or Danial Risk Audit check name explaining why the safety gate triggered.',
             ],
             [
               'API / Dashboard Shows 502 or Unavailable',

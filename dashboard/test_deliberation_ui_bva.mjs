@@ -102,6 +102,30 @@ assert.equal(
   'warning'
 );
 assert.equal(
+  getDanialDisplayState({
+    passed: true,
+    rule_checks: [
+      { rule: 'C1', passed: true },
+      { rule: 'C2', passed: false },
+    ],
+  }).modalStatus,
+  'PARTIAL 1/2 CHECKS'
+);
+assert.equal(
+  getDanialDisplayState({
+    passed: true,
+    rule_checks: [
+      { rule: 'C1', passed: true },
+      { rule: 'C2', passed: false },
+    ],
+  }).notes,
+  'Partial 1/2 Danial Risk Audit checks passed.'
+);
+assert.equal(
+  buildDeliberationSummary({ danial: { passed: true, rule_checks: [] } }).stagePills.find((s) => s.key === 'l3_danial')?.scoreText,
+  '-'
+);
+assert.equal(
   buildDeliberationSummary({ danial: { skipped: true, passed: true, rule_checks: [{ rule: 'C1', passed: true }] } }).stagePills.find((s) => s.key === 'l3_danial')?.scoreText,
   '-'
 );
