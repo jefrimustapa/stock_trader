@@ -20,12 +20,23 @@ const MOBILE_SCREENSHOT_PATH = process.env.MOBILE_SCREENSHOT_PATH || '/tmp/analy
 
   await page.waitForSelector('[data-testid="analytics-page"]', { timeout: 15000 });
 
-  // 1. Verify Filter Bar renders ABOVE KPI grid
+  // 1. Verify Filter Bar renders ABOVE KPI grid AND filter controls respect CardContent right padding
   const filterBox = await page.locator('[data-testid="analytics-filter-bar"]').boundingBox();
   const kpiBox = await page.locator('[data-testid="analytics-kpi-grid"]').boundingBox();
   assert.ok(filterBox && kpiBox, 'Expected filter bar and KPI grid to be visible');
   assert.ok(filterBox.y < kpiBox.y, `Expected Filter Bar (y=${filterBox.y}) above KPI grid (y=${kpiBox.y})`);
-  console.log('[E2E] Filter bar above KPI grid verified.');
+  const paddingCheck = await page.evaluate(() => {
+    const card = document.querySelector('[data-testid="analytics-filter-bar"]');
+    const content = card.querySelector('.MuiCardContent-root');
+    const padRight = parseFloat(getComputedStyle(content).paddingRight) || 0;
+    const maxRight = content.getBoundingClientRect().right - padRight + 1;
+    const sideRight = document.querySelector('[data-testid="filter-side-select"]').closest('.MuiFormControl-root').getBoundingClientRect().right;
+    const exitRight = document.querySelector('[data-testid="filter-exit-trigger-select"]').closest('.MuiFormControl-root').getBoundingClientRect().right;
+    return { maxRight, sideRight, exitRight, padRight };
+  });
+  assert.ok(paddingCheck.sideRight <= paddingCheck.maxRight, `Side filter overflows CardContent padding (${paddingCheck.sideRight} > ${paddingCheck.maxRight})`);
+  assert.ok(paddingCheck.exitRight <= paddingCheck.maxRight, `Exit Trigger filter overflows CardContent padding (${paddingCheck.exitRight} > ${paddingCheck.maxRight})`);
+  console.log(`[E2E] Filter bar above KPI grid & right padding verified (pad=${paddingCheck.padRight}px).`);
 
   // 2. Verify all 6 KPI cards & Live Snapshot label render
   const kpiIds = [

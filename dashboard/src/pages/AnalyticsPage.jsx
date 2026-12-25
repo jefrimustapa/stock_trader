@@ -619,108 +619,106 @@ export function AnalyticsPage() {
               </Stack>
             </Box>
 
-            <Grid container spacing={2}>
-              <Grid item xs={12} md={4}>
-                <Autocomplete
-                  multiple
-                  size="small"
-                  options={availableSymbols}
-                  value={selectedSymbols}
-                  onChange={(_, val) => setSelectedSymbols(val)}
-                  limitTags={2}
-                  renderInput={(params) => (
-                    <TextField
-                      {...params}
-                      label="Symbols (e.g. US.JAN, US.SMA)"
-                      placeholder="All symbols"
-                    />
-                  )}
-                />
-              </Grid>
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: {
+                  xs: '1fr',
+                  sm: 'repeat(2, minmax(0, 1fr))',
+                  md: 'repeat(3, minmax(0, 1fr))',
+                },
+                gap: 2,
+              }}
+            >
+              <Autocomplete
+                multiple
+                size="small"
+                options={availableSymbols}
+                value={selectedSymbols}
+                onChange={(_, val) => setSelectedSymbols(val)}
+                limitTags={2}
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    label="Symbols (e.g. US.JAN, US.SMA)"
+                    placeholder="All symbols"
+                  />
+                )}
+              />
 
-              <Grid item xs={6} sm={4} md={4}>
-                <FormControl fullWidth size="small">
-                  <InputLabel>Mode</InputLabel>
-                  <Select
-                    value={modeFilter}
-                    label="Mode"
-                    onChange={(e) => setModeFilter(e.target.value)}
-                    data-testid="filter-mode-select"
-                  >
-                    <MenuItem value="ALL">All Modes</MenuItem>
-                    <MenuItem value="DAY">DAY</MenuItem>
-                    <MenuItem value="SWING">SWING</MenuItem>
-                  </Select>
-                </FormControl>
-              </Grid>
+              <FormControl fullWidth size="small">
+                <InputLabel>Mode</InputLabel>
+                <Select
+                  value={modeFilter}
+                  label="Mode"
+                  onChange={(e) => setModeFilter(e.target.value)}
+                  data-testid="filter-mode-select"
+                >
+                  <MenuItem value="ALL">All Modes</MenuItem>
+                  <MenuItem value="DAY">DAY</MenuItem>
+                  <MenuItem value="SWING">SWING</MenuItem>
+                </Select>
+              </FormControl>
 
-              <Grid item xs={6} sm={4} md={4}>
-                <FormControl fullWidth size="small">
-                  <InputLabel>Side</InputLabel>
-                  <Select
-                    value={sideFilter}
-                    label="Side"
-                    onChange={(e) => setSideFilter(e.target.value)}
-                    data-testid="filter-side-select"
-                  >
-                    <MenuItem value="ALL">All Sides</MenuItem>
-                    <MenuItem value="LONG">LONG</MenuItem>
-                    <MenuItem value="SHORT">SHORT</MenuItem>
-                  </Select>
-                </FormControl>
-              </Grid>
+              <FormControl fullWidth size="small">
+                <InputLabel>Side</InputLabel>
+                <Select
+                  value={sideFilter}
+                  label="Side"
+                  onChange={(e) => setSideFilter(e.target.value)}
+                  data-testid="filter-side-select"
+                >
+                  <MenuItem value="ALL">All Sides</MenuItem>
+                  <MenuItem value="LONG">LONG</MenuItem>
+                  <MenuItem value="SHORT">SHORT</MenuItem>
+                </Select>
+              </FormControl>
 
-              <Grid item xs={6} sm={4} md={4}>
-                <FormControl fullWidth size="small">
-                  <InputLabel>Order Source</InputLabel>
-                  <Select
-                    value={sourceFilter}
-                    label="Order Source"
-                    onChange={(e) => setSourceFilter(e.target.value)}
-                    data-testid="filter-source-select"
-                  >
-                    <MenuItem value="ALL">All Sources</MenuItem>
-                    <MenuItem value="AUTOMATED">Automated System</MenuItem>
-                    <MenuItem value="MANUAL">Manual Moomoo</MenuItem>
-                  </Select>
-                </FormControl>
-              </Grid>
+              <FormControl fullWidth size="small">
+                <InputLabel>Order Source</InputLabel>
+                <Select
+                  value={sourceFilter}
+                  label="Order Source"
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  data-testid="filter-source-select"
+                >
+                  <MenuItem value="ALL">All Sources</MenuItem>
+                  <MenuItem value="AUTOMATED">Automated System</MenuItem>
+                  <MenuItem value="MANUAL">Manual Moomoo</MenuItem>
+                </Select>
+              </FormControl>
 
-              <Grid item xs={6} sm={4} md={4}>
-                <FormControl fullWidth size="small">
-                  <InputLabel>Outcome</InputLabel>
-                  <Select
-                    value={outcomeFilter}
-                    label="Outcome"
-                    onChange={(e) => setOutcomeFilter(e.target.value)}
-                    data-testid="filter-outcome-select"
-                  >
-                    <MenuItem value="ALL">All Trades</MenuItem>
-                    <MenuItem value="WINNERS">Winners Only</MenuItem>
-                    <MenuItem value="LOSERS">Losers Only</MenuItem>
-                  </Select>
-                </FormControl>
-              </Grid>
+              <FormControl fullWidth size="small">
+                <InputLabel>Outcome</InputLabel>
+                <Select
+                  value={outcomeFilter}
+                  label="Outcome"
+                  onChange={(e) => setOutcomeFilter(e.target.value)}
+                  data-testid="filter-outcome-select"
+                >
+                  <MenuItem value="ALL">All Trades</MenuItem>
+                  <MenuItem value="WINNERS">Winners Only</MenuItem>
+                  <MenuItem value="LOSERS">Losers Only</MenuItem>
+                </Select>
+              </FormControl>
 
-              <Grid item xs={12} sm={4} md={4}>
-                <FormControl fullWidth size="small">
-                  <InputLabel>Exit Trigger</InputLabel>
-                  <Select
-                    value={exitTriggerFilter}
-                    label="Exit Trigger"
-                    onChange={(e) => setExitTriggerFilter(e.target.value)}
-                    data-testid="filter-exit-trigger-select"
-                  >
-                    <MenuItem value="ALL">All Exit Triggers</MenuItem>
-                    {availableExitTriggers.map((trig) => (
-                      <MenuItem key={trig} value={trig}>
-                        {trig}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-              </Grid>
-            </Grid>
+              <FormControl fullWidth size="small">
+                <InputLabel>Exit Trigger</InputLabel>
+                <Select
+                  value={exitTriggerFilter}
+                  label="Exit Trigger"
+                  onChange={(e) => setExitTriggerFilter(e.target.value)}
+                  data-testid="filter-exit-trigger-select"
+                >
+                  <MenuItem value="ALL">All Exit Triggers</MenuItem>
+                  {availableExitTriggers.map((trig) => (
+                    <MenuItem key={trig} value={trig}>
+                      {trig}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Box>
           </Stack>
         </CardContent>
       </Card>
