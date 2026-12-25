@@ -32,12 +32,10 @@ import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import DataUsageIcon from '@mui/icons-material/DataUsage';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
-import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
 import { getMoomooTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
 import { formatDurationMmSs, formatIntervalLabel } from '../utils/timeFormat';
 import {
-  formatMarketStatusLabel,
   normalizeDroppedReasons,
   toFiniteNumber,
 } from '../utils/l0Helpers';
@@ -119,8 +117,6 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
     ? watchlist
     : (Array.isArray(watchlist.watchlist) ? watchlist.watchlist : (watchlist.items || []));
 
-  const marketInfo = formatMarketStatusLabel(watchlist.market_status);
-  const isLive = Boolean(watchlist.is_live);
   const dataSource = String(watchlist.source || '').trim().toUpperCase();
   const warningText = String(watchlist.warning || '').trim();
   const showWarningBanner = dataSource === 'OPEND_UNAVAILABLE' || Boolean(warningText);
@@ -250,8 +246,6 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   const tradingMode = String(dataPayload?.watchlist?.trading_mode || activeConfig?.trading_mode || dataPayload?.trading_mode || 'DAY').toUpperCase();
   const isSwingMode = tradingMode === 'SWING';
 
-  const marketColor = tokens[marketInfo.color] || tokens.secondary;
-
   const handleKpiClick = (lane) => {
     if (activeTab === 'watchlist') {
       setLaneFilter((prev) => (prev === lane && lane !== 'ALL' ? 'ALL' : lane));
@@ -302,32 +296,6 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
               L0: Stock Screening &amp; Dual-Lane Watchlist
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.75, mt: 0.5 }}>
-              <Chip
-                data-testid="l0-market-status-badge"
-                size="small"
-                icon={<FiberManualRecordIcon sx={{ fontSize: '9px !important' }} />}
-                label={`${marketInfo.raw} (${marketInfo.label})`}
-                sx={{
-                  height: 21,
-                  fontSize: '0.68rem',
-                  fontWeight: 700,
-                  backgroundColor: marketColor.soft,
-                  color: marketColor.main,
-                }}
-              />
-              {isLive && (
-                <Chip
-                  size="small"
-                  label="LIVE"
-                  sx={{
-                    height: 21,
-                    fontSize: '0.65rem',
-                    fontWeight: 800,
-                    backgroundColor: tokens.success.soft,
-                    color: tokens.success.main,
-                  }}
-                />
-              )}
               <Chip
                 size="small"
                 label={`Mode: ${tradingMode}`}

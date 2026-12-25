@@ -162,10 +162,9 @@ function setupRoutes(page) {
     const headerText = await page.locator('#page-l0 > .MuiBox-root').first().innerText();
     assert.ok(headerText.includes('L0: Stock Screening'), 'Header should be first direct .MuiBox-root child');
 
-    // Market status PRE_POST label (not Closed)
-    const badgeText = await page.locator('[data-testid="l0-market-status-badge"]').innerText();
-    assert.ok(badgeText.includes('Pre/Post'), `Expected Pre/Post badge, got: ${badgeText}`);
-    assert.ok(!badgeText.includes('Closed'), `PRE_POST must not label Closed: ${badgeText}`);
+    // Redundant market status / LIVE badges removed from L0 header (shown in global topbar)
+    assert.strictEqual(await page.locator('[data-testid="l0-market-status-badge"]').count(), 0, 'Redundant PRE_POST badge should be removed');
+    assert.ok(!headerText.includes('PRE_POST'), `Header should not repeat PRE_POST: ${headerText}`);
 
     // Warning banner visible
     const warnVisible = await page.locator('#alert-l0-warning').isVisible();
