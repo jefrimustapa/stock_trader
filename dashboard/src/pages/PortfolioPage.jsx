@@ -1839,16 +1839,21 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     <TableRow>
                       <TableCell sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>SYMBOL</TableCell>
                       <TableCell align="right" sx={{ fontWeight: 700 }}>QTY</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 68 }}>BUY PRICE</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 92 }}>BUY MKT PRICE (SNAPSHOT)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 68 }}>SELL PRICE</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 92 }}>SELL MKT PRICE (SNAPSHOT)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 74 }}>GROSS P&amp;L ($)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 58 }}>FEES ($)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 70 }}>NET P&amp;L ($)</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 76 }}>NET RETURN (%)</TableCell>
-                      <TableCell sx={{ fontWeight: 700, maxWidth: 72 }}>HOLD DURATION</TableCell>
-                      <TableCell sx={{ fontWeight: 700, maxWidth: 118 }}>EXIT DATE</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>
+                        <Box component="span" sx={{ display: 'block' }}>BUY PRICE</Box>
+                        <Box component="span" sx={{ display: 'block', fontSize: '0.58rem', color: 'text.disabled', fontWeight: 600 }}>/ BUY MKT PRICE (SNAPSHOT)</Box>
+                      </TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>
+                        <Box component="span" sx={{ display: 'block' }}>SELL PRICE</Box>
+                        <Box component="span" sx={{ display: 'block', fontSize: '0.58rem', color: 'text.disabled', fontWeight: 600 }}>/ SELL MKT PRICE (SNAPSHOT)</Box>
+                      </TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>GROSS P&amp;L ($)</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>FEES ($)</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>NET P&amp;L ($ / %)</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>
+                        <Box component="span" sx={{ display: 'block' }}>EXIT DATE</Box>
+                        <Box component="span" sx={{ display: 'block', fontSize: '0.58rem', color: 'text.disabled', fontWeight: 600 }}>/ HOLD DURATION</Box>
+                      </TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>ACTION THESIS</TableCell>
                     </TableRow>
                   </TableHead>
@@ -1873,20 +1878,30 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                             {safeNumber(trade.quantity, 0).toLocaleString('en-US')}
                           </TableCell>
                           <TableCell align="right" sx={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-                            {isValidNumber(trade.buy_price)
-                              ? formatPortfolioCurrency(trade.buy_price)
-                              : '-'}
+                            <Tooltip title="Fill price / Market snapshot price at buy" arrow>
+                              <Box component="span">
+                                <Box component="span" sx={{ fontWeight: 600 }}>
+                                  {isValidNumber(trade.buy_price) ? formatPortfolioCurrency(trade.buy_price) : '-'}
+                                </Box>
+                                <Box component="span" sx={{ color: 'text.disabled', mx: 0.4 }}>/</Box>
+                                <Box component="span" sx={{ color: 'text.secondary', fontSize: '0.68rem' }}>
+                                  {formatMarketPrice(trade.buy_market_price)}
+                                </Box>
+                              </Box>
+                            </Tooltip>
                           </TableCell>
-                          <TableCell align="right" sx={{ fontFamily: 'monospace', color: 'text.secondary', whiteSpace: 'nowrap' }}>
-                            {formatMarketPrice(trade.buy_market_price)}
-                          </TableCell>
-                          <TableCell align="right" sx={{ fontFamily: 'monospace', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                            {isValidNumber(trade.sell_price)
-                              ? formatPortfolioCurrency(trade.sell_price)
-                              : '-'}
-                          </TableCell>
-                          <TableCell align="right" sx={{ fontFamily: 'monospace', color: 'text.secondary', whiteSpace: 'nowrap' }}>
-                            {formatMarketPrice(trade.sell_market_price)}
+                          <TableCell align="right" sx={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                            <Tooltip title="Fill price / Market snapshot price at sell" arrow>
+                              <Box component="span">
+                                <Box component="span" sx={{ fontWeight: 600 }}>
+                                  {isValidNumber(trade.sell_price) ? formatPortfolioCurrency(trade.sell_price) : '-'}
+                                </Box>
+                                <Box component="span" sx={{ color: 'text.disabled', mx: 0.4 }}>/</Box>
+                                <Box component="span" sx={{ color: 'text.secondary', fontSize: '0.68rem' }}>
+                                  {formatMarketPrice(trade.sell_market_price)}
+                                </Box>
+                              </Box>
+                            </Tooltip>
                           </TableCell>
                           <TableCell align="right" sx={{ fontFamily: 'monospace', whiteSpace: 'nowrap', color: isGrossGain ? sneatTokens.success.main : sneatTokens.error.main }}>
                             {formatPortfolioCurrency(grossPnl, true)}
@@ -1895,38 +1910,38 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                             -{formatPortfolioCurrency(feesUsd)}
                           </TableCell>
                           <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                            <Chip
-                              label={formatPortfolioCurrency(netPnl, true)}
-                              size="small"
-                              sx={{
-                                fontWeight: 700,
-                                fontSize: '0.72rem',
-                                fontVariantNumeric: 'tabular-nums',
-                                bgcolor: isNetGain ? sneatTokens.success.soft : sneatTokens.error.soft,
-                                color: isNetGain ? sneatTokens.success.main : sneatTokens.error.main,
-                              }}
-                            />
+                            <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+                              <Chip
+                                label={formatPortfolioCurrency(netPnl, true)}
+                                size="small"
+                                sx={{
+                                  fontWeight: 700,
+                                  fontSize: '0.72rem',
+                                  height: 21,
+                                  fontVariantNumeric: 'tabular-nums',
+                                  bgcolor: isNetGain ? sneatTokens.success.soft : sneatTokens.error.soft,
+                                  color: isNetGain ? sneatTokens.success.main : sneatTokens.error.main,
+                                }}
+                              />
+                              <Typography
+                                variant="caption"
+                                sx={{
+                                  fontWeight: 700,
+                                  fontSize: '0.72rem',
+                                  fontVariantNumeric: 'tabular-nums',
+                                  color: isNetGain ? sneatTokens.success.main : sneatTokens.error.main,
+                                }}
+                              >
+                                {formatPortfolioPct(netPct, true)}
+                              </Typography>
+                            </Box>
                           </TableCell>
-                          <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                            <Typography
-                              variant="body2"
-                              sx={{
-                                fontWeight: 700,
-                                fontSize: '0.75rem',
-                                fontVariantNumeric: 'tabular-nums',
-                                color: isNetGain ? sneatTokens.success.main : sneatTokens.error.main,
-                              }}
-                            >
-                              {formatPortfolioPct(netPct, true)}
-                            </Typography>
+                          <TableCell sx={{ fontSize: '0.72rem', color: 'text.secondary', whiteSpace: 'nowrap' }}>
+                            <Box component="span">{formatDateTime(trade.exit_date)}</Box>
+                            <Box component="span" sx={{ color: 'text.disabled', mx: 0.5 }}>/</Box>
+                            <Box component="span" sx={{ fontWeight: 600, color: 'text.primary' }}>{trade.hold_duration || '-'}</Box>
                           </TableCell>
-                          <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary', whiteSpace: 'nowrap' }}>
-                            {trade.hold_duration || '-'}
-                          </TableCell>
-                          <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary', whiteSpace: 'nowrap' }}>
-                            {formatDateTime(trade.exit_date)}
-                          </TableCell>
-                          <TableCell sx={{ maxWidth: 185 }}>
+                          <TableCell sx={{ maxWidth: 230 }}>
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                               <Tooltip title={trade.thesis || 'Closed Trade'}>
                                 <Typography
@@ -1937,7 +1952,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
                                     whiteSpace: 'nowrap',
-                                    maxWidth: 145,
+                                    maxWidth: 190,
                                     color: 'text.primary',
                                   }}
                                 >
