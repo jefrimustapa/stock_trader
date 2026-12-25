@@ -307,7 +307,7 @@ const assert = require('assert');
   assert.strictEqual(tabParsed.tab, 'ledger');
   assert.strictEqual(tabParsed.searchQuery, 'MSFT');
   assert.strictEqual(parseAnalyticsHashParams('#/analytics?tab=invalid').tab, 'overview');
-  assert.strictEqual(countActiveAnalyticsFilters({ searchQuery: 'MSFT' }), 1);
+  assert.strictEqual(countActiveAnalyticsFilters({ searchQuery: 'MSFT' }), 0);
 
   console.log('ALL P/L ANALYTICS BVA TESTS PASSED!');
 })();

@@ -148,8 +148,8 @@ function EquityCurveChart({ data, isDark }) {
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
-        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: tokens.primary.main },
+        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: tokens.primary.main },
       },
       rightPriceScale: {
         borderVisible: false,
@@ -346,7 +346,7 @@ function PeriodPnlBarChart({ series, isDark, isMonthly = false, onSelectDate }) 
     if (!el || !series || series.length === 0) return undefined;
 
     const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
-    const isMonthly = series.some((s) => String(s.period).length === 7);
+    const derivedIsMonthly = isMonthly || series.some((s) => String(s.period).length === 7);
 
     const normalized = series
       .map((item) => {
@@ -383,8 +383,8 @@ function PeriodPnlBarChart({ series, isDark, isMonthly = false, onSelectDate }) 
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
-        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: tokens.primary.main },
+        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: tokens.primary.main },
       },
       rightPriceScale: {
         borderVisible: false,
@@ -401,7 +401,7 @@ function PeriodPnlBarChart({ series, isDark, isMonthly = false, onSelectDate }) 
           return d.toLocaleDateString('en-US', {
             timeZone: 'UTC',
             month: 'short',
-            ...(isMonthly ? { year: 'numeric' } : { day: 'numeric' }),
+            ...(derivedIsMonthly ? { year: 'numeric' } : { day: 'numeric' }),
           });
         },
       },
@@ -594,8 +594,8 @@ function DrawdownCurveChart({ data, isDark }) {
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
-        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: tokens.primary.main },
+        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: tokens.primary.main },
       },
       rightPriceScale: {
         borderVisible: false,
@@ -829,7 +829,18 @@ function TradeDetailDrawer({ trade, open, onClose, tokens }) {
   const borrowed = Number(trade.borrowed_amount);
   const hasBorrowed = Number.isFinite(borrowed) && borrowed > 0;
   const fees = Number.isFinite(Number(trade.fees_usd)) ? Number(trade.fees_usd) : 0;
-  const rationaleText = trade.trade_rationale || trade.executive_summary || trade.thesis || '';
+  const thesisObj =
+    trade.thesis_detail && typeof trade.thesis_detail === 'object' && !Array.isArray(trade.thesis_detail)
+      ? trade.thesis_detail
+      : null;
+  const rationaleText =
+    trade.trade_rationale ||
+    trade.executive_summary ||
+    trade.thesis ||
+    thesisObj?.trade_rationale ||
+    thesisObj?.executive_summary ||
+    thesisObj?.thesis ||
+    '';
 
   return (
     <Drawer
@@ -938,8 +949,8 @@ function TradeDetailDrawer({ trade, open, onClose, tokens }) {
         <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', lineHeight: 1.55, color: rationaleText ? 'text.primary' : 'text.secondary' }}>
           {rationaleText || 'No rationale recorded for this trade.'}
         </Typography>
-        {trade.thesis_detail && typeof trade.thesis_detail === 'object' && (() => {
-          const extraEntries = Object.entries(trade.thesis_detail)
+        {thesisObj && (() => {
+          const extraEntries = Object.entries(thesisObj)
             .filter(([k]) => !['trade_rationale', 'executive_summary', 'thesis'].includes(k))
             .slice(0, 8);
           if (extraEntries.length === 0) return null;
@@ -1113,9 +1124,8 @@ export function AnalyticsPage() {
         outcome: outcomeFilter,
         side: sideFilter,
         exitTrigger: exitTriggerFilter,
-        searchQuery,
       }),
-    [datePreset, selectedSymbols, modeFilter, sourceFilter, outcomeFilter, sideFilter, exitTriggerFilter, searchQuery]
+    [datePreset, selectedSymbols, modeFilter, sourceFilter, outcomeFilter, sideFilter, exitTriggerFilter]
   );
 
   const filteredTrades = useMemo(
@@ -1207,7 +1217,7 @@ export function AnalyticsPage() {
   };
 
   const handleExportCsv = () => {
-    const csv = tradesToCsv(sortedTrades);
+    const csv = tradesToCsv(activeTab === 'ledger' ? sortedTrades : sortTrades(filteredTrades, sortBy, sortDir));
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2003,7 +2013,7 @@ export function AnalyticsPage() {
                 <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
                   <Box>
                     <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                      Detailed Trade Ledger ({sortedTrades.length})
+                      Detailed Trade Ledger ({searchQuery.trim() ? `${sortedTrades.length} of ${filteredTrades.length}` : sortedTrades.length})
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
                       Click any row to inspect execution details, slippage, order IDs, and rationale

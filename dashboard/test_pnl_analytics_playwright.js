@@ -131,9 +131,11 @@ const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR || '/tmp';
     await page.waitForSelector('[data-testid="trade-detail-drawer"]', { state: 'hidden', timeout: 5000 });
     console.log('[E2E] Trade Detail Drawer open/content/close verified.');
 
-    // 6. Verify Retrospective deep-link route loads cleanly
+    // 6. Verify Retrospective deep-link route loads cleanly and renders content
     await page.goto(`${BASE_ORIGIN}/#/retrospective?date=2026-12-24`, { waitUntil: 'networkidle', timeout: 20000 });
-    await page.waitForTimeout(1000);
+    await page.waitForFunction(() => !document.querySelector('.MuiCircularProgress-root'), { timeout: 15000 });
+    const retroText = await page.innerText('body');
+    assert.ok(retroText.toLowerCase().includes('retrospective'), 'Expected Retrospective page heading');
     console.log('[E2E] Retrospective deep-link route verified.');
 
     // 7. Return to analytics overview for mobile screenshot

@@ -290,8 +290,10 @@ export function buildEquityCurve(trades = []) {
   if (!Array.isArray(trades) || trades.length === 0) return [];
 
   const sorted = [...trades].sort((a, b) => {
-    const ta = new Date(a?.exit_date || a?.entry_date || 0).getTime();
-    const tb = new Date(b?.exit_date || b?.entry_date || 0).getTime();
+    const rawA = new Date(a?.exit_date || a?.entry_date || 0).getTime();
+    const rawB = new Date(b?.exit_date || b?.entry_date || 0).getTime();
+    const ta = Number.isFinite(rawA) ? rawA : 0;
+    const tb = Number.isFinite(rawB) ? rawB : 0;
     if (ta !== tb) return ta - tb;
     return String(a?.id || '').localeCompare(String(b?.id || ''));
   });
@@ -653,7 +655,6 @@ export function countActiveAnalyticsFilters(filters = {}) {
   if (String(filters.side || 'ALL').trim().toUpperCase() !== 'ALL') count += 1;
   const exitTrigger = String(filters.exitTrigger || 'ALL').trim();
   if (exitTrigger && exitTrigger.toUpperCase() !== 'ALL') count += 1;
-  if (String(filters.searchQuery || '').trim()) count += 1;
   return count;
 }
 
@@ -705,8 +706,10 @@ export function computeExtendedMetrics(trades = []) {
   }
 
   const sorted = [...trades].sort((a, b) => {
-    const ta = new Date(a?.exit_date || a?.entry_date || 0).getTime();
-    const tb = new Date(b?.exit_date || b?.entry_date || 0).getTime();
+    const rawA = new Date(a?.exit_date || a?.entry_date || 0).getTime();
+    const rawB = new Date(b?.exit_date || b?.entry_date || 0).getTime();
+    const ta = Number.isFinite(rawA) ? rawA : 0;
+    const tb = Number.isFinite(rawB) ? rawB : 0;
     if (ta !== tb) return ta - tb;
     return String(a?.id || '').localeCompare(String(b?.id || ''));
   });
