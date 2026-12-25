@@ -289,6 +289,7 @@ export function KlineDrawer({ open, onClose, stock }) {
         textColor: tokens.surface.textSecondary,
         fontSize: 12,
         fontFamily: "'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+        attributionLogo: false,
       },
       grid: {
         vertLines: {

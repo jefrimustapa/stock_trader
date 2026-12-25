@@ -34,7 +34,7 @@ import FilterAltOffIcon from '@mui/icons-material/FilterAltOff';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
-import { createChart, AreaSeries, ColorType, CrosshairMode, LineStyle } from 'lightweight-charts';
+import { createChart, AreaSeries, HistogramSeries, ColorType, CrosshairMode, LineStyle } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens, sneatTokens } from '../theme';
 import SegmentedTabs from '../components/SegmentedTabs';
@@ -326,6 +326,152 @@ function EquityCurveChart({ data, isDark }) {
 }
 
 function PeriodPnlBarChart({ series, isDark }) {
+  const containerRef = useRef(null);
+  const chartRef = useRef(null);
+  const [tooltip, setTooltip] = useState(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !series || series.length === 0) return undefined;
+
+    const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
+    const isMonthly = series.some((s) => String(s.period).length === 7);
+
+    const normalized = series
+      .map((item) => {
+        const raw = String(item.period || '').trim();
+        const timeStr = raw.length === 7 ? `${raw}-01` : raw;
+        const ms = Date.parse(`${timeStr}T00:00:00Z`);
+        if (Number.isNaN(ms)) return null;
+        return {
+          ...item,
+          timeStr,
+          time: Math.floor(ms / 1000),
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.time - b.time);
+
+    if (normalized.length === 0) return undefined;
+    const byTime = new Map(normalized.map((d) => [d.time, d]));
+
+    const chart = createChart(el, {
+      width: el.clientWidth || 500,
+      height: 260,
+      layout: {
+        background: { type: ColorType.Solid, color: 'transparent' },
+        textColor: tokens.surface.textSecondary,
+        attributionLogo: false,
+      },
+      localization: {
+        priceFormatter: (price) => formatUsd(price, false),
+      },
+      grid: {
+        vertLines: { color: isDark ? 'rgba(42, 45, 53, 0.55)' : 'rgba(229, 231, 235, 0.7)' },
+        horzLines: { color: isDark ? 'rgba(42, 45, 53, 0.55)' : 'rgba(229, 231, 235, 0.7)' },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+        horzLine: { color: 'rgba(255, 107, 0, 0.65)', labelBackgroundColor: '#FF6B00' },
+      },
+      rightPriceScale: {
+        borderVisible: false,
+        scaleMargins: { top: 0.14, bottom: 0.14 },
+        minimumWidth: 74,
+      },
+      timeScale: {
+        borderVisible: false,
+        timeVisible: false,
+        rightOffset: 1,
+        tickMarkFormatter: (ts) => {
+          const d = new Date(Number(ts) * 1000);
+          if (Number.isNaN(d.getTime())) return '';
+          return d.toLocaleDateString('en-US', {
+            timeZone: 'UTC',
+            month: 'short',
+            ...(isMonthly ? { year: 'numeric' } : { day: 'numeric' }),
+          });
+        },
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        axisPressedMouseMove: { time: true, price: true },
+        axisDoubleClickReset: { time: true, price: true },
+        mouseWheel: true,
+        pinch: true,
+      },
+    });
+    chartRef.current = chart;
+
+    const hist = chart.addSeries(HistogramSeries, {
+      base: 0,
+      lastValueVisible: false,
+      priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+    });
+
+    hist.createPriceLine({
+      price: 0,
+      color: isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(17, 24, 39, 0.28)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: false,
+      title: '',
+    });
+
+    hist.setData(
+      normalized.map((item) => ({
+        time: item.time,
+        value: item.pnl,
+        color: item.pnl >= 0 ? tokens.success.main : tokens.error.main,
+      }))
+    );
+    chart.timeScale().fitContent();
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param || !param.point || param.time === undefined || param.point.x < 0 || param.point.y < 0) {
+        setTooltip(null);
+        return;
+      }
+      const meta = byTime.get(param.time);
+      if (!meta) {
+        setTooltip(null);
+        return;
+      }
+      setTooltip({
+        x: param.point.x,
+        y: param.point.y,
+        width: el.clientWidth || 500,
+        period: meta.period,
+        pnl: meta.pnl,
+        tradesCount: meta.tradesCount,
+        wins: meta.wins,
+        losses: meta.losses,
+      });
+    });
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0) {
+          chart.applyOptions({ width: entry.contentRect.width });
+        }
+      }
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      chart.remove();
+      chartRef.current = null;
+      setTooltip(null);
+    };
+  }, [series, isDark]);
+
   if (!series || series.length === 0) {
     return (
       <Box sx={{ height: 260, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -336,84 +482,63 @@ function PeriodPnlBarChart({ series, isDark }) {
     );
   }
 
-  const maxAbs = Math.max(1, ...series.map((s) => Math.abs(s.pnl)));
-  const chartHeight = 220;
-  const zeroY = chartHeight / 2;
-  const barMaxHeight = chartHeight / 2 - 18;
-  const visible = series.slice(-24);
-
   const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
+  const tipLeft = tooltip ? Math.min(Math.max(8, tooltip.x + 14), Math.max(8, tooltip.width - 190)) : 0;
+  const tipTop = tooltip ? Math.max(8, tooltip.y - 68) : 0;
+
   return (
-    <Box sx={{ width: '100%', height: 260, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-      <Box
-        sx={{
-          position: 'relative',
-          height: chartHeight,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '4px',
-          px: 1,
-          borderBottom: `1px solid ${tokens.surface.border}`,
-        }}
-      >
+    <Box sx={{ position: 'relative', width: '100%' }}>
+      <Box ref={containerRef} sx={{ width: '100%', height: 260 }} />
+      {tooltip && (
         <Box
           sx={{
             position: 'absolute',
-            left: 0,
-            right: 0,
-            top: `${zeroY}px`,
-            borderTop: `1px dashed ${isDark ? 'rgba(255,255,255,0.2)' : 'rgba(67,89,113,0.25)'}`,
+            left: tipLeft,
+            top: tipTop,
             pointerEvents: 'none',
+            zIndex: 10,
+            bgcolor: tokens.surface.elevated,
+            border: `1px solid ${tokens.surface.border}`,
+            borderRadius: 1.5,
+            px: 1.25,
+            py: 0.75,
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
           }}
-        />
-        {visible.map((item) => {
-          const isPos = item.pnl >= 0;
-          const h = Math.max(3, Math.round((Math.abs(item.pnl) / maxAbs) * barMaxHeight));
-          const color = isPos ? tokens.success.main : tokens.error.main;
-          return (
-            <Tooltip
-              key={item.period}
-              title={`${item.period}: ${formatUsd(item.pnl, true)} (${item.tradesCount} trades, ${item.wins}W/${item.losses}L)`}
-              arrow
-            >
-              <Box
-                sx={{
-                  flex: 1,
-                  minWidth: 8,
-                  height: chartHeight,
-                  position: 'relative',
-                  cursor: 'pointer',
-                }}
-              >
-                <Box
-                  sx={{
-                    position: 'absolute',
-                    left: '15%',
-                    right: '15%',
-                    height: `${h}px`,
-                    top: isPos ? `${zeroY - h}px` : `${zeroY}px`,
-                    bgcolor: color,
-                    borderRadius: isPos ? '3px 3px 0 0' : '0 0 3px 3px',
-                    opacity: 0.9,
-                    transition: 'opacity 0.15s',
-                    '&:hover': { opacity: 1 },
-                  }}
-                />
-              </Box>
-            </Tooltip>
-          );
-        })}
-      </Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', px: 1, pt: 0.5 }}>
+        >
+          <Typography variant="caption" color="text.secondary" display="block">
+            {tooltip.period}
+          </Typography>
+          <Typography
+            variant="caption"
+            display="block"
+            sx={{
+              ...TABULAR_NUMS_SX,
+              fontWeight: 700,
+              color: tooltip.pnl >= 0 ? tokens.success.main : tokens.error.main,
+            }}
+          >
+            Net P/L: {formatUsd(tooltip.pnl, true)}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" display="block" sx={TABULAR_NUMS_SX}>
+            {tooltip.tradesCount} {tooltip.tradesCount === 1 ? 'trade' : 'trades'} ({tooltip.wins}W / {tooltip.losses}L)
+          </Typography>
+        </Box>
+      )}
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mt: 0.5 }}>
         <Typography variant="caption" color="text.secondary">
-          {visible[0]?.period}
+          {series.length} {series.length === 1 ? 'period' : 'periods'} • Drag X/Y axis to resize
         </Typography>
-        <Typography variant="caption" color="text.secondary">
-          Showing {visible.length} of {series.length} periods
-        </Typography>
-        <Typography variant="caption" color="text.secondary">
-          {visible[visible.length - 1]?.period}
-        </Typography>
+        <Button
+          size="small"
+          variant="text"
+          sx={{ py: 0, px: 0.75, minWidth: 'auto', fontSize: '0.7rem' }}
+          onClick={() => {
+            chartRef.current?.timeScale().fitContent();
+            chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+          }}
+        >
+          Reset Zoom
+        </Button>
       </Box>
     </Box>
   );
