@@ -7,10 +7,14 @@ const assert = require('assert');
     buildEquityCurve,
     buildPeriodPnlSeries,
     buildSymbolPnlRanking,
+    splitTopWorstSymbols,
     buildExitTriggerBreakdown,
     sortTrades,
     tradesToCsv,
     getDateRangeBounds,
+    parseAnalyticsHashParams,
+    serializeAnalyticsHashParams,
+    countActiveAnalyticsFilters,
   } = await import('./src/utils/pnlAnalytics.js');
 
   console.log('Running P/L Analytics BVA & Branch Coverage Tests...');
@@ -156,6 +160,75 @@ const assert = require('assert');
   ]);
   assert.ok(csv.includes('"Take Profit, ""TP1"""'));
   assert.ok(csv.startsWith('Date/Time,Symbol,Side,Mode,Source,'));
+
+  // 8. Phase 1: Side & Exit Trigger filters (including missing side defaulting to LONG)
+  const withMissingSide = [...allTrades, { ...winnersOnly[0], id: 'TRD-4', side: undefined }];
+  assert.strictEqual(filterTrades(withMissingSide, { side: 'ALL' }, now).length, 4);
+  assert.strictEqual(filterTrades(withMissingSide, { side: 'LONG' }, now).length, 3);
+  assert.strictEqual(filterTrades(withMissingSide, { side: 'SHORT' }, now).length, 1);
+  assert.strictEqual(filterTrades(allTrades, { exitTrigger: 'Stop Loss' }, now).length, 1);
+  assert.strictEqual(filterTrades(allTrades, { exitTrigger: 'Non Existent Trigger' }, now).length, 0);
+  assert.strictEqual(filterTrades(allTrades, { exitTrigger: 'ALL' }, now).length, 3);
+
+  // 9. Phase 1: Sort by fees_usd (including 0/NaN/missing)
+  const feeTrades = [
+    { id: 'F1', fees_usd: 5.5 },
+    { id: 'F2', fees_usd: 0 },
+    { id: 'F3', fees_usd: 'not-a-number' },
+    { id: 'F4', fees_usd: 12.25 },
+  ];
+  assert.strictEqual(sortTrades(feeTrades, 'fees_usd', 'desc')[0].id, 'F4');
+  assert.strictEqual(sortTrades(feeTrades, 'fees_usd', 'asc')[3].id, 'F4');
+  assert.strictEqual(sortTrades(feeTrades, 'fees_usd', 'desc')[3].fees_usd === 0 || sortTrades(feeTrades, 'fees_usd', 'desc')[3].fees_usd === 'not-a-number', true);
+
+  // 10. Phase 1: splitTopWorstSymbols BVA (0, 5, 10, 11, 15)
+  assert.deepStrictEqual(splitTopWorstSymbols([]), { top: [], worst: [], hasSplit: false });
+  const makeRank = (n) => Array.from({ length: n }, (_, i) => ({ symbol: `US.S${i}`, pnl: n - i }));
+  assert.strictEqual(splitTopWorstSymbols(makeRank(5), 5).hasSplit, false);
+  assert.strictEqual(splitTopWorstSymbols(makeRank(10), 5).hasSplit, false);
+  const split11 = splitTopWorstSymbols(makeRank(11), 5);
+  assert.strictEqual(split11.hasSplit, true);
+  assert.strictEqual(split11.top.length, 5);
+  assert.strictEqual(split11.worst.length, 5);
+  const topIds11 = new Set(split11.top.map((x) => x.symbol));
+  assert.ok(split11.worst.every((x) => !topIds11.has(x.symbol)), 'Top and Worst must not overlap');
+  const split15 = splitTopWorstSymbols(makeRank(15), 5);
+  assert.strictEqual(split15.top[0].symbol, 'US.S0');
+  assert.strictEqual(split15.worst[4].symbol, 'US.S14');
+
+  // 11. Phase 1: URL hash parse/serialize & active filter counter
+  const customHash = serializeAnalyticsHashParams({
+    datePreset: 'CUSTOM',
+    customStart: '2026-12-01',
+    customEnd: '2026-12-10',
+    symbols: ['jan', 'US.SMA'],
+    mode: 'SWING',
+    source: 'MANUAL',
+    outcome: 'WINNERS',
+    side: 'SHORT',
+    exitTrigger: 'Take Profit, "TP1"',
+    periodGranularity: 'monthly',
+  });
+  assert.ok(customHash.startsWith('#/analytics?'));
+  const parsed = parseAnalyticsHashParams(customHash);
+  assert.strictEqual(parsed.datePreset, 'CUSTOM');
+  assert.strictEqual(parsed.customStart, '2026-12-01');
+  assert.strictEqual(parsed.customEnd, '2026-12-10');
+  assert.deepStrictEqual(parsed.symbols, ['US.JAN', 'US.SMA']);
+  assert.strictEqual(parsed.mode, 'SWING');
+  assert.strictEqual(parsed.source, 'MANUAL');
+  assert.strictEqual(parsed.outcome, 'WINNERS');
+  assert.strictEqual(parsed.side, 'SHORT');
+  assert.strictEqual(parsed.exitTrigger, 'Take Profit, "TP1"');
+  assert.strictEqual(parsed.periodGranularity, 'monthly');
+  assert.strictEqual(countActiveAnalyticsFilters(parsed), 7);
+
+  // Default values omitted; non-analytics hashes untouched
+  assert.strictEqual(serializeAnalyticsHashParams({}), '#/analytics');
+  assert.strictEqual(serializeAnalyticsHashParams({ mode: 'DAY' }, '#/portfolio'), '#/portfolio');
+  assert.strictEqual(parseAnalyticsHashParams('#/portfolio?mode=DAY').mode, 'ALL');
+  assert.strictEqual(parseAnalyticsHashParams('#/analytics?range=INVALID&mode=BOGUS&start=bad').datePreset, 'ALL');
+  assert.strictEqual(countActiveAnalyticsFilters({}), 0);
 
   console.log('ALL P/L ANALYTICS BVA TESTS PASSED!');
 })();

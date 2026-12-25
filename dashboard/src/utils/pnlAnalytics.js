@@ -147,6 +147,8 @@ export function filterTrades(trades = [], filters = {}, now = new Date()) {
     mode = 'ALL',
     source = 'ALL',
     outcome = 'ALL',
+    side = 'ALL',
+    exitTrigger = 'ALL',
   } = filters;
 
   const bounds = getDateRangeBounds(datePreset, customStart, customEnd, now);
@@ -160,6 +162,8 @@ export function filterTrades(trades = [], filters = {}, now = new Date()) {
   const modeFilter = String(mode || 'ALL').trim().toUpperCase();
   const sourceFilter = String(source || 'ALL').trim().toUpperCase();
   const outcomeFilter = String(outcome || 'ALL').trim().toUpperCase();
+  const sideFilter = String(side || 'ALL').trim().toUpperCase();
+  const exitTriggerFilter = String(exitTrigger || 'ALL').trim();
 
   return trades.filter((t) => {
     // 1. Date range filter (by NY exit date)
@@ -191,6 +195,17 @@ export function filterTrades(trades = [], filters = {}, now = new Date()) {
       if (getTradeNetPnl(t) <= 0) return false;
     } else if (outcomeFilter === 'LOSERS' || outcomeFilter === 'LOSS') {
       if (getTradeNetPnl(t) >= 0) return false;
+    }
+
+    // 6. Side filter (LONG / SHORT; missing side defaults to LONG)
+    if (sideFilter !== 'ALL') {
+      const tradeSide = String(t?.side || 'LONG').trim().toUpperCase();
+      if (tradeSide !== sideFilter) return false;
+    }
+
+    // 7. Exit trigger filter
+    if (exitTriggerFilter && exitTriggerFilter.toUpperCase() !== 'ALL') {
+      if (getTradeExitTrigger(t) !== exitTriggerFilter) return false;
     }
 
     return true;
@@ -341,6 +356,21 @@ export function buildSymbolPnlRanking(trades = []) {
   return Array.from(map.values()).sort((a, b) => b.pnl - a.pnl);
 }
 
+export function splitTopWorstSymbols(ranking = [], limit = 5) {
+  if (!Array.isArray(ranking) || ranking.length === 0) {
+    return { top: [], worst: [], hasSplit: false };
+  }
+  const safeLimit = Math.max(1, Math.floor(Number(limit) || 5));
+  if (ranking.length <= safeLimit * 2) {
+    return { top: ranking, worst: [], hasSplit: false };
+  }
+  return {
+    top: ranking.slice(0, safeLimit),
+    worst: ranking.slice(-safeLimit),
+    hasSplit: true,
+  };
+}
+
 export function buildExitTriggerBreakdown(trades = []) {
   if (!Array.isArray(trades) || trades.length === 0) return [];
   const map = new Map();
@@ -401,6 +431,13 @@ export function sortTrades(trades = [], sortBy = 'exit_date', sortDir = 'desc') 
         return (Number(a?.quantity || 0) - Number(b?.quantity || 0)) * dir;
       case 'hold_duration':
         return (parseHoldDurationSeconds(a?.hold_duration) - parseHoldDurationSeconds(b?.hold_duration)) * dir;
+      case 'fees_usd': {
+        const fa = Number(a?.fees_usd);
+        const fb = Number(b?.fees_usd);
+        const safeA = Number.isFinite(fa) ? fa : 0;
+        const safeB = Number.isFinite(fb) ? fb : 0;
+        return (safeA - safeB) * dir;
+      }
       case 'net_realized_pnl_usd':
         return (getTradeNetPnl(a) - getTradeNetPnl(b)) * dir;
       case 'net_realized_pnl_pct':
@@ -463,4 +500,143 @@ export function tradesToCsv(trades = []) {
   return [headers, ...rows]
     .map((row) => row.map(escapeCsvCell).join(','))
     .join('\n');
+}
+
+const VALID_DATE_PRESETS = new Set(['TODAY', '7D', '30D', 'MTD', 'YTD', 'ALL', 'CUSTOM']);
+const VALID_MODES = new Set(['ALL', 'DAY', 'SWING']);
+const VALID_SOURCES = new Set(['ALL', 'AUTOMATED', 'MANUAL']);
+const VALID_OUTCOMES = new Set(['ALL', 'WINNERS', 'LOSERS']);
+const VALID_SIDES = new Set(['ALL', 'LONG', 'SHORT']);
+const VALID_GRANULARITIES = new Set(['daily', 'monthly']);
+
+export const DEFAULT_ANALYTICS_FILTERS = {
+  datePreset: 'ALL',
+  customStart: '',
+  customEnd: '',
+  symbols: [],
+  mode: 'ALL',
+  source: 'ALL',
+  outcome: 'ALL',
+  side: 'ALL',
+  exitTrigger: 'ALL',
+  periodGranularity: 'daily',
+};
+
+export function parseAnalyticsHashParams(hash = '') {
+  const result = { ...DEFAULT_ANALYTICS_FILTERS, symbols: [] };
+  if (typeof hash !== 'string' || !hash) return result;
+
+  const qIdx = hash.indexOf('?');
+  if (qIdx === -1) return result;
+
+  const routePart = hash.slice(0, qIdx).replace(/^#\/?/, '').trim().toLowerCase();
+  if (routePart !== 'analytics') return result;
+
+  let params;
+  try {
+    params = new URLSearchParams(hash.slice(qIdx + 1));
+  } catch {
+    return result;
+  }
+
+  const preset = String(params.get('range') || '').trim().toUpperCase();
+  if (VALID_DATE_PRESETS.has(preset)) result.datePreset = preset;
+
+  const start = String(params.get('start') || '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(start)) result.customStart = start;
+
+  const end = String(params.get('end') || '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(end)) result.customEnd = end;
+
+  const symsRaw = String(params.get('symbols') || '').trim();
+  if (symsRaw) {
+    result.symbols = Array.from(
+      new Set(
+        symsRaw
+          .split(',')
+          .map((s) => normalizeSymbol(s))
+          .filter(Boolean)
+      )
+    );
+  }
+
+  const mode = String(params.get('mode') || '').trim().toUpperCase();
+  if (VALID_MODES.has(mode)) result.mode = mode;
+
+  const source = String(params.get('source') || '').trim().toUpperCase();
+  if (VALID_SOURCES.has(source)) result.source = source;
+
+  const outcome = String(params.get('outcome') || '').trim().toUpperCase();
+  if (VALID_OUTCOMES.has(outcome)) result.outcome = outcome;
+
+  const side = String(params.get('side') || '').trim().toUpperCase();
+  if (VALID_SIDES.has(side)) result.side = side;
+
+  const exitTrigger = String(params.get('exit') || '').trim();
+  if (exitTrigger && exitTrigger.toUpperCase() !== 'ALL') {
+    result.exitTrigger = exitTrigger;
+  }
+
+  const gran = String(params.get('period') || '').trim().toLowerCase();
+  if (VALID_GRANULARITIES.has(gran)) result.periodGranularity = gran;
+
+  return result;
+}
+
+export function serializeAnalyticsHashParams(filters = {}, existingHash = '#/analytics') {
+  const safeHash = typeof existingHash === 'string' && existingHash ? existingHash : '#/analytics';
+  const qIdx = safeHash.indexOf('?');
+  const baseRoute = (qIdx === -1 ? safeHash : safeHash.slice(0, qIdx)).replace(/\/+$/, '') || '#/analytics';
+  const normalizedRoute = baseRoute.replace(/^#\/?/, '').trim().toLowerCase();
+  if (normalizedRoute !== 'analytics') return safeHash;
+
+  const params = new URLSearchParams();
+  const preset = String(filters.datePreset || 'ALL').trim().toUpperCase();
+  if (VALID_DATE_PRESETS.has(preset) && preset !== 'ALL') {
+    params.set('range', preset);
+  }
+  if (preset === 'CUSTOM') {
+    if (filters.customStart) params.set('start', String(filters.customStart).trim().slice(0, 10));
+    if (filters.customEnd) params.set('end', String(filters.customEnd).trim().slice(0, 10));
+  }
+  if (Array.isArray(filters.symbols) && filters.symbols.length > 0) {
+    const cleanSyms = Array.from(
+      new Set(filters.symbols.map((s) => normalizeSymbol(s)).filter(Boolean))
+    );
+    if (cleanSyms.length > 0) params.set('symbols', cleanSyms.join(','));
+  }
+  const mode = String(filters.mode || 'ALL').trim().toUpperCase();
+  if (VALID_MODES.has(mode) && mode !== 'ALL') params.set('mode', mode);
+
+  const source = String(filters.source || 'ALL').trim().toUpperCase();
+  if (VALID_SOURCES.has(source) && source !== 'ALL') params.set('source', source);
+
+  const outcome = String(filters.outcome || 'ALL').trim().toUpperCase();
+  if (VALID_OUTCOMES.has(outcome) && outcome !== 'ALL') params.set('outcome', outcome);
+
+  const side = String(filters.side || 'ALL').trim().toUpperCase();
+  if (VALID_SIDES.has(side) && side !== 'ALL') params.set('side', side);
+
+  const exitTrigger = String(filters.exitTrigger || 'ALL').trim();
+  if (exitTrigger && exitTrigger.toUpperCase() !== 'ALL') params.set('exit', exitTrigger);
+
+  const gran = String(filters.periodGranularity || 'daily').trim().toLowerCase();
+  if (VALID_GRANULARITIES.has(gran) && gran !== 'daily') params.set('period', gran);
+
+  const qs = params.toString();
+  return qs ? `#/analytics?${qs}` : '#/analytics';
+}
+
+export function countActiveAnalyticsFilters(filters = {}) {
+  let count = 0;
+  const preset = String(filters.datePreset || 'ALL').trim().toUpperCase();
+  if (preset && preset !== 'ALL') count += 1;
+  if (Array.isArray(filters.symbols) && filters.symbols.length > 0) count += 1;
+  if (String(filters.mode || 'ALL').trim().toUpperCase() !== 'ALL') count += 1;
+  if (String(filters.source || 'ALL').trim().toUpperCase() !== 'ALL') count += 1;
+  if (String(filters.outcome || 'ALL').trim().toUpperCase() !== 'ALL') count += 1;
+  if (String(filters.side || 'ALL').trim().toUpperCase() !== 'ALL') count += 1;
+  const exitTrigger = String(filters.exitTrigger || 'ALL').trim();
+  if (exitTrigger && exitTrigger.toUpperCase() !== 'ALL') count += 1;
+  return count;
 }
