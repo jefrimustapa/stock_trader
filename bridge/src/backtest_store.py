@@ -148,8 +148,8 @@ class BacktestRunStore:
         self.cache_db_path = Path(cache_db_path)
         _assert_store_paths_distinct(self.source_db_path, self.cache_db_path, self.runs_db_path)
         self._client_provider = client_provider or get_moomoo_client
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backtest-job")
         self._init_db(recover_stale=recover_stale)
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backtest-job")
 
     def _connect(self) -> sqlite3.Connection:
         self.runs_db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -336,7 +336,7 @@ class BacktestRunStore:
                             result_json = ?,
                             error = NULL,
                             finished_at = ?
-                        WHERE run_id = ?
+                        WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')
                         """,
                         (summary_json, result_json, finished_at, run_id),
                     )
@@ -355,7 +355,7 @@ class BacktestRunStore:
                         SET status = 'FAILED',
                             error = ?,
                             finished_at = ?
-                        WHERE run_id = ?
+                        WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')
                         """,
                         (safe_error, finished_at, run_id),
                     )

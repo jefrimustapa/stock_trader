@@ -1274,6 +1274,8 @@ class MoomooClient:
                 "connected": False,
                 "symbol": symbol,
                 "candles": [],
+                "is_complete": False,
+                "truncated": False,
                 "error": "Symbol must be a non-empty string"
             }
 

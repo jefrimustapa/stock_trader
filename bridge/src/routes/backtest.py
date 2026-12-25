@@ -61,7 +61,7 @@ def start_backtest_run(
         )
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=422,
             detail=str(exc),
         ) from exc
 
@@ -86,9 +86,15 @@ def start_backtest_run(
         ) from exc
     except ValueError as exc:
         logger.error("Backtest configuration/store error: %s", exc)
+        err_msg = str(exc)
+        safe_detail = (
+            "Backtest storage configuration error"
+            if ("must be distinct" in err_msg or "sidecars" in err_msg)
+            else err_msg
+        )
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
+            status_code=422,
+            detail=safe_detail,
         ) from exc
 
 
