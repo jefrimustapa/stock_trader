@@ -1,0 +1,353 @@
+"""Unit, BVA, branch coverage, mutation, and CLI E2E tests for Phase 1 backtest engine."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from bridge.src.backtest_cache import BacktestKlineCache
+from bridge.src.backtest_engine import (
+    BacktestConfig,
+    _open_readonly,
+    main as backtest_main,
+    run_backtest,
+)
+from bridge.src.config import BridgeConfig
+
+
+def _create_source_db(path: Path) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE paper_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_order_id TEXT,
+                order_id TEXT,
+                cycle_id TEXT,
+                symbol TEXT,
+                order_side TEXT,
+                quantity REAL,
+                entry_price REAL,
+                stop_loss_price REAL,
+                take_profit_price REAL,
+                status TEXT,
+                created_at TEXT,
+                trading_mode TEXT,
+                market_price REAL,
+                dealt_qty REAL,
+                dealt_avg_price REAL,
+                borrowed_amount REAL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE pipeline_candidates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cycle_id TEXT,
+                symbol TEXT,
+                flow_type TEXT,
+                candidate_json TEXT,
+                status TEXT,
+                created_at TEXT
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class TestBacktestCache(unittest.TestCase):
+    def test_cache_hit_skips_fetcher_and_malformed_dropped(self) -> None:
+        calls = []
+
+        def fake_fetcher(sym: str, interval: str, s: str, e: str):
+            calls.append((sym, interval, s, e))
+            return {
+                "status": "OK",
+                "candles": [
+                    {"time": "2026-12-22 10:00:00", "open": 100, "high": 102, "low": 99, "close": 101, "volume": 1000},
+                    {"time": "2026-12-22 10:05:00", "open": float("nan"), "high": 102, "low": 99, "close": 101, "volume": 10},
+                    {"time": "2026-12-22 10:10:00", "open": 100, "high": 98, "low": 99, "close": 100, "volume": 10},
+                    {"time": "", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10},
+                ],
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = BacktestKlineCache(Path(tmp) / "cache.sqlite", fetcher=fake_fetcher, max_new_fetches=5)
+            bars1 = cache.get_bars("US.AAPL", "5m", "2026-12-22", "2026-12-22")
+            bars2 = cache.get_bars("US.AAPL", "5m", "2026-12-22", "2026-12-22")
+            self.assertEqual(len(bars1), 1)
+            self.assertEqual(len(bars2), 1)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(cache.cache_hits, 1)
+            self.assertEqual(cache.dropped_malformed_bars, 3)
+
+    def test_max_new_fetches_and_quota_guard(self) -> None:
+        calls = []
+
+        def fake_fetcher(sym: str, interval: str, s: str, e: str):
+            calls.append(sym)
+            return {"status": "OK", "candles": []}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = BacktestKlineCache(
+                Path(tmp) / "c1.sqlite",
+                fetcher=fake_fetcher,
+                max_new_fetches=0,
+            )
+            cache.get_bars("US.MSFT", "5m", "2026-12-22", "2026-12-22")
+            self.assertEqual(calls, [])
+
+            cache_quota = BacktestKlineCache(
+                Path(tmp) / "c2.sqlite",
+                fetcher=fake_fetcher,
+                quota_fn=lambda: {"remaining_quota": 0},
+                max_new_fetches=5,
+            )
+            cache_quota.get_bars("US.MSFT", "5m", "2026-12-22", "2026-12-22")
+            self.assertEqual(calls, [])
+
+            cache_err = BacktestKlineCache(
+                Path(tmp) / "c3.sqlite",
+                fetcher=fake_fetcher,
+                quota_fn=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+                max_new_fetches=5,
+            )
+            cache_err.get_bars("US.MSFT", "5m", "2026-12-22", "2026-12-22")
+            self.assertEqual(calls, [])
+
+    def test_negative_max_fetches_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                BacktestKlineCache(Path(tmp) / "c.sqlite", max_new_fetches=-1)
+
+
+class TestBacktestEngine(unittest.TestCase):
+    def test_config_validation_bva(self) -> None:
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-25", to_date="2026-12-20")
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="bad-date")
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", sl_pct=0.0)
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", sl_pct=1.0)
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", tp_pct=float("nan"))
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", slippage_bps=-1.0)
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", min_rvol=-0.5)
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", default_quantity=0)
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", entry_start="14:45:00", entry_cutoff="14:45:00")
+
+    def test_readonly_uri_rejects_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "source #1.sqlite"
+            _create_source_db(db)
+            conn = _open_readonly(db)
+            try:
+                with self.assertRaises(sqlite3.OperationalError):
+                    conn.execute("CREATE TABLE forbidden (x INT)")
+            finally:
+                conn.close()
+
+    def test_empty_db_returns_zero_summary_no_nan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "src.sqlite"
+            _create_source_db(db)
+            cache = BacktestKlineCache(Path(tmp) / "cache.sqlite", allow_fetch=False)
+            res = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-22"))
+            self.assertEqual(res["summary"]["total_records"], 0)
+            self.assertIsNone(res["summary"]["profit_factor"])
+            json.dumps(res, allow_nan=False)
+
+    def test_same_bar_sl_tp_resolves_sl_first_and_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "src.sqlite"
+            _create_source_db(db)
+            conn = sqlite3.connect(str(db))
+            conn.executemany(
+                """
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                    entry_price, stop_loss_price, take_profit_price, status, created_at,
+                    trading_mode, market_price, dealt_qty, dealt_avg_price, borrowed_amount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    # Exactly 09:45:00 NY (included) — bar touches both SL (98) and TP (104) -> SL first
+                    ("c1", "o1", "cyc1", "US.AAPL", "BUY", 10, 100.0, 98.0, 104.0, "FILLED", "2026-12-22T14:45:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                    # Exactly 14:45:00 NY (excluded)
+                    ("c2", "o2", "cyc2", "US.AAPL", "BUY", 10, 100.0, 98.0, 104.0, "FILLED", "2026-12-22T19:45:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                    # Cancelled order (filtered out)
+                    ("c3", "o3", "cyc3", "US.AAPL", "BUY", 10, 100.0, 98.0, 104.0, "CANCELLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 0, 0.0, 0.0),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            cache = BacktestKlineCache(Path(tmp) / "cache.sqlite", allow_fetch=False)
+            cache.store_bars(
+                "US.AAPL",
+                "5m",
+                [
+                    {"time": "2026-12-22 09:45:00", "open": 100.0, "high": 106.0, "low": 97.0, "close": 102.0, "volume": 1000},
+                ],
+                "2026-12-22",
+                "2026-12-22",
+            )
+            res = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-22"))
+            by_id = {t["ref_id"]: t for t in res["trades"]}
+            self.assertEqual(by_id["o1"]["exit_reason"], "STOP_LOSS")
+            self.assertEqual(by_id["o1"]["exit_price"], 98.0)
+            self.assertEqual(by_id["o2"]["exit_reason"], "FILTERED_OUT:OUTSIDE_RULE6_WINDOW")
+            self.assertEqual(by_id["o3"]["exit_reason"], "FILTERED_OUT:CANCELLED")
+            self.assertEqual(res["summary"]["executed_trades"], 1)
+            self.assertEqual(res["summary"]["filtered_out"], 2)
+
+    def test_day_eod_cutoff_and_swing_short_interest_and_dynamic_fee(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "src.sqlite"
+            _create_source_db(db)
+            conn = sqlite3.connect(str(db))
+            conn.executemany(
+                """
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                    entry_price, stop_loss_price, take_profit_price, status, created_at,
+                    trading_mode, market_price, dealt_qty, dealt_avg_price, borrowed_amount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    ("d1", "od1", "cy1", "US.SPY", "BUY", 10, 100.0, 90.0, 120.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+                    ("s1", "os1", "cy2", "US.NVDA", "SHORT", 10, 200.0, 220.0, 150.0, "FILLED", "2026-12-22T15:00:00+00:00", "SWING", 200.0, 10, 200.0, 0.0),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            cache = BacktestKlineCache(Path(tmp) / "cache.sqlite", allow_fetch=False)
+            cache.store_bars(
+                "US.SPY",
+                "5m",
+                [
+                    {"time": "2026-12-22 10:00:00", "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 500},
+                    {"time": "2026-12-22 15:50:00", "open": 103.0, "high": 104.0, "low": 102.0, "close": 103.0, "volume": 500},
+                    {"time": "2026-12-22 15:55:00", "open": 105.0, "high": 106.0, "low": 104.0, "close": 105.0, "volume": 500},
+                ],
+                "2026-12-22",
+                "2026-12-24",
+            )
+            cache.store_bars(
+                "US.NVDA",
+                "5m",
+                [
+                    {"time": "2026-12-22 10:00:00", "open": 200.0, "high": 201.0, "low": 198.0, "close": 199.0, "volume": 500},
+                    {"time": "2026-12-24 12:00:00", "open": 190.0, "high": 191.0, "low": 188.0, "close": 190.0, "volume": 500},
+                ],
+                "2026-12-22",
+                "2026-12-24",
+            )
+
+            cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-24", slippage_bps=5.0)
+            res_default = run_backtest(db, cache, cfg)
+            by_id = {t["ref_id"]: t for t in res_default["trades"]}
+            self.assertEqual(by_id["od1"]["exit_reason"], "EOD_CUTOFF")
+            self.assertEqual(by_id["os1"]["exit_reason"], "MARK_TO_MARKET")
+            self.assertEqual(by_id["os1"]["holding_nights"], 2)
+            self.assertGreater(by_id["os1"]["interest_fee"], 0.0)
+            self.assertGreater(by_id["od1"]["est_fees"], 0.0)
+
+            with patch.object(BridgeConfig, "MOOMOO_PLATFORM_FEE", 2.50):
+                res_override = run_backtest(db, cache, cfg)
+            self.assertGreater(res_override["summary"]["est_fees"], res_default["summary"]["est_fees"])
+            self.assertLess(res_override["summary"]["net_pnl"], res_default["summary"]["net_pnl"])
+
+    def test_candidates_source_and_cli_e2e(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "src.sqlite"
+            cache_db = Path(tmp) / "cache.sqlite"
+            out_file = Path(tmp) / "out.json"
+            _create_source_db(db)
+            conn = sqlite3.connect(str(db))
+            conn.executemany(
+                """
+                INSERT INTO pipeline_candidates (cycle_id, symbol, flow_type, candidate_json, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        "cyc1",
+                        "US.TSLA",
+                        "BUY",
+                        json.dumps({"price": 250.0, "rvol_15m": 2.1, "trading_mode": "DAY"}),
+                        "L1_TECHNICAL",
+                        "2026-12-22T15:00:00+00:00",
+                    ),
+                    (
+                        "cyc2",
+                        "US.TSLA",
+                        "BUY",
+                        json.dumps({"price": 250.0, "rvol_15m": 0.9, "trading_mode": "DAY"}),
+                        "L1_TECHNICAL",
+                        "2026-12-22T15:05:00+00:00",
+                    ),
+                    (
+                        "cyc3",
+                        "US.TSLA",
+                        "BUY",
+                        "{broken-json",
+                        "L1_TECHNICAL",
+                        "2026-12-22T15:10:00+00:00",
+                    ),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            def fake_fetcher(sym: str, interval: str, s: str, e: str):
+                return {
+                    "status": "OK",
+                    "candles": [
+                        {"time": "2026-12-22 10:00:00", "open": 250.0, "high": 265.0, "low": 249.0, "close": 262.0, "volume": 1000},
+                    ],
+                }
+
+            rc = backtest_main(
+                [
+                    "--db", str(db),
+                    "--cache-db", str(cache_db),
+                    "--from", "2026-12-22",
+                    "--to", "2026-12-22",
+                    "--source", "candidates",
+                    "--min-rvol", "1.5",
+                    "--tp-pct", "0.04",
+                    "--out", str(out_file),
+                ],
+                fetcher=fake_fetcher,
+            )
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(payload["summary"]["executed_trades"], 1)
+            self.assertEqual(payload["summary"]["filtered_out"], 2)
+            self.assertEqual(payload["trades"][0]["exit_reason"], "TAKE_PROFIT")
+            self.assertIn("survivorship bias", payload["meta"]["bias_note"])
+
+            rc_bad = backtest_main(
+                ["--db", str(db), "--cache-db", str(cache_db), "--from", "2026-12-25", "--to", "2026-12-20"]
+            )
+            self.assertEqual(rc_bad, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
