@@ -36,6 +36,10 @@ class BacktestQueueFullError(RuntimeError):
     """Raised when active (PENDING/RUNNING) backtest jobs hit MAX_ACTIVE_JOBS."""
 
 
+class BacktestStorageConfigError(ValueError):
+    """Raised when storage DB paths collide with source DB or sidecars."""
+
+
 def _assert_store_paths_distinct(
     source_db_path: Path,
     cache_db_path: Path,
@@ -46,11 +50,17 @@ def _assert_store_paths_distinct(
     cache = cache_db_path.resolve()
     runs = runs_db_path.resolve()
     if _is_same_or_sidecar(runs, src):
-        raise ValueError(f"runs_db ({runs}) must be distinct from read-only source db ({src}) and its sidecars")
+        raise BacktestStorageConfigError(
+            f"runs_db ({runs}) must be distinct from read-only source db ({src}) and its sidecars"
+        )
     if _is_same_or_sidecar(cache, src):
-        raise ValueError(f"cache_db ({cache}) must be distinct from read-only source db ({src}) and its sidecars")
+        raise BacktestStorageConfigError(
+            f"cache_db ({cache}) must be distinct from read-only source db ({src}) and its sidecars"
+        )
     if _is_same_or_sidecar(runs, cache):
-        raise ValueError(f"runs_db ({runs}) must be distinct from cache_db ({cache}) and its sidecars")
+        raise BacktestStorageConfigError(
+            f"runs_db ({runs}) must be distinct from cache_db ({cache}) and its sidecars"
+        )
 
 
 def _serialize_config(cfg: BacktestConfig, allow_fetch: bool, max_new_fetches: int) -> Dict[str, Any]:
@@ -148,6 +158,8 @@ class BacktestRunStore:
         self.cache_db_path = Path(cache_db_path)
         _assert_store_paths_distinct(self.source_db_path, self.cache_db_path, self.runs_db_path)
         self._client_provider = client_provider or get_moomoo_client
+        self._lifecycle_lock = threading.Lock()
+        self._shutting_down = False
         self._init_db(recover_stale=recover_stale)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backtest-job")
 
@@ -227,56 +239,62 @@ class BacktestRunStore:
         params = _serialize_config(config, allow_fetch=allow_fetch, max_new_fetches=max_new_fetches)
         params_json = json.dumps(params, allow_nan=False)
 
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            active_count = int(
-                conn.execute("SELECT COUNT(*) FROM backtest_runs WHERE status IN ('PENDING', 'RUNNING')").fetchone()[0]
-            )
-            if active_count >= MAX_ACTIVE_JOBS:
-                conn.rollback()
-                raise BacktestQueueFullError(
-                    f"Backtest queue full ({active_count}/{MAX_ACTIVE_JOBS} active jobs)"
-                )
-            conn.execute(
-                """
-                INSERT INTO backtest_runs (run_id, status, params_json, caller, created_at)
-                VALUES (?, 'PENDING', ?, ?, ?)
-                """,
-                (run_id, params_json, str(caller or ""), created_at),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        with self._lifecycle_lock:
+            if self._shutting_down:
+                raise RuntimeError("Backtest executor unavailable")
 
-        try:
-            self._executor.submit(
-                self._execute_job,
-                run_id,
-                config,
-                allow_fetch,
-                max_new_fetches,
-            )
-        except Exception as exc:
-            logger.error("Failed to enqueue backtest run %s: %s", run_id, exc)
-            failed_at = datetime.now(timezone.utc).isoformat()
             conn = self._connect()
             try:
-                with conn:
-                    conn.execute(
-                        """
-                        UPDATE backtest_runs
-                        SET status = 'FAILED', error = 'Failed to enqueue job', finished_at = ?
-                        WHERE run_id = ? AND status = 'PENDING'
-                        """,
-                        (failed_at, run_id),
+                conn.execute("BEGIN IMMEDIATE")
+                active_count = int(
+                    conn.execute("SELECT COUNT(*) FROM backtest_runs WHERE status IN ('PENDING', 'RUNNING')").fetchone()[0]
+                )
+                if active_count >= MAX_ACTIVE_JOBS:
+                    raise BacktestQueueFullError(
+                        f"Backtest queue full ({active_count}/{MAX_ACTIVE_JOBS} active jobs)"
                     )
+                conn.execute(
+                    """
+                    INSERT INTO backtest_runs (run_id, status, params_json, caller, created_at)
+                    VALUES (?, 'PENDING', ?, ?, ?)
+                    """,
+                    (run_id, params_json, str(caller or ""), created_at),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
             finally:
                 conn.close()
-            raise RuntimeError("Backtest executor unavailable") from exc
+
+            try:
+                self._executor.submit(
+                    self._execute_job,
+                    run_id,
+                    config,
+                    allow_fetch,
+                    max_new_fetches,
+                )
+            except Exception as exc:
+                logger.error("Failed to enqueue backtest run %s: %s", run_id, exc)
+                failed_at = datetime.now(timezone.utc).isoformat()
+                try:
+                    conn = self._connect()
+                    try:
+                        with conn:
+                            conn.execute(
+                                """
+                                UPDATE backtest_runs
+                                SET status = 'FAILED', error = 'Failed to enqueue job', finished_at = ?
+                                WHERE run_id = ? AND status = 'PENDING'
+                                """,
+                                (failed_at, run_id),
+                            )
+                    finally:
+                        conn.close()
+                except Exception as db_exc:
+                    logger.warning("Failed to mark run %s FAILED after enqueue error: %s", run_id, db_exc)
+                raise RuntimeError("Backtest executor unavailable") from exc
         return {
             "run_id": run_id,
             "status": "PENDING",
@@ -519,7 +537,9 @@ class BacktestRunStore:
         return {"cache": cache_stats, "quota": quota}
 
     def shutdown(self, wait: bool = False, cancel_futures: bool = True) -> None:
-        self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+        with self._lifecycle_lock:
+            self._shutting_down = True
+            self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
         try:
             now_iso = datetime.now(timezone.utc).isoformat()
             conn = self._connect()

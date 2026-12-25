@@ -9,12 +9,28 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from ..backtest_engine import BacktestConfig
-from ..backtest_store import BacktestQueueFullError, MAX_FETCH_LIMIT, get_backtest_store
+from ..backtest_store import (
+    BacktestQueueFullError,
+    BacktestStorageConfigError,
+    MAX_FETCH_LIMIT,
+    get_backtest_store,
+)
 from ..security import authenticate_request
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["Backtest Engine"])
+
+
+def _get_store_safe():
+    try:
+        return get_backtest_store()
+    except BacktestStorageConfigError as exc:
+        logger.error("Backtest storage configuration error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Backtest storage configuration error",
+        ) from exc
 
 
 class BacktestRunRequest(BaseModel):
@@ -66,13 +82,19 @@ def start_backtest_run(
         ) from exc
 
     try:
-        store = get_backtest_store()
+        store = _get_store_safe()
         return store.submit_run(
             config=cfg,
             allow_fetch=req.allow_fetch,
             max_new_fetches=req.max_new_fetches,
             caller=caller,
         )
+    except BacktestStorageConfigError as exc:
+        logger.error("Backtest storage configuration error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Backtest storage configuration error",
+        ) from exc
     except BacktestQueueFullError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -86,15 +108,9 @@ def start_backtest_run(
         ) from exc
     except ValueError as exc:
         logger.error("Backtest configuration/store error: %s", exc)
-        err_msg = str(exc)
-        safe_detail = (
-            "Backtest storage configuration error"
-            if ("must be distinct" in err_msg or "sidecars" in err_msg)
-            else err_msg
-        )
         raise HTTPException(
             status_code=422,
-            detail=safe_detail,
+            detail=str(exc),
         ) from exc
 
 
@@ -105,7 +121,7 @@ def list_backtest_runs(
     caller: str = Depends(authenticate_request),
 ) -> Dict[str, Any]:
     """List recent backtest runs with summaries only (excludes full trade lists)."""
-    store = get_backtest_store()
+    store = _get_store_safe()
     data = store.list_runs(limit=limit, offset=offset)
     data["caller"] = caller
     return data
@@ -117,7 +133,7 @@ def get_backtest_run_detail(
     caller: str = Depends(authenticate_request),
 ) -> Dict[str, Any]:
     """Return full details and result payload for a single backtest run."""
-    store = get_backtest_store()
+    store = _get_store_safe()
     run = store.get_run(run_id)
     if run is None:
         raise HTTPException(
@@ -134,7 +150,7 @@ def delete_backtest_run(
     caller: str = Depends(authenticate_request),
 ) -> Dict[str, Any]:
     """Delete a completed or failed backtest run. Rejects active PENDING/RUNNING jobs with 409."""
-    store = get_backtest_store()
+    store = _get_store_safe()
     outcome = store.delete_run(run_id)
     if outcome == "NOT_FOUND":
         raise HTTPException(
@@ -154,7 +170,7 @@ def get_backtest_cache_status(
     caller: str = Depends(authenticate_request),
 ) -> Dict[str, Any]:
     """Return local K-line cache statistics and live OpenD quota (fail-closed if unavailable)."""
-    store = get_backtest_store()
+    store = _get_store_safe()
     data = store.cache_status()
     data["caller"] = caller
     return data
