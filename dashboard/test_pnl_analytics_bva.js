@@ -15,6 +15,11 @@ const assert = require('assert');
     parseAnalyticsHashParams,
     serializeAnalyticsHashParams,
     countActiveAnalyticsFilters,
+    computeExtendedMetrics,
+    buildDrawdownCurve,
+    buildDimensionBreakdown,
+    searchTrades,
+    formatDurationSeconds,
   } = await import('./src/utils/pnlAnalytics.js');
 
   console.log('Running P/L Analytics BVA & Branch Coverage Tests...');
@@ -229,6 +234,82 @@ const assert = require('assert');
   assert.strictEqual(parseAnalyticsHashParams('#/portfolio?mode=DAY').mode, 'ALL');
   assert.strictEqual(parseAnalyticsHashParams('#/analytics?range=INVALID&mode=BOGUS&start=bad').datePreset, 'ALL');
   assert.strictEqual(countActiveAnalyticsFilters({}), 0);
+
+  // 12. Phase 2 & 3: formatDurationSeconds, buildDrawdownCurve, computeExtendedMetrics
+  assert.strictEqual(formatDurationSeconds(0), '—');
+  assert.strictEqual(formatDurationSeconds(45), '45s');
+  assert.strictEqual(formatDurationSeconds(150), '2m');
+  assert.strictEqual(formatDurationSeconds(3900), '1h 5m');
+  assert.strictEqual(formatDurationSeconds(90000), '1d 1h');
+
+  assert.deepStrictEqual(buildDrawdownCurve([]), []);
+  const upCurve = buildDrawdownCurve([
+    { time: 1, value: 10 },
+    { time: 2, value: 25 },
+  ]);
+  assert.strictEqual(upCurve[0].value, 0);
+  assert.strictEqual(upCurve[1].value, 0);
+  const ddCurve = buildDrawdownCurve([
+    { time: 1, value: 100 },
+    { time: 2, value: 60 },
+    { time: 3, value: 120 },
+  ]);
+  assert.strictEqual(ddCurve[0].value, 0);
+  assert.strictEqual(ddCurve[1].value, -40);
+  assert.strictEqual(ddCurve[1].peak, 100);
+  assert.strictEqual(ddCurve[2].value, 0);
+
+  const emptyExt = computeExtendedMetrics([]);
+  assert.strictEqual(emptyExt.expectancy, 0);
+  assert.strictEqual(emptyExt.maxDrawdownUsd, 0);
+  assert.strictEqual(emptyExt.bestTrade, null);
+  assert.strictEqual(emptyExt.maxWinStreak, 0);
+
+  const extSample = computeExtendedMetrics([
+    { id: 'E1', symbol: 'US.A', net_realized_pnl_usd: 100, total_cost: 1000, hold_duration: '1h', exit_date: '2026-12-01T10:00:00Z' },
+    { id: 'E2', symbol: 'US.B', net_realized_pnl_usd: -40, total_cost: 1000, hold_duration: '30m', exit_date: '2026-12-02T10:00:00Z' },
+    { id: 'E3', symbol: 'US.C', net_realized_pnl_usd: -20, total_cost: 1000, hold_duration: '10m', exit_date: '2026-12-03T10:00:00Z' },
+    { id: 'E4', symbol: 'US.D', net_realized_pnl_usd: 0, total_cost: 1000, exit_date: '2026-12-04T10:00:00Z' },
+  ]);
+  assert.strictEqual(extSample.expectancy, 10);
+  assert.strictEqual(extSample.maxDrawdownUsd, -60);
+  assert.strictEqual(extSample.maxDrawdownPct, -1.5);
+  assert.strictEqual(extSample.bestTrade.symbol, 'US.A');
+  assert.strictEqual(extSample.worstTrade.symbol, 'US.B');
+  assert.strictEqual(extSample.maxWinStreak, 1);
+  assert.strictEqual(extSample.maxLossStreak, 2);
+  assert.strictEqual(extSample.currentStreakType, 'EVEN');
+  assert.strictEqual(extSample.avgHoldWinSec, 3600);
+  assert.strictEqual(extSample.avgHoldLossSec, 1200);
+
+  // 13. Phase 2 & 3: buildDimensionBreakdown & searchTrades
+  assert.deepStrictEqual(buildDimensionBreakdown([], 'mode'), []);
+  const byMode = buildDimensionBreakdown(allTrades, 'mode');
+  assert.strictEqual(byMode.length, 2);
+  const bySide = buildDimensionBreakdown(withMissingSide, 'side');
+  assert.strictEqual(bySide.find((x) => x.key === 'LONG').tradesCount, 3);
+  const bySource = buildDimensionBreakdown(allTrades, 'source');
+  assert.strictEqual(bySource.find((x) => x.key === 'Manual').tradesCount, 1);
+
+  const searchable = [
+    { id: 'S1', symbol: 'US.AAPL', entry_order_id: 'ORD-99', thesis: 'Breakout catalyst' },
+    { id: 'S2', symbol: 'US.MSFT', exit_order_id: 'ORD-42', trade_rationale: 'Stop hit' },
+    { id: 'S3', symbol: 'US.NVDA', thesis_detail: { executive_summary: 'Earnings gap fade' } },
+  ];
+  assert.strictEqual(searchTrades(searchable, '').length, 3);
+  assert.strictEqual(searchTrades(searchable, 'ord-99').length, 1);
+  assert.strictEqual(searchTrades(searchable, 'breakout').length, 1);
+  assert.strictEqual(searchTrades(searchable, 'earnings gap').length, 1);
+  assert.strictEqual(searchTrades(searchable, 'does-not-exist').length, 0);
+
+  // 14. Phase 2 & 3: tab & searchQuery hash persistence
+  const tabHash = serializeAnalyticsHashParams({ tab: 'ledger', searchQuery: 'MSFT' });
+  assert.ok(tabHash.includes('tab=ledger') && tabHash.includes('q=MSFT'));
+  const tabParsed = parseAnalyticsHashParams(tabHash);
+  assert.strictEqual(tabParsed.tab, 'ledger');
+  assert.strictEqual(tabParsed.searchQuery, 'MSFT');
+  assert.strictEqual(parseAnalyticsHashParams('#/analytics?tab=invalid').tab, 'overview');
+  assert.strictEqual(countActiveAnalyticsFilters({ searchQuery: 'MSFT' }), 0);
 
   console.log('ALL P/L ANALYTICS BVA TESTS PASSED!');
 })();
