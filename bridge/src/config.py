@@ -328,6 +328,10 @@ class BridgeConfig:
 
     # Persistence Paths
     SHARED_DATA_DIR: Path = Path(os.getenv("SHARED_DATA_DIR", "/app/shared_data"))
+    BRIDGE_LOG_DIR: Path = SHARED_DATA_DIR / "logs"
+    BRIDGE_LOG_FILE: Path = BRIDGE_LOG_DIR / "bridge.log"
+    BRIDGE_LOG_MAX_BYTES: int = _parse_positive_env_int("BRIDGE_LOG_MAX_BYTES", 10 * 1024 * 1024)
+    BRIDGE_LOG_BACKUP_COUNT: int = _parse_positive_env_int("BRIDGE_LOG_BACKUP_COUNT", 10)
     EQUITY_BASELINE_DB: Path = SHARED_DATA_DIR / "equity_baseline.sqlite"
     WATCHLIST_PATH: Path = SHARED_DATA_DIR / "watchlist.json"
     SENTINEL_STATUS_PATH: Path = SHARED_DATA_DIR / "sentinel_status.json"

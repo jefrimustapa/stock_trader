@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import BridgeConfig
+from .persistent_logs import SanitizingRotatingFileHandler, UTCRFC3339Formatter
 from .reconciliation import PositionReconciler
 from .moomoo_client import get_moomoo_client
 from .routes import health, trade, telnet, kline, agents, market, logs
@@ -21,7 +22,7 @@ class FlushingStreamHandler(logging.StreamHandler):
 
 
 def configure_logging() -> None:
-    """Routes DEBUG/INFO logs to stdout and WARNING/ERROR/CRITICAL logs to stderr with immediate flush."""
+    """Routes DEBUG/INFO to stdout, WARNING+ to stderr, and all levels to a rotated persistent file."""
     fmt = logging.Formatter("[%(asctime)s] [%(levelname)s] [BridgeL4] %(message)s")
 
     stdout_handler = FlushingStreamHandler(sys.stdout)
@@ -33,9 +34,31 @@ def configure_logging() -> None:
     stderr_handler.setLevel(logging.WARNING)
     stderr_handler.setFormatter(fmt)
 
+    handlers: list[logging.Handler] = [stdout_handler, stderr_handler]
+
+    try:
+        BridgeConfig.BRIDGE_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        file_handler = SanitizingRotatingFileHandler(
+            filename=str(BridgeConfig.BRIDGE_LOG_FILE),
+            maxBytes=BridgeConfig.BRIDGE_LOG_MAX_BYTES,
+            backupCount=BridgeConfig.BRIDGE_LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
+        file_handler.setLevel(logging.INFO)
+        file_handler.setFormatter(UTCRFC3339Formatter())
+        handlers.append(file_handler)
+    except (OSError, PermissionError) as exc:
+        sys.stderr.write(
+            f"[WARNING] [BridgeL4] Persistent file logging disabled ({BridgeConfig.BRIDGE_LOG_FILE}): {exc}\n"
+        )
+        sys.stderr.flush()
+
     root_logger = logging.getLogger()
+    for existing in list(root_logger.handlers):
+        if isinstance(existing, logging.FileHandler):
+            existing.close()
     root_logger.setLevel(logging.INFO)
-    root_logger.handlers = [stdout_handler, stderr_handler]
+    root_logger.handlers = handlers
 
 
 configure_logging()
