@@ -6,7 +6,6 @@ import {
   CardContent,
   Typography,
   Button,
-  ButtonGroup,
   Chip,
   Stack,
   TextField,
@@ -37,6 +36,7 @@ import ShowChartIcon from '@mui/icons-material/ShowChart';
 import { createChart, AreaSeries, ColorType, CrosshairMode } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens, sneatTokens } from '../theme';
+import SegmentedTabs from '../components/SegmentedTabs';
 import {
   filterTrades,
   computeKpis,
@@ -567,18 +567,18 @@ export function AnalyticsPage() {
         <CardContent>
           <Stack spacing={2}>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
-              <ButtonGroup size="small" variant="outlined" data-testid="filter-date-presets">
-                {DATE_PRESETS.map((p) => (
-                  <Button
-                    key={p.id}
-                    data-testid={`filter-date-${p.id.toLowerCase()}`}
-                    variant={datePreset === p.id ? 'contained' : 'outlined'}
-                    onClick={() => setDatePreset(p.id)}
-                  >
-                    {p.label}
-                  </Button>
-                ))}
-              </ButtonGroup>
+              <SegmentedTabs
+                ariaLabel="Analytics date range presets"
+                dataTestId="filter-date-presets"
+                value={datePreset}
+                onChange={setDatePreset}
+                options={DATE_PRESETS.map((p) => ({
+                  value: p.id,
+                  label: p.label,
+                  color: 'neutral',
+                  testId: `filter-date-${p.id.toLowerCase()}`,
+                }))}
+              />
 
               {datePreset === 'CUSTOM' && (
                 <Stack direction="row" spacing={1} alignItems="center">
@@ -727,20 +727,16 @@ export function AnalyticsPage() {
                     <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
                       {periodGranularity === 'monthly' ? 'Monthly' : 'Daily'} P/L Breakdown
                     </Typography>
-                    <ButtonGroup size="small">
-                      <Button
-                        variant={periodGranularity === 'daily' ? 'contained' : 'outlined'}
-                        onClick={() => setPeriodGranularity('daily')}
-                      >
-                        Daily
-                      </Button>
-                      <Button
-                        variant={periodGranularity === 'monthly' ? 'contained' : 'outlined'}
-                        onClick={() => setPeriodGranularity('monthly')}
-                      >
-                        Monthly
-                      </Button>
-                    </ButtonGroup>
+                    <SegmentedTabs
+                      ariaLabel="P/L breakdown granularity"
+                      size="sm"
+                      value={periodGranularity}
+                      onChange={setPeriodGranularity}
+                      options={[
+                        { value: 'daily', label: 'Daily', color: 'neutral' },
+                        { value: 'monthly', label: 'Monthly', color: 'neutral' },
+                      ]}
+                    />
                   </Box>
                   <PeriodPnlBarChart series={periodSeries} isDark={isDark} />
                 </CardContent>

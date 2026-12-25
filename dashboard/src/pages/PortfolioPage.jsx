@@ -21,7 +21,6 @@ import {
   Alert,
   Tooltip,
   TableSortLabel,
-  ButtonGroup,
   Skeleton,
   Dialog,
   DialogTitle,
@@ -43,6 +42,7 @@ import AttachMoneyIcon from '@mui/icons-material/AttachMoney';
 import Inventory2Icon from '@mui/icons-material/Inventory2';
 import CloseIcon from '@mui/icons-material/Close';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
+import SegmentedTabs from '../components/SegmentedTabs';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import HistoryIcon from '@mui/icons-material/History';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
@@ -651,47 +651,31 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
           }}
         />
 
-        <ButtonGroup size="small" variant="outlined" sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>
-          <Button
-            variant={filterType === 'ALL' ? 'contained' : 'outlined'}
-            onClick={() => setFilterType('ALL')}
-            sx={{ textTransform: 'none', fontWeight: 600 }}
-          >
-            All ({loading && !data ? '...' : (data?.positions?.filter(p => p.qty !== 0).length || 0)})
-          </Button>
-          <Button
-            variant={filterType === 'LONG' ? 'contained' : 'outlined'}
-            color="primary"
-            onClick={() => setFilterType('LONG')}
-            sx={{ textTransform: 'none', fontWeight: 600 }}
-          >
-            Long ({data?.positions?.filter(p => (p.side === 'LONG' || p.qty > 0) && p.qty !== 0).length || 0})
-          </Button>
-          <Button
-            variant={filterType === 'SHORT' ? 'contained' : 'outlined'}
-            color="warning"
-            onClick={() => setFilterType('SHORT')}
-            sx={{ textTransform: 'none', fontWeight: 600 }}
-          >
-            Short ({data?.positions?.filter(p => (p.side === 'SHORT' || p.qty < 0) && p.qty !== 0).length || 0})
-          </Button>
-          <Button
-            variant={filterType === 'GAINERS' ? 'contained' : 'outlined'}
-            color="success"
-            onClick={() => setFilterType('GAINERS')}
-            sx={{ textTransform: 'none', fontWeight: 600 }}
-          >
-            Gainers
-          </Button>
-          <Button
-            variant={filterType === 'LOSERS' ? 'contained' : 'outlined'}
-            color="error"
-            onClick={() => setFilterType('LOSERS')}
-            sx={{ textTransform: 'none', fontWeight: 600 }}
-          >
-            Losers
-          </Button>
-        </ButtonGroup>
+        <SegmentedTabs
+          ariaLabel="Portfolio position filters"
+          value={filterType}
+          onChange={setFilterType}
+          sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}
+          options={[
+            {
+              value: 'ALL',
+              label: `All (${loading && !data ? '...' : (data?.positions?.filter(p => p.qty !== 0).length || 0)})`,
+              color: 'primary',
+            },
+            {
+              value: 'LONG',
+              label: `Long (${data?.positions?.filter(p => (p.side === 'LONG' || p.qty > 0) && p.qty !== 0).length || 0})`,
+              color: 'info',
+            },
+            {
+              value: 'SHORT',
+              label: `Short (${data?.positions?.filter(p => (p.side === 'SHORT' || p.qty < 0) && p.qty !== 0).length || 0})`,
+              color: 'purple',
+            },
+            { value: 'GAINERS', label: 'Gainers', color: 'success' },
+            { value: 'LOSERS', label: 'Losers', color: 'error' },
+          ]}
+        />
       </Paper>
 
       {/* Main Positions Table */}
@@ -1100,40 +1084,20 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               }}
               sx={{ width: 180, '& .MuiOutlinedInput-root': { borderRadius: 2, height: 38 } }}
             />
-            <ButtonGroup size="small" variant="outlined" sx={{ borderRadius: 2 }}>
-              <Button
-                variant={closedTradesResult === 'all' ? 'contained' : 'outlined'}
-                onClick={() => {
-                  setClosedTradesResult('all');
-                  setClosedTradesPage(0);
-                }}
-                sx={{ textTransform: 'none', fontWeight: 600, height: 38 }}
-              >
-                All
-              </Button>
-              <Button
-                variant={closedTradesResult === 'win' ? 'contained' : 'outlined'}
-                color="success"
-                onClick={() => {
-                  setClosedTradesResult('win');
-                  setClosedTradesPage(0);
-                }}
-                sx={{ textTransform: 'none', fontWeight: 600, height: 38 }}
-              >
-                Wins
-              </Button>
-              <Button
-                variant={closedTradesResult === 'loss' ? 'contained' : 'outlined'}
-                color="error"
-                onClick={() => {
-                  setClosedTradesResult('loss');
-                  setClosedTradesPage(0);
-                }}
-                sx={{ textTransform: 'none', fontWeight: 600, height: 38 }}
-              >
-                Losses
-              </Button>
-            </ButtonGroup>
+            <SegmentedTabs
+              ariaLabel="Closed trades result filter"
+              value={closedTradesResult}
+              height={38}
+              onChange={(val) => {
+                setClosedTradesResult(val);
+                setClosedTradesPage(0);
+              }}
+              options={[
+                { value: 'all', label: 'All', color: 'primary' },
+                { value: 'win', label: 'Wins', color: 'success' },
+                { value: 'loss', label: 'Losses', color: 'error' },
+              ]}
+            />
             <Button
               size="small"
               variant="outlined"
