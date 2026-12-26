@@ -43,6 +43,19 @@ import { FunnelStepper } from '../components/FunnelStepper';
 import { WatchlistTable } from '../components/WatchlistTable';
 import SegmentedTabs from '../components/SegmentedTabs';
 
+export function resolveL0TabFromHash(hash) {
+  const clean = String(hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+  if (!clean) return null;
+  const [routePart, queryPart = ''] = clean.split('?');
+  if (queryPart) {
+    const params = new URLSearchParams(queryPart);
+    const tab = (params.get('tab') || '').trim().toLowerCase();
+    if (tab === 'funnel' || tab === 'watchlist') return tab;
+  }
+  if (routePart === 'funnel' || routePart === 'watchlist') return routePart;
+  return null;
+}
+
 export function L0Page({ dataPayload, screenerConfig, configLoading, configError, onRefresh }) {
   const theme = useTheme();
   const tokens = getMoomooTokens(theme.palette.mode);
@@ -57,7 +70,22 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   );
   const [error, setError] = useState(Boolean(configError));
 
-  const [activeTab, setActiveTab] = useState('watchlist');
+  const [activeTab, setActiveTab] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return resolveL0TabFromHash(window.location.hash) || 'watchlist';
+    }
+    return 'watchlist';
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncTabFromHash = () => {
+      const resolved = resolveL0TabFromHash(window.location.hash);
+      if (resolved) setActiveTab(resolved);
+    };
+    window.addEventListener('hashchange', syncTabFromHash);
+    return () => window.removeEventListener('hashchange', syncTabFromHash);
+  }, []);
   const [laneFilter, setLaneFilter] = useState('ALL');
   const [auditSearch, setAuditSearch] = useState('');
   const [auditStageFilter, setAuditStageFilter] = useState('ALL');
