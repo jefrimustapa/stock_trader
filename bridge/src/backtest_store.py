@@ -84,14 +84,86 @@ def _serialize_config(cfg: BacktestConfig, allow_fetch: bool, max_new_fetches: i
     }
 
 
+def _extract_bar_date_ny(raw_time: Any) -> Optional[str]:
+    from .backtest_cache import _parse_bar_timestamp_ny
+    dt = _parse_bar_timestamp_ny(raw_time)
+    return dt.strftime("%Y-%m-%d") if dt is not None else None
+
+
 def build_opend_fetcher(client: Any) -> Callable[[str, str, str, str], Dict[str, Any]]:
     """
-    Adapt MoomooClient.get_history_kline() to BacktestKlineCache's fetcher contract.
-    Requires explicit `is_complete=True`, `truncated` falsy, and fewer than
-    HISTORY_KLINE_PAGE_LIMIT bars before allowing fetch_log caching.
+    Adapt MoomooClient to BacktestKlineCache's fetcher contract (cache-first, quota-safe).
+
+    1. Tries `get_cur_kline_with_sub()` first (0 history quota used; releases subscription immediately).
+       Accepts `status in ("OK", "HEALTHY")` and Unix epoch integer `time` fields.
+    2. Falls back to `get_history_kline()` only if subscription fetch fails or does not reach `start_date`
+       AND live `get_kline_quota()` confirms `remain_quota > 0`.
     """
 
     def _fetch(symbol: str, interval: str, start_date: str, end_date: str) -> Dict[str, Any]:
+        sub_candles: List[Dict[str, Any]] = []
+        sub_covers_start = False
+
+        if hasattr(client, "get_cur_kline_with_sub"):
+            try:
+                sub_resp = client.get_cur_kline_with_sub(
+                    symbol=symbol,
+                    interval=interval,
+                    num=HISTORY_KLINE_PAGE_LIMIT,
+                )
+                if isinstance(sub_resp, dict) and sub_resp.get("status") in ("OK", "HEALTHY"):
+                    raw_sub = sub_resp.get("candles")
+                    if isinstance(raw_sub, (list, tuple)) and len(raw_sub) > 0:
+                        sub_candles = list(raw_sub)
+                        first_date = _extract_bar_date_ny(sub_candles[0].get("time") or sub_candles[0].get("time_key"))
+                        if first_date is not None and first_date <= start_date:
+                            sub_covers_start = True
+                        elif len(sub_candles) < HISTORY_KLINE_PAGE_LIMIT:
+                            sub_covers_start = True
+            except Exception as exc:
+                logger.warning("0-quota get_cur_kline_with_sub failed for %s %s: %s", symbol, interval, exc)
+            finally:
+                if hasattr(client, "release_kline_subscription"):
+                    try:
+                        client.release_kline_subscription(symbol=symbol, interval=interval)
+                    except Exception as rel_exc:
+                        logger.warning("Failed to release K-line subscription for %s %s: %s", symbol, interval, rel_exc)
+
+        if sub_candles and sub_covers_start:
+            return {
+                "status": "OK",
+                "candles": sub_candles,
+                "is_complete": True,
+                "error": None,
+            }
+
+        # Fallback to history K-line API only if 30-day quota remains.
+        has_history_quota = False
+        try:
+            q = client.get_kline_quota() if hasattr(client, "get_kline_quota") else None
+            if isinstance(q, dict):
+                rem = q.get("remain_quota")
+                if rem is None:
+                    rem = q.get("remaining_quota")
+                has_history_quota = (not isinstance(rem, bool)) and rem is not None and int(rem) > 0
+        except Exception as exc:
+            logger.warning("Failed to check history K-line quota for %s: %s", symbol, exc)
+
+        if not has_history_quota:
+            if sub_candles:
+                return {
+                    "status": "OK",
+                    "candles": sub_candles,
+                    "is_complete": False,
+                    "error": None,
+                }
+            return {
+                "status": "ERROR",
+                "candles": [],
+                "is_complete": False,
+                "error": "OpenD history K-line quota exhausted (0 remaining) and subscription fetch returned no bars",
+            }
+
         resp = client.get_history_kline(
             symbol=symbol,
             interval=interval,
@@ -100,19 +172,20 @@ def build_opend_fetcher(client: Any) -> Callable[[str, str, str, str], Dict[str,
             end_date=end_date,
         )
         if not isinstance(resp, dict) or resp.get("status") != "OK":
+            if sub_candles:
+                return {"status": "OK", "candles": sub_candles, "is_complete": False, "error": None}
             err = resp.get("error") if isinstance(resp, dict) else resp
             return {"status": "ERROR", "candles": [], "is_complete": False, "error": str(err)}
         candles = resp.get("candles")
         if not isinstance(candles, (list, tuple)):
+            if sub_candles:
+                return {"status": "OK", "candles": sub_candles, "is_complete": False, "error": None}
             return {
                 "status": "ERROR",
                 "candles": [],
                 "is_complete": False,
                 "error": f"Non-sequence candles returned: {type(candles).__name__}",
             }
-        # MoomooClient.get_history_kline() can break mid-pagination on error without
-        # setting `truncated`, so require an explicit `is_complete=True` flag from the
-        # upstream payload before allowing BacktestKlineCache to permanently cache the range.
         is_complete = (
             resp.get("is_complete") is True
             and len(candles) < HISTORY_KLINE_PAGE_LIMIT
@@ -332,7 +405,9 @@ class BacktestRunStore:
                 if client is None:
                     raise RuntimeError("Moomoo OpenD client unavailable for live K-line fetch")
                 fetcher = build_opend_fetcher(client)
-                quota_fn = client.get_kline_quota
+                # Quota check is enforced inside build_opend_fetcher() so 0-quota
+                # get_cur_kline_with_sub() still runs when 30-day history quota is 0.
+                quota_fn = None
 
             cache = BacktestKlineCache(
                 cache_db_path=self.cache_db_path,

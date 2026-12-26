@@ -548,6 +548,14 @@ export function BacktestPage() {
             )}
           </Box>
 
+          {summary && summary.executed_trades === 0 && (
+            <Alert severity="warning">
+              {selectedRun?.params?.allow_fetch
+                ? `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Check date range, filters, or K-line availability for these symbols.`
+                : `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Turn on "Allow live OpenD K-line fetch" to pull bars (uses 0-quota subscribe first).`}
+            </Alert>
+          )}
+
           {kpiCards.length > 0 && (
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)' }, gap: 1.5 }}>
               {kpiCards.map((c) => (

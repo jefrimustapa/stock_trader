@@ -46,9 +46,19 @@ def _normalize_interval(interval: Any) -> str:
 
 
 def _parse_bar_timestamp_ny(raw_time: Any, is_daily: bool = False) -> Optional[datetime]:
-    """Parse bar timestamp string into timezone-aware America/New_York datetime."""
-    if not raw_time:
+    """Parse bar timestamp (ISO string or Unix epoch seconds) into America/New_York datetime."""
+    if raw_time is None or isinstance(raw_time, bool):
         return None
+    if isinstance(raw_time, (int, float)):
+        if not math.isfinite(raw_time) or raw_time <= 0:
+            return None
+        try:
+            dt = datetime.fromtimestamp(float(raw_time), tz=timezone.utc).astimezone(NY_TZ)
+            if is_daily:
+                return datetime(dt.year, dt.month, dt.day, 16, 0, 0, tzinfo=NY_TZ)
+            return dt
+        except (OSError, OverflowError, ValueError):
+            return None
     text = str(raw_time).strip()
     if not text:
         return None
