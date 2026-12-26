@@ -10,6 +10,7 @@ import {
   ListItemButton,
   ListItemIcon,
   ListItemText,
+  ListSubheader,
   Container,
   Paper,
   Divider,
@@ -38,6 +39,12 @@ import AssessmentIcon from '@mui/icons-material/Assessment';
 import { getMoomooTokens, moomooTokens } from '../theme';
 
 const SIDEBAR_WIDTH = 260;
+
+export const navGroups = [
+  { label: 'Trading', ids: ['overview', 'portfolio', 'analytics', 'retrospective'] },
+  { label: 'Strategy & Research', ids: ['l0', 'agents', 'news'] },
+  { label: 'System', ids: ['quota', 'settings', 'logs', 'docs'] },
+];
 
 export const navItems = [
   { id: 'overview', label: 'Overview & Metrics', shortLabel: 'Overview', subtitle: 'KPI & System Status', icon: <DashboardIcon sx={{ fontSize: 20 }} /> },
@@ -161,7 +168,7 @@ export function Layout({
   const drawerContent = (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       {/* Brand Header */}
-      <Box sx={{ p: 2.5, display: 'flex', alignItems: 'center', gap: 1.5 }}>
+      <Box sx={{ p: 2, display: 'flex', alignItems: 'center', gap: 1.5 }}>
         <Box
           sx={{
             width: 38,
@@ -189,53 +196,88 @@ export function Layout({
 
       <Divider />
 
-      {/* Nav List */}
-      <List sx={{ px: 1.5, py: 2, flex: 1 }}>
-        {navItems.map((item) => {
-          const isActive =
-            currentPage === item.id ||
-            (item.id === 'l0' && (currentPage === 'funnel' || currentPage === 'watchlist'));
+      {/* Nav List (Grouped into 3 Sections) */}
+      <Box sx={{ px: 1.25, py: 1, flex: 1, overflowY: 'auto' }}>
+        {navGroups.map((group, groupIdx) => {
+          const groupItems = group.ids
+            .map((id) => navItems.find((item) => item.id === id))
+            .filter(Boolean);
           return (
-            <ListItem key={item.id} disablePadding sx={{ mb: 0.5 }}>
-              <ListItemButton
-                id={`nav-item-${item.id}`}
-                onClick={() => handleItemClick(item.id)}
-                sx={{
-                  borderRadius: '8px',
-                  py: 1.2,
-                  px: 1.8,
-                  backgroundColor: isActive ? moomooTokens.primary.soft : 'transparent',
-                  color: isActive ? moomooTokens.primary.main : 'text.primary',
-                  '&:hover': {
-                    backgroundColor: isActive ? moomooTokens.primary.soft : 'action.hover',
-                  },
-                }}
-              >
-                <ListItemIcon
+            <List
+              key={group.label}
+              disablePadding
+              sx={{ mt: groupIdx === 0 ? 0 : 1 }}
+              subheader={
+                <ListSubheader
+                  disableSticky
                   sx={{
-                    minWidth: 36,
-                    color: isActive ? moomooTokens.primary.main : 'text.secondary',
+                    px: 1.4,
+                    py: 0.25,
+                    lineHeight: 1.5,
+                    fontSize: '0.65rem',
+                    fontWeight: 700,
+                    letterSpacing: '0.06em',
+                    textTransform: 'uppercase',
+                    color: 'text.secondary',
+                    backgroundColor: 'transparent',
                   }}
                 >
-                  {item.icon}
-                </ListItemIcon>
-                <ListItemText
-                  primary={item.label}
-                  secondary={item.subtitle}
-                  primaryTypographyProps={{
-                    fontSize: '0.875rem',
-                    fontWeight: isActive ? 600 : 500,
-                  }}
-                  secondaryTypographyProps={{
-                    fontSize: '0.72rem',
-                    color: isActive ? moomooTokens.primary.main : 'text.secondary',
-                  }}
-                />
-              </ListItemButton>
-            </ListItem>
+                  {group.label}
+                </ListSubheader>
+              }
+            >
+              {groupItems.map((item) => {
+                const isActive =
+                  currentPage === item.id ||
+                  (item.id === 'l0' && (currentPage === 'funnel' || currentPage === 'watchlist'));
+                return (
+                  <ListItem key={item.id} disablePadding sx={{ mb: 0.2 }}>
+                    <ListItemButton
+                      id={`nav-item-${item.id}`}
+                      onClick={() => handleItemClick(item.id)}
+                      sx={{
+                        borderRadius: '8px',
+                        py: 0.65,
+                        px: 1.4,
+                        backgroundColor: isActive ? tokens.primary.soft : 'transparent',
+                        color: isActive ? tokens.primary.main : 'text.primary',
+                        '&:hover': {
+                          backgroundColor: isActive ? tokens.primary.soft : 'action.hover',
+                        },
+                      }}
+                    >
+                      <ListItemIcon
+                        sx={{
+                          minWidth: 32,
+                          color: isActive ? tokens.primary.main : 'text.secondary',
+                        }}
+                      >
+                        {item.icon}
+                      </ListItemIcon>
+                      <ListItemText
+                        primary={item.label}
+                        secondary={item.subtitle}
+                        primaryTypographyProps={{
+                          fontSize: '0.82rem',
+                          fontWeight: isActive ? 600 : 500,
+                          lineHeight: 1.25,
+                          noWrap: true,
+                        }}
+                        secondaryTypographyProps={{
+                          fontSize: '0.68rem',
+                          lineHeight: 1.2,
+                          color: isActive ? tokens.primary.main : 'text.secondary',
+                          noWrap: true,
+                        }}
+                      />
+                    </ListItemButton>
+                  </ListItem>
+                );
+              })}
+            </List>
           );
         })}
-      </List>
+      </Box>
     </Box>
   );
 
