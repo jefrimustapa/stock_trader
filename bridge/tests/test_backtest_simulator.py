@@ -222,3 +222,10 @@ def test_run_full_system_backtest_rule4_and_sl_first(tmp_path: Path):
     assert result["trades"][0]["exit_reason"] == "STOP_LOSS"
     assert result["trades"][0]["net_pnl"] < 0
     assert result["summary"]["executed_trades"] == 1
+
+
+def test_check_range_complete_validates_start_and_end_dates():
+    assert _check_range_complete([{"time": "2026-12-20"}, {"time": "2026-12-24"}], "2026-12-20", "2026-12-24", is_daily=True) is True
+    assert _check_range_complete([{"time": "2026-12-20"}, {"time": "2026-12-22"}], "2026-12-20", "2026-12-24", is_daily=True) is False
+    assert _check_range_complete([{"time": "2026-12-21"}, {"time": "2026-12-24"}], "2026-12-20", "2026-12-24", is_daily=True) is False
+    assert _check_range_complete([], "2026-12-20", "2026-12-24", is_daily=True) is False

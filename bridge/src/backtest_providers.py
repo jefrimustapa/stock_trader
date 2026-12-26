@@ -361,7 +361,7 @@ def _fetch_finnhub_news_range(
                 })
         return items
     except Exception as exc:
-        logger.warning("Finnhub news range fetch failed for %s: %s", ticker, exc)
+        logger.warning("Finnhub news range fetch failed for %s: %s", ticker, type(exc).__name__)
         return []
 
 
