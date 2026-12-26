@@ -96,7 +96,12 @@ def test_moomoo_subscribed_fetcher_never_calls_history_kline():
     resp = fetcher("US.NVDA", "5m", "2026-12-22", "2026-12-22")
     assert resp["status"] == "OK"
     assert len(resp["candles"]) == 1
+    assert resp["is_complete"] is True
     assert released == [("US.NVDA", "5m")]
+
+    # Partial range MUST report is_complete=False to prevent cache poisoning
+    resp_partial = fetcher("US.NVDA", "5m", "2026-12-01", "2026-12-22")
+    assert resp_partial["is_complete"] is False
 
 
 def test_filter_news_point_in_time_drops_future_and_invalid_timestamps():
@@ -162,7 +167,7 @@ def test_run_full_system_backtest_rule4_and_sl_first(tmp_path: Path):
                 "is_complete": True,
                 "error": None,
                 "candles": [
-                    {"time": "2026-12-22 09:35:00", "open": 2.0, "high": 2.2, "low": 1.9, "close": 2.1, "volume": 10000},
+                    {"time": "2026-12-22 09:45:00", "open": 2.0, "high": 2.2, "low": 1.9, "close": 2.1, "volume": 10000},
                 ],
             }
         return {

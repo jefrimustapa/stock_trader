@@ -12,6 +12,7 @@ from __future__ import annotations
 import email.utils
 import json
 import logging
+import math
 import os
 import xml.etree.ElementTree as ET
 from datetime import datetime, time, timedelta, timezone
@@ -135,6 +136,8 @@ def parse_yahoo_chart_payload(payload: Any, is_daily: bool = False) -> List[Dict
             continue
         if o is None or h is None or l is None or c is None:
             continue
+        if not (math.isfinite(o) and math.isfinite(h) and math.isfinite(l) and math.isfinite(c)):
+            continue
         if o <= 0 or h <= 0 or l <= 0 or c <= 0 or v < 0:
             continue
         dt_ny = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(NY_TZ)
@@ -218,7 +221,15 @@ def build_moomoo_subscribed_fetcher(
                 return {"status": "ERROR", "candles": [], "is_complete": False, "error": str(err or "Subscribed K-line unavailable")}
             raw = resp.get("candles")
             candles = list(raw) if isinstance(raw, (list, tuple)) else []
-            return {"status": "OK", "candles": candles, "is_complete": bool(candles), "error": None}
+            is_complete = False
+            if candles:
+                from .backtest_cache import _parse_bar_timestamp_ny
+                first_raw = candles[0]
+                if isinstance(first_raw, dict):
+                    first_dt = _parse_bar_timestamp_ny(first_raw.get("time") or first_raw.get("time_key"))
+                    if first_dt is not None and first_dt.strftime("%Y-%m-%d") <= start_date:
+                        is_complete = True
+            return {"status": "OK", "candles": candles, "is_complete": is_complete, "error": None}
         except Exception as exc:
             logger.warning("Moomoo subscribed K-line failed for %s %s: %s", symbol, interval, exc)
             return {"status": "ERROR", "candles": [], "is_complete": False, "error": str(exc)}

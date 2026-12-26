@@ -224,9 +224,15 @@ def run_full_system_backtest(
     equity_state = float(config.starting_equity)
 
     # Pre-fetch bars per symbol once for the full range (cache-first, isolated DB).
+    # For daily bars, include a 7-day lookback prior to from_date so day 1 has pre-cutoff context.
+    fetch_start = (
+        (datetime.strptime(config.from_date, "%Y-%m-%d").date() - timedelta(days=7)).strftime("%Y-%m-%d")
+        if is_daily
+        else config.from_date
+    )
     bars_by_symbol: Dict[str, List[Tuple[datetime, Dict[str, Any]]]] = {}
     for sym in universe:
-        raw_bars = cache.get_bars(sym, config.interval, config.from_date, config.to_date)
+        raw_bars = cache.get_bars(sym, config.interval, fetch_start, config.to_date)
         parsed: List[Tuple[datetime, Dict[str, Any]]] = []
         for b in raw_bars:
             dt = _parse_bar_timestamp_ny(b.get("time"), is_daily=is_daily)
@@ -269,6 +275,20 @@ def run_full_system_backtest(
                 continue
 
             entry_dt_ny, entry_bar = pre_bars[-1]
+            # Rule 6 opening buffer check for intraday mode
+            if not is_daily:
+                entry_tod = entry_dt_ny.timetz().replace(tzinfo=None)
+                if entry_tod < win_start or entry_tod >= win_cutoff:
+                    decision_log.append({
+                        "ny_date": ny_date,
+                        "symbol": sym,
+                        "stage": "L0/RULE6",
+                        "decision": "SKIP",
+                        "reason": f"Entry bar {entry_tod.strftime('%H:%M:%S')} outside Rule 6 window",
+                        "news_used": 0,
+                        "news_dropped_future": 0,
+                    })
+                    continue
             indicators = _compute_pre_cutoff_indicators(pre_bars, entry_bar)
             price = indicators["price"]
 
