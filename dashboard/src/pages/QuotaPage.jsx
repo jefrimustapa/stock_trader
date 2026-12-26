@@ -348,28 +348,21 @@ export function QuotaPage({ initialQuotaData = null, onNavigate = null }) {
           >
             Settings
           </Button>
-          <Button
-            id="btn-export-quota-csv"
-            variant="outlined"
-            size="small"
-            startIcon={<DownloadIcon />}
-            onClick={handleExportCsv}
-            disabled={!isMoomooConnected || filteredCounters.length === 0}
-            sx={{ textTransform: 'none', fontWeight: 600, borderRadius: 2 }}
-          >
-            Export CSV
-          </Button>
-          <Button
-            id="btn-refresh-quota"
-            variant="contained"
-            size="small"
-            startIcon={<RestartAltIcon />}
-            onClick={() => fetchQuotaData(true)}
-            disabled={loading}
-            sx={{ textTransform: 'none', fontWeight: 600, borderRadius: 2, boxShadow: 'none' }}
-          >
-            Refresh
-          </Button>
+          <Tooltip title="Refresh live 30-day K-line quota & real-time slots (bypasses 30s cache)" arrow>
+            <span>
+              <Button
+                id="btn-refresh-quota"
+                variant="contained"
+                size="small"
+                startIcon={<RestartAltIcon />}
+                onClick={() => fetchQuotaData(true)}
+                disabled={loading}
+                sx={{ textTransform: 'none', fontWeight: 600, borderRadius: 2, boxShadow: 'none' }}
+              >
+                Refresh Quota
+              </Button>
+            </span>
+          </Tooltip>
         </Box>
       </Box>
 
@@ -834,22 +827,39 @@ export function QuotaPage({ initialQuotaData = null, onNavigate = null }) {
               </Typography>
             </Box>
 
-            <Chip
-              id="chip-quota-counter-count"
-              size="small"
-              label={
-                isMoomooConnected
-                  ? `${filteredCounters.length} / ${rawCounters.length} Symbols Retrieved`
-                  : 'Unavailable'
-              }
-              sx={{
-                fontWeight: 600,
-                fontSize: '0.75rem',
-                borderRadius: 1.5,
-                backgroundColor: isMoomooConnected ? tokens.primary.soft : tokens.secondary.soft,
-                color: isMoomooConnected ? tokens.primary.main : 'text.secondary',
-              }}
-            />
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
+              <Chip
+                id="chip-quota-counter-count"
+                size="small"
+                label={
+                  isMoomooConnected
+                    ? `${filteredCounters.length} / ${rawCounters.length} Symbols Retrieved`
+                    : 'Unavailable'
+                }
+                sx={{
+                  fontWeight: 600,
+                  fontSize: '0.75rem',
+                  borderRadius: 1.5,
+                  backgroundColor: isMoomooConnected ? tokens.primary.soft : tokens.secondary.soft,
+                  color: isMoomooConnected ? tokens.primary.main : 'text.secondary',
+                }}
+              />
+              <Tooltip title="Download currently displayed table rows as CSV" arrow>
+                <span>
+                  <Button
+                    id="btn-export-quota-csv"
+                    variant="outlined"
+                    size="small"
+                    startIcon={<DownloadIcon />}
+                    onClick={handleExportCsv}
+                    disabled={!isMoomooConnected || filteredCounters.length === 0}
+                    sx={{ textTransform: 'none', fontWeight: 600, borderRadius: 2 }}
+                  >
+                    Export CSV
+                  </Button>
+                </span>
+              </Tooltip>
+            </Box>
           </Box>
 
           {/* Controls Toolbar */}
