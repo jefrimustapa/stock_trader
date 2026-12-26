@@ -35,6 +35,7 @@ assert.equal(
 const agentsSrc = read('src/pages/AgentsPage.jsx');
 const portfolioSrc = read('src/pages/PortfolioPage.jsx');
 const settingsSrc = read('src/pages/SettingsPage.jsx');
+const dataAuditSrc = read('src/components/settings/DataAuditTab.jsx');
 const docsSrc = read('src/pages/DocumentationPage.jsx');
 
 // Verdict Summary Paper (scoped block check): borderLeft 'none' + ::before width 4 + pl: 2 + '0 8px 8px 0'
@@ -66,11 +67,11 @@ assert.ok(
   'PortfolioPage modal box must use flat-left 4px bar with borderLeftColor'
 );
 
-// SettingsPage audit log boxes (2x, using borderLeftColor)
-const settingsNoteMatches = settingsSrc.match(/borderRadius:\s*'0 6px 6px 0'/g) || [];
-assert.equal(settingsNoteMatches.length, 2, `Expected 2 flat-left audit log boxes in SettingsPage, got ${settingsNoteMatches.length}`);
-const settingsColorMatches = settingsSrc.match(/borderLeftColor:\s*sneatTokens\.primary\.main/g) || [];
-assert.equal(settingsColorMatches.length, 2, `Expected 2 borderLeftColor audit logs in SettingsPage, got ${settingsColorMatches.length}`);
+// DataAuditTab unified audit log box (1x, using borderLeftColor)
+const settingsNoteMatches = dataAuditSrc.match(/borderRadius:\s*'0 6px 6px 0'/g) || [];
+assert.equal(settingsNoteMatches.length, 1, `Expected 1 flat-left audit log box in DataAuditTab, got ${settingsNoteMatches.length}`);
+const settingsColorMatches = dataAuditSrc.match(/borderLeftColor:\s*sneatTokens\.primary\.main/g) || [];
+assert.equal(settingsColorMatches.length, 1, `Expected 1 borderLeftColor audit log in DataAuditTab, got ${settingsColorMatches.length}`);
 
 // DocumentationPage interactive step card: borderLeft 'none' + ::before width isActive ? 6 : 4 + hover recolor + left padding
 const docsBlockMatch = docsSrc.match(/<Paper[\s\S]*?variant="outlined"[\s\S]*?sx=\{\{[\s\S]*?\}\}\s*>\s*<Chip/);
@@ -93,6 +94,7 @@ for (const [name, src] of [
   ['AgentsPage.jsx', agentsSrc],
   ['PortfolioPage.jsx', portfolioSrc],
   ['SettingsPage.jsx', settingsSrc],
+  ['DataAuditTab.jsx', dataAuditSrc],
   ['DocumentationPage.jsx', docsSrc],
 ]) {
   assert.ok(!curvedForward.test(src), `Found curved borderRadius -> borderLeft/borderLeftWidth in ${name}`);

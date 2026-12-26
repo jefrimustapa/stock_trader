@@ -134,7 +134,7 @@ function boxesOverlap(a, b) {
       assert(!(await page.locator('#select-settings-section').isVisible()), `${vp.name}: #select-settings-section should be hidden`);
     }
 
-    // 5. Standardized Typography, Buttons (44px nowrap), and Chips (38px, 8px gap) across all 4 tabs
+    // 5. Standardized Typography, Buttons (44px nowrap), and Chips (38px, 8px gap) across all 5 tabs
     const expectedTitleSize = vp.isMobile ? '16px' : '18px';
 
     const switchToTab = async (tabIdx, desktopSelector, mobileOptionText) => {
@@ -205,28 +205,29 @@ function boxesOverlap(a, b) {
       }
     };
 
-    // Tab 0: L0 Screener Parameters
-    await verifyTypographyByText('1. Minimum Stock Price (MIN_PRICE)', expectedTitleSize, 600);
-    await verifyTypographyByText('Quick Presets:', '13px', 600);
-    await verifyTypographyByText('Filter out sub-dollar', '13px');
+    // Tab 0: L0 Screener
+    await verifyTypographyByText('Min Stock Price', expectedTitleSize, 600);
+    await verifyTypographyByText('Presets:', '13px', 600);
+    await verifyTypographyByText('Blocks penny stocks', '13px');
     await verifyActionButton('#btnSaveConfig');
     await verifyActionButton('#btnResetDefaults');
-    await verifyPresetChips(['$1.00 (Boundary)', '$100M (Micro)', '100k', 'Standard (0.5 - 20.0)', 'Conservative (3 stocks / 6 max)']);
+    await verifyPresetChips(['$1', '$100M', '100K', 'Standard (0.5 – 20.0)', 'Conservative (3)']);
 
-    // Tab 1: Capital & Risk Management
-    await switchToTab(1, '#tab-capital-risk', 'Capital & Risk Management');
+    // Tab 1: Trading & Risk
+    await switchToTab(1, '#tab-capital-risk', 'Trading & Risk');
     await page.waitForSelector('#btnSaveCapitalConfig', { timeout: 5000 });
-    await verifyTypographyByText('Active Trading Mode (TRADING_MODE)', expectedTitleSize, 600);
+    await verifyTypographyByText('Active Trading Mode', expectedTitleSize, 600);
     await verifyTypographyByText('Maximum Capital Ceiling (Limit Buying Power)', expectedTitleSize, 600);
-    await verifyTypographyByText('Capital Ceiling Presets:', '13px', 600);
+    await verifyTypographyByText('Presets:', '13px', 600);
     await verifyActionButton('#btnSaveCapitalConfig');
     await verifyActionButton('#btnResetCapitalDefaults');
     await verifyActionButton('#btn-settings-toggle-trading-mode');
-    await verifyPresetChips(['$10,000 (Small Test)']);
+    await verifyPresetChips(['$10,000']);
 
-    // Tab 2: OpenD Gateway Management
-    await switchToTab(2, '#tab-opend-gateway', 'OpenD Gateway Management');
+    // Tab 2: Gateway & API
+    await switchToTab(2, '#tab-opend-gateway', 'Gateway & API');
     await page.waitForSelector('#tab-panel-opend', { timeout: 5000 });
+    await page.waitForSelector('#card-finnhub-api-key', { timeout: 5000 });
     const hasConnectedCard = await page.locator('text=Active & Connected Moomoo Broker Session').count();
     if (hasConnectedCard > 0) {
       await verifyTypographyByText('Active & Connected Moomoo Broker Session', expectedTitleSize, 600);
@@ -235,19 +236,24 @@ function boxesOverlap(a, b) {
       await verifyTypographyByText('Moomoo Sign-In & Credentials', expectedTitleSize, 600);
     }
 
-    // Tab 3: Agent Activity Display
-    await switchToTab(3, '#tab-agent-display', 'Agent Activity Display');
+    // Tab 3: Display
+    await switchToTab(3, '#tab-agent-display', 'Display');
     await page.waitForSelector('#btnSaveAgentDisplayConfig', { timeout: 5000 });
-    await verifyTypographyByText('Agent Activity Table Pagination Configuration', expectedTitleSize, 600);
-    await verifyTypographyByText('Agent Pipeline Dispatch Interval', expectedTitleSize, 600);
-    await verifyTypographyByText('Entries Per Page (Options: 5, 10, 25, 50):', '13px', 600);
+    await verifyTypographyByText('Agent Activity Table Pagination', expectedTitleSize, 600);
+    await verifyTypographyByText('Entries Per Page:', '13px', 600);
     await verifyTypographyByText('Current value:', '13px');
     await verifyActionButton('#btnSaveAgentDisplayConfig');
-    await verifyActionButton('#btnSaveDispatchInterval');
-    await verifyPresetChips(['5 entries / page', '15s']);
+    await verifyPresetChips(['5 entries / page']);
+
+    // Tab 4: Data & Audit
+    await switchToTab(4, '#tab-data-audit', 'Data & Audit');
+    await page.waitForSelector('#card-data-retention-policy', { timeout: 5000 });
+    await page.waitForSelector('#card-audit-log', { timeout: 5000 });
+    await verifyTypographyByText('Data Retention Policy', expectedTitleSize, 600);
+    await verifyTypographyByText('Change Audit Log', expectedTitleSize, 600);
 
     // Switch back to Tab 0 for clean next iteration
-    await switchToTab(0, '#tab-screener-config', 'L0 Screener Parameters');
+    await switchToTab(0, '#tab-screener-config', 'L0 Screener');
   }
 
   // E2E Real-Path Scenario on 390x844
@@ -263,19 +269,19 @@ function boxesOverlap(a, b) {
 
   // Switch sections via mobile dropdown
   await page.click('#select-settings-section');
-  await page.click('li[role="option"]:has-text("Capital & Risk Management")');
+  await page.click('li[role="option"]:has-text("Trading & Risk")');
   await page.waitForSelector('#btnSaveCapitalConfig', { timeout: 5000 });
-  console.log('Switched to Capital & Risk Management via mobile dropdown.');
+  console.log('Switched to Trading & Risk via mobile dropdown.');
 
   await page.click('#select-settings-section');
-  await page.click('li[role="option"]:has-text("L0 Screener Parameters")');
+  await page.click('li[role="option"]:has-text("L0 Screener")');
   await page.waitForSelector('#btnSaveConfig', { timeout: 5000 });
-  console.log('Switched back to L0 Screener Parameters via mobile dropdown.');
+  console.log('Switched back to L0 Screener via mobile dropdown.');
 
   // Click price preset chip
-  await page.click('text=$2.00 (Small Cap)');
-  const minPriceVal = await page.locator('#min_price, input[name="min_price"]').first().inputValue().catch(() => null);
-  console.log('Clicked $2.00 preset; inputValue:', minPriceVal);
+  await page.click('span.MuiChip-label:text-is("$2")');
+  const minPriceVal = await page.locator('#inputMinPrice').inputValue().catch(() => null);
+  console.log('Clicked $2 preset; inputValue:', minPriceVal);
 
   // Screenshot light mode mobile
   await page.screenshot({ path: `${SCREENSHOT_DIR}/hom705_mobile_390_light.png`, fullPage: false });
