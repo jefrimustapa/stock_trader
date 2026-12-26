@@ -637,8 +637,7 @@ def call_paperclip_agent_llm(
             }
 
         # 3. Poll comments (author-filtered) with terminal-state fail-fast
-        deadline = time.monotonic() + eff_timeout
-        while time.monotonic() < deadline:
+        def _poll_verdict_once() -> Optional[Dict[str, Any]]:
             comments_resp = _request("GET", f"{api_url}/api/issues/{issue_id}/comments")
             if comments_resp.status_code < 400:
                 comments = _extract_comments_list(comments_resp.json())
@@ -650,11 +649,22 @@ def call_paperclip_agent_llm(
                     verdict = _extract_verdict_json(str(raw_body or ""))
                     if verdict is not None:
                         return verdict
+            return None
+
+        deadline = time.monotonic() + eff_timeout
+        while time.monotonic() < deadline:
+            verdict = _poll_verdict_once()
+            if verdict is not None:
+                return verdict
 
             status_resp = _request("GET", f"{api_url}/api/issues/{issue_id}")
             if status_resp.status_code < 400:
                 issue_status = str((status_resp.json() or {}).get("status") or "").strip().lower()
                 if issue_status in _TERMINAL_ISSUE_STATUSES:
+                    # One final comment check in case agent posted verdict just before marking done.
+                    final_verdict = _poll_verdict_once()
+                    if final_verdict is not None:
+                        return final_verdict
                     return {
                         "action": "SKIP",
                         "confidence": 0.0,
@@ -684,7 +694,9 @@ def call_paperclip_agent_llm(
     finally:
         if issue_id:
             try:
-                _request("PATCH", f"{api_url}/api/issues/{issue_id}", json={"status": "cancelled"})
+                patch_resp = _request("PATCH", f"{api_url}/api/issues/{issue_id}", json={"status": "cancelled"})
+                if patch_resp.status_code >= 400:
+                    logger.warning("Failed to cancel backtest issue %s: HTTP %s", issue_id, patch_resp.status_code)
             except Exception as cleanup_exc:
                 logger.warning("Failed to cancel backtest issue %s: %s", issue_id, type(cleanup_exc).__name__)
 
