@@ -36,7 +36,8 @@ import TerminalIcon from '@mui/icons-material/Terminal';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import NewspaperIcon from '@mui/icons-material/Newspaper';
 import AssessmentIcon from '@mui/icons-material/Assessment';
-import { getMoomooTokens, moomooTokens } from '../theme';
+import { getMoomooTokens } from '../theme';
+import { isOpendConnectedStatus } from './KpiCards';
 
 const SIDEBAR_WIDTH = 260;
 
@@ -90,7 +91,7 @@ export function Layout({
 
   const getStatusChip = (st) => {
     const s = String(st).toUpperCase();
-    if (s.includes('CONNECT') && !s.includes('ERROR') && !s.includes('DISCONNECT')) {
+    if (isOpendConnectedStatus(s)) {
       return {
         label: 'CONNECTED',
         color: 'success',
@@ -174,7 +175,7 @@ export function Layout({
             width: 38,
             height: 38,
             borderRadius: '8px',
-            backgroundColor: moomooTokens.primary.main,
+            backgroundColor: tokens.primary.main,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -512,8 +513,8 @@ export function Layout({
                 id="chip-user-info"
                 label={typeof user === 'string' ? user : (user.username || user.email || 'User')}
                 sx={{
-                  backgroundColor: moomooTokens.primary.soft,
-                  color: moomooTokens.primary.main,
+                  backgroundColor: tokens.primary.soft,
+                  color: tokens.primary.main,
                   fontWeight: 600,
                   fontSize: '0.75rem',
                   display: { xs: 'none', sm: 'inline-flex' },

@@ -38,7 +38,7 @@ function test(name, fn) {
 
 console.log('Running Overview UX BVA & Branch Tests...');
 
-const { KpiCards, formatCurrency, formatSignedCurrency, maskAccountId } = await loadModule('src/components/KpiCards.jsx');
+const { KpiCards, formatCurrency, formatSignedCurrency, maskAccountId, parseFinite, isOpendConnectedStatus } = await loadModule('src/components/KpiCards.jsx');
 const { OverviewPage, deriveDiagnostics, formatLastUpdated } = await loadModule('src/pages/OverviewPage.jsx');
 const { Layout, navItems, navGroups } = await loadModule('src/components/Layout.jsx');
 const { resolveL0TabFromHash } = await loadModule('src/pages/L0Page.jsx');
@@ -53,6 +53,8 @@ test('OverviewPage & KpiCards use dynamic getMoomooTokens instead of sneatTokens
   assert.ok(!overviewSrc.includes('System Normal'), 'OverviewPage must not hardcode System Normal');
   assert.ok(overviewSrc.includes('getMoomooTokens'), 'OverviewPage must use getMoomooTokens');
   assert.ok(kpiSrc.includes('getMoomooTokens'), 'KpiCards must use getMoomooTokens');
+  const layoutSrc = fs.readFileSync(path.join(__dirname, 'src/components/Layout.jsx'), 'utf8');
+  assert.ok(!layoutSrc.includes('moomooTokens'), 'Layout must use dynamic tokens instead of static moomooTokens');
 });
 
 // 2. Formatting & Account ID masking BVA
@@ -62,6 +64,8 @@ test('formatCurrency & formatSignedCurrency handle BVA values', () => {
   assert.strictEqual(formatCurrency(''), 'N/A');
   assert.strictEqual(formatCurrency(NaN), 'N/A');
   assert.strictEqual(formatCurrency(Infinity), 'N/A');
+  assert.strictEqual(formatCurrency(true), 'N/A');
+  assert.strictEqual(formatCurrency(false), 'N/A');
   assert.strictEqual(formatCurrency(0), '$0.00');
   assert.strictEqual(formatCurrency(1234.5), '$1,234.50');
   assert.strictEqual(formatCurrency(-42.1), '-$42.10');
@@ -70,6 +74,43 @@ test('formatCurrency & formatSignedCurrency handle BVA values', () => {
   assert.strictEqual(formatSignedCurrency(15.25), '+$15.25');
   assert.strictEqual(formatSignedCurrency(-8.9), '-$8.90');
   assert.strictEqual(formatSignedCurrency(NaN), 'N/A');
+  assert.strictEqual(formatSignedCurrency(true), 'N/A');
+  assert.strictEqual(formatSignedCurrency(false), 'N/A');
+  assert.strictEqual(parseFinite(''), null);
+  assert.strictEqual(parseFinite(true), null);
+  assert.strictEqual(parseFinite(Infinity), null);
+});
+
+test('isOpendConnectedStatus rejects transitional and error states', () => {
+  assert.strictEqual(isOpendConnectedStatus('CONNECTED'), true);
+  assert.strictEqual(isOpendConnectedStatus('CONNECTED (SIMULATE)'), true);
+  assert.strictEqual(isOpendConnectedStatus('CONNECTING'), false);
+  assert.strictEqual(isOpendConnectedStatus('RECONNECTING'), false);
+  assert.strictEqual(isOpendConnectedStatus('DISCONNECTED'), false);
+  assert.strictEqual(isOpendConnectedStatus('CONNECT_ERROR'), false);
+  assert.strictEqual(isOpendConnectedStatus(''), false);
+  assert.strictEqual(isOpendConnectedStatus(null), false);
+});
+
+test('deriveDiagnostics treats NaN/Infinity remain_quota as unavailable', () => {
+  const dNaN = deriveDiagnostics(
+    { status: 'healthy', bridge: { status: 'ok', opend_status: 'CONNECTED' } },
+    { status: 'HEALTHY', connected: true, remain_quota: NaN, used_quota: 10, total_quota: 100 }
+  );
+  assert.strictEqual(dNaN.overall.label, 'Degraded');
+  assert.strictEqual(dNaN.quota.label, 'UNAVAILABLE');
+  const dInf = deriveDiagnostics(
+    { status: 'healthy', bridge: { status: 'ok', opend_status: 'CONNECTED' } },
+    { status: 'HEALTHY', connected: true, remain_quota: Infinity, used_quota: 10, total_quota: 100 }
+  );
+  assert.strictEqual(dInf.overall.label, 'Degraded');
+  assert.strictEqual(dInf.quota.label, 'UNAVAILABLE');
+  const dConnecting = deriveDiagnostics(
+    { status: 'healthy', bridge: { status: 'ok', opend_status: 'CONNECTING' } },
+    { status: 'HEALTHY', connected: true, remain_quota: 90, used_quota: 10, total_quota: 100 }
+  );
+  assert.strictEqual(dConnecting.overall.label, 'Degraded');
+  assert.strictEqual(dConnecting.opend.tone, 'warning');
 });
 
 test('maskAccountId handles empty, short, and long IDs', () => {
@@ -210,6 +251,7 @@ test('OverviewPage renders exact server.js /api/portfolio position fields safely
           watchlist: {
             watchlist: [
               { symbol: 'US.AAPL', name: 'Apple Inc Very Long Name That Must Truncate Cleanly', lane: 'MOMENTUM', price: 190.5, change_pct: -2.35, rvol_15m: 1.45 },
+              { symbol: 'US.NULLW', name: 'Missing Metrics Row', lane: 'SETUP', price: 12.0, change_pct: null, rvol_15m: '' },
             ],
           },
         },
@@ -230,6 +272,8 @@ test('OverviewPage renders exact server.js /api/portfolio position fields safely
   assert.ok(html.includes('US.MSFT'));
   assert.ok(html.includes('-$12.34 (-1.54%)'));
   assert.ok(html.includes('US.EMPTY'));
+  assert.ok(html.includes('US.NULLW'));
+  assert.ok(!html.includes('0.00x'));
   assert.ok(!html.includes('NaN'));
   assert.ok(html.includes('US.AAPL'));
   assert.ok(html.includes('System Healthy'));

@@ -18,18 +18,27 @@ import QueryStatsIcon from '@mui/icons-material/QueryStats';
 import ArrowForwardIosIcon from '@mui/icons-material/ArrowForwardIos';
 import { getMoomooTokens } from '../theme';
 
-export function formatCurrency(val) {
-  if (val === null || val === undefined || val === '') return 'N/A';
+export function parseFinite(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
   const num = Number(val);
-  if (!Number.isFinite(num)) return 'N/A';
+  return Number.isFinite(num) ? num : null;
+}
+
+export function isOpendConnectedStatus(status) {
+  const s = String(status || '').trim().toUpperCase();
+  return /\bCONNECTED\b/.test(s) && !s.includes('DISCONNECT') && !s.includes('ERROR') && !s.includes('UNCONNECT');
+}
+
+export function formatCurrency(val) {
+  const num = parseFinite(val);
+  if (num === null) return 'N/A';
   const sign = num < 0 ? '-' : '';
   return `${sign}$${Math.abs(num).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export function formatSignedCurrency(val) {
-  if (val === null || val === undefined || val === '') return 'N/A';
-  const num = Number(val);
-  if (!Number.isFinite(num)) return 'N/A';
+  const num = parseFinite(val);
+  if (num === null) return 'N/A';
   const sign = num > 0 ? '+' : (num < 0 ? '-' : '');
   return `${sign}$${Math.abs(num).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
@@ -66,8 +75,7 @@ export function KpiCards({ statusData, dataPayload, portfolioData, onNavigate })
   // OpenD Gateway KPI
   const opendStatus = bridge.opend_status || bridge.status || 'UNKNOWN';
   const trdEnv = bridge.trd_env || bridge.environment || bridge.account_info?.env || 'SIMULATE';
-  const opendUpper = String(opendStatus).toUpperCase();
-  const isOpendConnected = opendUpper.includes('CONNECT') && !opendUpper.includes('ERROR') && !opendUpper.includes('DISCONNECT');
+  const isOpendConnected = isOpendConnectedStatus(opendStatus);
 
   // Moomoo Account Balance KPI
   const rawTotalPortfolio =
@@ -101,33 +109,36 @@ export function KpiCards({ statusData, dataPayload, portfolioData, onNavigate })
   const summary = portfolioData?.summary || {};
   const positionsList = Array.isArray(portfolioData?.positions) ? portfolioData.positions : [];
   const rawPosCount = summary.position_count ?? positionsList.length;
-  const positionCount = Number.isFinite(Number(rawPosCount)) ? Number(rawPosCount) : 0;
+  const parsedPosCount = parseFinite(rawPosCount);
+  const positionCount = parsedPosCount !== null ? parsedPosCount : 0;
   const rawNetPl = summary.total_net_pl ?? summary.total_unrealized_pl ?? null;
-  const netPlNum = rawNetPl !== null && rawNetPl !== undefined && Number.isFinite(Number(rawNetPl)) ? Number(rawNetPl) : null;
+  const netPlNum = parseFinite(rawNetPl);
   const hasPortfolioData = Boolean(portfolioData && (portfolioData.summary || Array.isArray(portfolioData.positions)));
   const isPlPositive = netPlNum !== null && netPlNum >= 0;
   const isPortfolioStale = Boolean(portfolioData?.is_stale || portfolioData?.stale);
   const grossPlDisplay = hasPortfolioData ? formatSignedCurrency(summary.total_gross_pl ?? summary.total_unrealized_pl ?? 0) : 'N/A';
   const estFeesDisplay = hasPortfolioData ? formatCurrency(summary.total_estimated_fees ?? 0) : 'N/A';
-  const netPlPctRaw = summary.total_net_pl_pct ?? summary.total_pl_pct;
-  const netPlPct = (netPlPctRaw !== null && netPlPctRaw !== undefined && Number.isFinite(Number(netPlPctRaw)))
-    ? `${Number(netPlPctRaw) >= 0 ? '+' : ''}${Number(netPlPctRaw).toFixed(2)}%`
+  const netPlPctNum = parseFinite(summary.total_net_pl_pct ?? summary.total_pl_pct);
+  const netPlPct = netPlPctNum !== null
+    ? `${netPlPctNum >= 0 ? '+' : ''}${netPlPctNum.toFixed(2)}%`
     : null;
 
   // Real Moomoo OpenAPI K-Line Quota (HOM-217)
   const moomooQuota = dataPayload?.moomoo_quota || watchlistData?.moomoo_quota;
+  const remainQuotaNum = parseFinite(moomooQuota?.remain_quota);
+  const usedQuotaNum = parseFinite(moomooQuota?.used_quota);
   const isMoomooConnected = Boolean(
     moomooQuota &&
     moomooQuota.status === 'HEALTHY' &&
     moomooQuota.connected &&
-    typeof moomooQuota.remain_quota === 'number'
+    remainQuotaNum !== null
   );
-  const klineRemaining = isMoomooConnected ? moomooQuota.remain_quota : '-';
-  const klineUsed = isMoomooConnected ? moomooQuota.used_quota : null;
+  const klineRemaining = isMoomooConnected ? remainQuotaNum : '-';
+  const klineUsed = isMoomooConnected ? usedQuotaNum : null;
   const computedTotal = isMoomooConnected
-    ? (moomooQuota.total_quota ?? ((typeof moomooQuota.used_quota === 'number' && typeof moomooQuota.remain_quota === 'number') ? (moomooQuota.used_quota + moomooQuota.remain_quota) : null))
-    : (dataPayload?.total_quota ?? watchlistData?.total_quota ?? null);
-  const klineTotal = (typeof computedTotal === 'number' && computedTotal > 0) ? computedTotal : null;
+    ? (parseFinite(moomooQuota.total_quota) ?? ((usedQuotaNum !== null && remainQuotaNum !== null) ? (usedQuotaNum + remainQuotaNum) : null))
+    : parseFinite(dataPayload?.total_quota ?? watchlistData?.total_quota);
+  const klineTotal = (computedTotal !== null && computedTotal > 0) ? computedTotal : null;
   const klinePercent = isMoomooConnected && klineTotal > 0 ? Math.min(100, Math.max(0, ((klineUsed || 0) / klineTotal) * 100)) : 0;
 
   const cardActionSx = {
@@ -138,13 +149,21 @@ export function KpiCards({ statusData, dataPayload, portfolioData, onNavigate })
     borderColor: 'divider',
     borderRadius: 2.5,
     backgroundColor: 'background.paper',
-    '&:hover, &:focus-visible': {
+    '&:hover': {
       transform: 'translateY(-2px)',
       boxShadow: theme.palette.mode === 'dark'
         ? '0 8px 24px rgba(0, 0, 0, 0.35)'
         : '0 8px 20px rgba(17, 24, 39, 0.08)',
       borderColor: 'primary.main',
-      outline: 'none',
+    },
+    '&:focus-visible': {
+      transform: 'translateY(-2px)',
+      boxShadow: theme.palette.mode === 'dark'
+        ? '0 8px 24px rgba(0, 0, 0, 0.35)'
+        : '0 8px 20px rgba(17, 24, 39, 0.08)',
+      borderColor: 'primary.main',
+      outline: `2px solid ${tokens.primary.main}`,
+      outlineOffset: 2,
     },
   };
 

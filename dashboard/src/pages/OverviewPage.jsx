@@ -32,13 +32,9 @@ import AccessTimeIcon from '@mui/icons-material/AccessTime';
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
 import { getMoomooTokens } from '../theme';
-import { KpiCards, formatCurrency, formatSignedCurrency } from '../components/KpiCards';
+import { KpiCards, formatCurrency, formatSignedCurrency, parseFinite, isOpendConnectedStatus } from '../components/KpiCards';
 
-export function parseFinite(val) {
-  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
-  const num = Number(val);
-  return Number.isFinite(num) ? num : null;
-}
+export { parseFinite, isOpendConnectedStatus };
 
 export function deriveDiagnostics(statusData, moomooQuota) {
   const bridge = statusData?.bridge || null;
@@ -49,22 +45,23 @@ export function deriveDiagnostics(statusData, moomooQuota) {
     String(bridge.status || '').toLowerCase() !== 'error'
   );
   const opendStatus = bridge?.opend_status || bridge?.status || 'UNKNOWN';
-  const opendUpper = String(opendStatus).toUpperCase();
-  const isOpendConnected = opendUpper.includes('CONNECT') && !opendUpper.includes('ERROR') && !opendUpper.includes('DISCONNECT');
+  const isOpendConnected = isOpendConnectedStatus(opendStatus);
   const isApiHealthy = String(statusData?.status || '').toLowerCase() === 'healthy';
 
+  const remainQuotaNum = parseFinite(moomooQuota?.remain_quota);
+  const usedQuotaNum = parseFinite(moomooQuota?.used_quota);
   const isMoomooConnected = Boolean(
     moomooQuota &&
     moomooQuota.status === 'HEALTHY' &&
     moomooQuota.connected &&
-    typeof moomooQuota.remain_quota === 'number'
+    remainQuotaNum !== null
   );
   const computedTotal = isMoomooConnected
-    ? (moomooQuota.total_quota ?? ((typeof moomooQuota.used_quota === 'number' && typeof moomooQuota.remain_quota === 'number') ? (moomooQuota.used_quota + moomooQuota.remain_quota) : null))
+    ? (parseFinite(moomooQuota.total_quota) ?? ((usedQuotaNum !== null && remainQuotaNum !== null) ? (usedQuotaNum + remainQuotaNum) : null))
     : null;
-  const klineTotal = (typeof computedTotal === 'number' && computedTotal > 0) ? computedTotal : null;
+  const klineTotal = (computedTotal !== null && computedTotal > 0) ? computedTotal : null;
   const klinePercent = isMoomooConnected && klineTotal > 0
-    ? Math.min(100, Math.max(0, ((moomooQuota.used_quota || 0) / klineTotal) * 100))
+    ? Math.min(100, Math.max(0, ((usedQuotaNum || 0) / klineTotal) * 100))
     : 0;
 
   let overall = { label: 'System Healthy', tone: 'success' };
@@ -90,9 +87,9 @@ export function deriveDiagnostics(statusData, moomooQuota) {
     },
     quota: {
       isConnected: isMoomooConnected,
-      remaining: isMoomooConnected ? moomooQuota.remain_quota : '-',
+      remaining: isMoomooConnected ? remainQuotaNum : '-',
       percent: klinePercent,
-      label: isMoomooConnected ? `${moomooQuota.remain_quota} REMAINING` : 'UNAVAILABLE',
+      label: isMoomooConnected ? `${remainQuotaNum} REMAINING` : 'UNAVAILABLE',
       tone: !isMoomooConnected ? 'error' : (klinePercent > 80 ? 'error' : 'success'),
     },
   };
@@ -467,8 +464,9 @@ export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigat
                         </TableHead>
                         <TableBody>
                           {previewItems.map((c) => {
-                            const chg = Number.isFinite(Number(c.change_pct)) ? Number(c.change_pct) : 0;
-                            const isPos = chg >= 0;
+                            const chg = parseFinite(c.change_pct);
+                            const rvol = parseFinite(c.rvol_15m);
+                            const isPos = chg !== null && chg >= 0;
                             const isMomentum = String(c.lane || '').toUpperCase() === 'MOMENTUM';
                             return (
                               <TableRow
@@ -517,18 +515,18 @@ export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigat
                                 <TableCell align="right">
                                   <Chip
                                     size="small"
-                                    label={`${isPos ? '+' : ''}${chg.toFixed(2)}%`}
+                                    label={chg === null ? 'N/A' : `${isPos ? '+' : ''}${chg.toFixed(2)}%`}
                                     sx={{
                                       height: 20,
                                       fontSize: '0.68rem',
                                       fontWeight: 700,
                                       borderRadius: 1,
-                                      ...toneStyle(isPos ? 'success' : 'error'),
+                                      ...toneStyle(chg === null ? 'secondary' : (isPos ? 'success' : 'error')),
                                     }}
                                   />
                                 </TableCell>
                                 <TableCell align="right" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                                  {Number.isFinite(Number(c.rvol_15m)) ? `${Number(c.rvol_15m).toFixed(2)}x` : '0.00x'}
+                                  {rvol === null ? 'N/A' : `${rvol.toFixed(2)}x`}
                                 </TableCell>
                               </TableRow>
                             );
@@ -540,8 +538,9 @@ export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigat
                     {/* Mobile Stacked Rows (no clipped Change / RVOL) */}
                     <Box sx={{ display: { xs: 'flex', sm: 'none' }, flexDirection: 'column', gap: 1 }}>
                       {previewItems.map((c) => {
-                        const chg = Number.isFinite(Number(c.change_pct)) ? Number(c.change_pct) : 0;
-                        const isPos = chg >= 0;
+                        const chg = parseFinite(c.change_pct);
+                        const rvol = parseFinite(c.rvol_15m);
+                        const isPos = chg !== null && chg >= 0;
                         const isMomentum = String(c.lane || '').toUpperCase() === 'MOMENTUM';
                         return (
                           <Box
@@ -586,10 +585,10 @@ export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigat
                                 sx={{
                                   fontWeight: 700,
                                   fontSize: '0.68rem',
-                                  color: isPos ? tokens.success.main : tokens.error.main,
+                                  color: chg === null ? 'text.secondary' : (isPos ? tokens.success.main : tokens.error.main),
                                 }}
                               >
-                                {`${isPos ? '+' : ''}${chg.toFixed(2)}%`} &bull; {Number.isFinite(Number(c.rvol_15m)) ? `${Number(c.rvol_15m).toFixed(2)}x` : '0.00x'}
+                                {chg === null ? 'N/A' : `${isPos ? '+' : ''}${chg.toFixed(2)}%`} &bull; {rvol === null ? 'N/A' : `${rvol.toFixed(2)}x`}
                               </Typography>
                             </Box>
                           </Box>
