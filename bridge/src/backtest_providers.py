@@ -15,7 +15,7 @@ import logging
 import math
 import os
 import xml.etree.ElementTree as ET
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
@@ -153,6 +153,29 @@ def parse_yahoo_chart_payload(payload: Any, is_daily: bool = False) -> List[Dict
     return candles
 
 
+def _check_range_complete(
+    candles: List[Dict[str, Any]],
+    start_date: str,
+    end_date: str,
+    is_daily: bool,
+) -> bool:
+    """Return True only when parsed candle dates span [start_date, end_date]."""
+    if not candles:
+        return False
+    from .backtest_cache import _parse_bar_timestamp_ny
+
+    dates: List[str] = []
+    for c in candles:
+        if not isinstance(c, dict):
+            continue
+        dt = _parse_bar_timestamp_ny(c.get("time") or c.get("time_key"), is_daily=is_daily)
+        if dt is not None:
+            dates.append(dt.strftime("%Y-%m-%d"))
+    if not dates:
+        return False
+    return min(dates) <= start_date and max(dates) >= end_date
+
+
 def build_yahoo_fetcher(
     http_client: Optional[httpx.Client] = None,
 ) -> Callable[[str, str, str, str], Dict[str, Any]]:
@@ -191,10 +214,12 @@ def build_yahoo_fetcher(
                 return {"status": "ERROR", "candles": [], "is_complete": False, "error": "Yahoo Finance rate limit (HTTP 429)"}
             if resp.status_code >= 400:
                 return {"status": "ERROR", "candles": [], "is_complete": False, "error": f"Yahoo Finance HTTP {resp.status_code}"}
-            candles = parse_yahoo_chart_payload(resp.json(), is_daily=(yahoo_interval == "1d"))
+            is_daily = yahoo_interval == "1d"
+            candles = parse_yahoo_chart_payload(resp.json(), is_daily=is_daily)
             if not candles:
                 return {"status": "OK", "candles": [], "is_complete": False, "error": "No Yahoo bars returned"}
-            return {"status": "OK", "candles": candles, "is_complete": True, "error": None}
+            is_complete = _check_range_complete(candles, start_date, end_date, is_daily=is_daily)
+            return {"status": "OK", "candles": candles, "is_complete": is_complete, "error": None}
         except Exception as exc:
             logger.warning("Yahoo chart fetch failed for %s %s: %s", symbol, interval, exc)
             return {"status": "ERROR", "candles": [], "is_complete": False, "error": str(exc)}
@@ -221,14 +246,7 @@ def build_moomoo_subscribed_fetcher(
                 return {"status": "ERROR", "candles": [], "is_complete": False, "error": str(err or "Subscribed K-line unavailable")}
             raw = resp.get("candles")
             candles = list(raw) if isinstance(raw, (list, tuple)) else []
-            is_complete = False
-            if candles:
-                from .backtest_cache import _parse_bar_timestamp_ny
-                first_raw = candles[0]
-                if isinstance(first_raw, dict):
-                    first_dt = _parse_bar_timestamp_ny(first_raw.get("time") or first_raw.get("time_key"))
-                    if first_dt is not None and first_dt.strftime("%Y-%m-%d") <= start_date:
-                        is_complete = True
+            is_complete = _check_range_complete(candles, start_date, end_date, is_daily=(str(interval).strip().lower() == "day"))
             return {"status": "OK", "candles": candles, "is_complete": is_complete, "error": None}
         except Exception as exc:
             logger.warning("Moomoo subscribed K-line failed for %s %s: %s", symbol, interval, exc)

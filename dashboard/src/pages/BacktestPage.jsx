@@ -531,7 +531,11 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
           <SegmentedTabs
             value={form.engine_mode}
-            onChange={(val) => setForm((prev) => ({ ...prev, engine_mode: val }))}
+            onChange={(val) => setForm((prev) => ({
+              ...prev,
+              engine_mode: val,
+              allow_fetch: val === 'full_system',
+            }))}
             ariaLabel="Backtest engine mode"
             options={[
               { value: 'replay', label: 'Historical Replay (Orders / Candidates)', color: 'neutral' },
@@ -708,18 +712,16 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
           {/* Actions */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
-          {form.engine_mode === 'replay' ? (
-            <FormControlLabel
-              control={<Switch checked={form.allow_fetch} onChange={handleField('allow_fetch')} size="small" />}
-              label="Allow live OpenD K-line fetch on cache miss (uses 30-day quota)"
-            />
-          ) : (
-            <Typography variant="caption" color="text.secondary">
-              {form.data_provider === 'yahoo'
-                ? 'Uses isolated Yahoo cache (0 Moomoo quota).'
-                : 'Uses subscribed Moomoo K-line only (0 history quota).'}
-            </Typography>
-          )}
+          <FormControlLabel
+            control={<Switch checked={form.allow_fetch} onChange={handleField('allow_fetch')} size="small" />}
+            label={
+              form.engine_mode === 'replay'
+                ? 'Allow live OpenD K-line fetch on cache miss (uses 30-day quota)'
+                : form.data_provider === 'yahoo'
+                  ? 'Allow Yahoo Finance fetch on cache miss (isolated cache, 0 Moomoo quota)'
+                  : 'Allow subscribed Moomoo K-line fetch on cache miss (0 history quota)'
+            }
+          />
           <Button
             type="submit"
             variant="contained"
@@ -782,7 +784,9 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             <Alert severity="warning">
               {selectedRun?.params?.allow_fetch
                 ? `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Check date range, filters, or K-line availability for these symbols.`
-                : `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Turn on "Allow live OpenD K-line fetch" to pull bars (uses 0-quota subscribe first).`}
+                : selectedRun?.params?.engine_mode === 'full_system'
+                  ? `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Enable the K-line fetch toggle on cache miss or check the L0 → L4 Decision Log below.`
+                  : `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Turn on "Allow live OpenD K-line fetch" to pull bars (uses 0-quota subscribe first).`}
             </Alert>
           )}
 

@@ -464,7 +464,7 @@ class BacktestRunStore:
                     fetcher=sim_fetcher,
                     quota_fn=None,
                     max_new_fetches=max_new_fetches,
-                    allow_fetch=True if data_provider == "yahoo" else bool(allow_fetch),
+                    allow_fetch=bool(allow_fetch),
                 )
                 result = run_full_system_backtest(
                     self.source_db_path,

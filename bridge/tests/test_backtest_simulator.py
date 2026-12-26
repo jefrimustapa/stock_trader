@@ -11,6 +11,7 @@ from unittest.mock import patch
 from bridge.src.backtest_cache import BacktestKlineCache
 from bridge.src.backtest_engine import BacktestConfig
 from bridge.src.backtest_providers import (
+    _check_range_complete,
     build_anti_lookahead_prompt,
     build_moomoo_subscribed_fetcher,
     call_stateless_llm,
