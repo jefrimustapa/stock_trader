@@ -18,8 +18,9 @@ import { LogsPage } from './pages/LogsPage';
 import { DocumentationPage } from './pages/DocumentationPage';
 import { NewsPage } from './pages/NewsPage';
 import { RetrospectivePage } from './pages/RetrospectivePage';
+import { BacktestPage } from './pages/BacktestPage';
 
-const VALID_PAGES = ['overview', 'portfolio', 'analytics', 'retrospective', 'l0', 'agents', 'news', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs', 'docs'];
+const VALID_PAGES = ['overview', 'portfolio', 'analytics', 'retrospective', 'backtest', 'l0', 'agents', 'news', 'opend', 'funnel', 'watchlist', 'settings', 'quota', 'logs', 'docs'];
 
 export const THEME_STORAGE_KEY = 'stock_trader_theme_mode';
 
@@ -224,6 +225,8 @@ export function App() {
         return <AnalyticsPage />;
       case 'retrospective':
         return <RetrospectivePage />;
+      case 'backtest':
+        return <BacktestPage />;
       case 'agents':
         return <AgentsPage screenerConfig={screenerConfig} onNavigate={navigateTo} />;
       case 'news':

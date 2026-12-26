@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import {
+  buildBacktestPayload,
+  computeRunComparison,
+  normalizeEquityPoints,
+  formatCurrency,
+  formatPercent,
+  formatProfitFactor,
+} from './src/utils/backtestHelpers.js';
+
+// 1. buildBacktestPayload valid baseline
+{
+  const { payload, error } = buildBacktestPayload({
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    source: 'orders',
+    trading_mode: 'ALL',
+    interval: '5m',
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+    min_rvol: '',
+    slippage_bps: '5',
+    default_quantity: '10',
+    starting_equity: '10000',
+    allow_fetch: false,
+    max_new_fetches: '20',
+  });
+  assert.equal(error, null);
+  assert.equal(payload.from_date, '2026-12-20');
+  assert.equal(payload.min_rvol, null);
+  assert.equal(payload.allow_fetch, false);
+  assert.equal(payload.slippage_bps, 5);
+}
+
+// 2. buildBacktestPayload BVA rejections
+const badCases = [
+  { from_date: '2026-12-25', to_date: '2026-12-20' }, // inverted dates
+  { from_date: '2026-01-01', to_date: '2026-12-20' }, // > 90 days
+  { from_date: '2026-02-30', to_date: '2026-03-01' }, // invalid calendar date
+  { from_date: '2026-12-20', to_date: '2026-12-20', trading_mode: 'DAY', interval: 'day' }, // DAY + day
+  { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: 0 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: 1 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', tp_pct: 1 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', slippage_bps: -1 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', slippage_bps: 10000 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', min_rvol: -0.1 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: 51 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: 2.5 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', default_quantity: 0 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', starting_equity: 0 },
+];
+for (const tc of badCases) {
+  const { payload, error } = buildBacktestPayload(tc);
+  assert.equal(payload, null, `expected rejection for ${JSON.stringify(tc)}`);
+  assert.ok(error && error.length > 0);
+}
+
+// 3. normalizeEquityPoints sorts and deduplicates strictly ascending Unix seconds
+{
+  assert.deepEqual(normalizeEquityPoints([]), []);
+  assert.deepEqual(normalizeEquityPoints(null), []);
+  const pts = normalizeEquityPoints([
+    { time: '2026-12-22T15:00:00Z', equity: 10020 },
+    { time: '2026-12-22T14:55:00Z', equity: 10005 },
+    { time: '2026-12-22T15:00:00Z', equity: 10035 }, // duplicate timestamp keeps latest
+    { time: 'invalid', equity: 9999 },
+    { time: '2026-12-22T15:05:00Z', equity: Number.NaN },
+  ]);
+  assert.equal(pts.length, 2);
+  assert.ok(pts[0].time < pts[1].time);
+  assert.equal(pts[0].value, 10005);
+  assert.equal(pts[1].value, 10035);
+}
+
+// 4. computeRunComparison handles valid & missing summaries without NaN
+{
+  assert.equal(computeRunComparison(null, {}), null);
+  const cmp = computeRunComparison(
+    { run_id: 'r1', summary: { net_pnl: 10.5, gross_pnl: 15, est_fees: 4.5, win_rate_pct: 50, max_drawdown_usd: 5, executed_trades: 2 } },
+    { run_id: 'r2', summary: { net_pnl: 25.0, gross_pnl: 30, est_fees: 5.0, win_rate_pct: 75, max_drawdown_usd: 2, executed_trades: 4 } }
+  );
+  assert.equal(cmp.net_pnl.delta, 14.5);
+  assert.equal(cmp.max_drawdown_usd.delta, -3);
+  assert.equal(cmp.executed_trades.delta, 2);
+
+  const cmpPartial = computeRunComparison({ run_id: 'a', summary: {} }, { run_id: 'b', summary: {} });
+  assert.equal(cmpPartial.net_pnl.delta, 0);
+}
+
+// 5. Formatters
+assert.equal(formatCurrency(12.5, { signed: true }), '+$12.50');
+assert.equal(formatCurrency(-3.1), '-$3.10');
+assert.equal(formatCurrency(null), '—');
+assert.equal(formatPercent(null), '—');
+assert.equal(formatProfitFactor(null), '—');
+assert.equal(formatProfitFactor(1.456), '1.46');
+
+console.log('test_backtest_ui_bva.mjs: ALL PASSED');
