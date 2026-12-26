@@ -202,3 +202,68 @@ export function formatProfitFactor(value) {
   if (num === null) return '—';
   return num.toFixed(2);
 }
+
+const OVERRIDE_KEYS = [
+  'interval',
+  'sl_pct',
+  'tp_pct',
+  'min_rvol',
+  'slippage_bps',
+  'default_quantity',
+  'starting_equity',
+  'max_new_fetches',
+];
+
+/**
+ * Resolves default Backtest Replay parameters from the active system context.
+ * Uses the first strictly positive finite equity candidate without `??` short-circuiting.
+ */
+export function resolveSystemStrategyDefaults({ statusData, screenerConfig, portfolioData } = {}) {
+  const activeMode = String(
+    statusData?.trading_mode || screenerConfig?.trading_mode || 'DAY'
+  ).trim().toUpperCase() || 'DAY';
+
+  const equityCandidates = [
+    statusData?.bridge?.total_equity,
+    statusData?.bridge?.account_info?.total_equity,
+    portfolioData?.summary?.net_asset_value,
+  ];
+  let liveEquity = null;
+  for (const candidate of equityCandidates) {
+    const num = toFiniteNumber(candidate);
+    if (num !== null && num > 0) {
+      liveEquity = num;
+      break;
+    }
+  }
+
+  return {
+    active_mode: activeMode,
+    equity_source: liveEquity !== null ? 'live' : 'fallback',
+    interval: '5m',
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+    min_rvol: '',
+    slippage_bps: '0',
+    default_quantity: '10',
+    starting_equity: liveEquity !== null ? liveEquity.toFixed(2) : '10000.00',
+    max_new_fetches: '20',
+  };
+}
+
+/**
+ * Returns true when any of the 8 override fields differs from system defaults.
+ */
+export function hasStrategyOverrides(form, defaults) {
+  if (!form || !defaults) return false;
+  return OVERRIDE_KEYS.some((key) => {
+    const a = String(form[key] ?? '').trim();
+    const b = String(defaults[key] ?? '').trim();
+    if (key === 'starting_equity') {
+      const nA = toFiniteNumber(a);
+      const nB = toFiniteNumber(b);
+      if (nA !== null && nB !== null) return nA.toFixed(2) !== nB.toFixed(2);
+    }
+    return a !== b;
+  });
+}

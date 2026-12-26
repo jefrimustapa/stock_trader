@@ -226,7 +226,13 @@ export function App() {
       case 'retrospective':
         return <RetrospectivePage />;
       case 'backtest':
-        return <BacktestPage />;
+        return (
+          <BacktestPage
+            statusData={statusData}
+            screenerConfig={screenerConfig}
+            portfolioData={portfolioData}
+          />
+        );
       case 'agents':
         return <AgentsPage screenerConfig={screenerConfig} onNavigate={navigateTo} />;
       case 'news':

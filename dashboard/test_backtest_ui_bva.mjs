@@ -6,6 +6,8 @@ import {
   formatCurrency,
   formatPercent,
   formatProfitFactor,
+  resolveSystemStrategyDefaults,
+  hasStrategyOverrides,
 } from './src/utils/backtestHelpers.js';
 
 // 1. buildBacktestPayload valid baseline
@@ -94,5 +96,35 @@ assert.equal(formatCurrency(null), '—');
 assert.equal(formatPercent(null), '—');
 assert.equal(formatProfitFactor(null), '—');
 assert.equal(formatProfitFactor(1.456), '1.46');
+
+// 6. resolveSystemStrategyDefaults BVA (no ?? short-circuit on 0 / "" / NaN)
+{
+  const defFallback = resolveSystemStrategyDefaults({});
+  assert.equal(defFallback.active_mode, 'DAY');
+  assert.equal(defFallback.equity_source, 'fallback');
+  assert.equal(defFallback.starting_equity, '10000.00');
+
+  const defZeroSkip = resolveSystemStrategyDefaults({
+    statusData: { trading_mode: 'SWING', bridge: { total_equity: 0, account_info: { total_equity: '' } } },
+    portfolioData: { summary: { net_asset_value: 1482.75 } },
+  });
+  assert.equal(defZeroSkip.active_mode, 'SWING');
+  assert.equal(defZeroSkip.equity_source, 'live');
+  assert.equal(defZeroSkip.starting_equity, '1482.75');
+
+  const defNeg = resolveSystemStrategyDefaults({
+    statusData: { bridge: { total_equity: -50 } },
+    screenerConfig: { trading_mode: 'SWING' },
+    portfolioData: { summary: { net_asset_value: NaN } },
+  });
+  assert.equal(defNeg.active_mode, 'SWING');
+  assert.equal(defNeg.equity_source, 'fallback');
+  assert.equal(defNeg.starting_equity, '10000.00');
+
+  assert.equal(hasStrategyOverrides(defZeroSkip, defZeroSkip), false);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, starting_equity: '1482.750' }, defZeroSkip), false);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, sl_pct: '0.03' }, defZeroSkip), true);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, min_rvol: '1.5' }, defZeroSkip), true);
+}
 
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');
