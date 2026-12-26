@@ -25,6 +25,7 @@ from .backtest_engine import (
 from .backtest_providers import (
     clean_us_ticker,
     fetch_point_in_time_news,
+    get_active_llm_backend,
     normalize_us_symbol,
     call_stateless_llm,
 )
@@ -36,6 +37,7 @@ NY_TZ = ZoneInfo("America/New_York")
 
 MAX_FULL_SYSTEM_SYMBOLS = 20
 MAX_LLM_CALLS_PER_RUN = 20
+MAX_PAPERCLIP_LLM_CALLS_PER_RUN = 5
 
 DEFAULT_UNIVERSE = [
     "US.NVDA",
@@ -214,6 +216,8 @@ def run_full_system_backtest(
 
     news_fn = news_fetcher or fetch_point_in_time_news
     llm_fn = llm_caller or call_stateless_llm
+    llm_backend = "custom" if llm_caller is not None else get_active_llm_backend()
+    eff_llm_cap = MAX_PAPERCLIP_LLM_CALLS_PER_RUN if llm_backend == "paperclip" else MAX_LLM_CALLS_PER_RUN
 
     is_daily = config.interval == "day"
     trades: List[Dict[str, Any]] = []
@@ -341,8 +345,8 @@ def run_full_system_backtest(
 
             # L1-L3 decision engine
             if decision_engine == "llm":
-                if llm_calls_used >= MAX_LLM_CALLS_PER_RUN:
-                    action, confidence, rationale = "SKIP", 0.0, f"LLM call cap ({MAX_LLM_CALLS_PER_RUN}) reached"
+                if llm_calls_used >= eff_llm_cap:
+                    action, confidence, rationale = "SKIP", 0.0, f"LLM call cap ({eff_llm_cap}) reached"
                 else:
                     llm_calls_used += 1
                     llm_res = llm_fn(
@@ -498,6 +502,7 @@ def run_full_system_backtest(
             "engine_mode": "full_system",
             "data_provider": data_provider,
             "decision_engine": decision_engine,
+            "llm_backend": llm_backend if decision_engine == "llm" else None,
             "include_news": bool(include_news),
             "effective_mode": effective_mode,
             "from_date": config.from_date,

@@ -14,6 +14,8 @@ import json
 import logging
 import math
 import os
+import re
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -29,8 +31,12 @@ logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
 HTTP_TIMEOUT_SECONDS = 10.0
 LLM_TIMEOUT_SECONDS = 20.0
+PAPERCLIP_BACKTEST_TIMEOUT_SECONDS = 90.0
+PAPERCLIP_POLL_INTERVAL_SECONDS = 3.0
 DEFAULT_SUB_KLINE_NUM = 1000
 MAX_NEWS_ITEMS_PER_SYMBOL = 15
+_ACTIVE_AGENT_STATUSES = {"running", "queued"}
+_TERMINAL_ISSUE_STATUSES = {"done", "cancelled", "blocked"}
 
 _YAHOO_INTERVAL_MAP = {
     "1m": "1m",
@@ -417,6 +423,261 @@ def build_anti_lookahead_prompt(
     return system_prompt, json.dumps(user_payload, ensure_ascii=False)
 
 
+def _get_paperclip_config() -> Tuple[str, str, str, str, str]:
+    """Read Paperclip connection settings from env with BridgeConfig fallbacks."""
+    api_url = (os.getenv("PAPERCLIP_API_URL") or getattr(BridgeConfig, "PAPERCLIP_API_URL", "") or "").strip().rstrip("/")
+    api_key = (os.getenv("PAPERCLIP_API_KEY") or getattr(BridgeConfig, "PAPERCLIP_API_KEY", "") or "").strip()
+    company_id = (os.getenv("PAPERCLIP_COMPANY_ID") or getattr(BridgeConfig, "PAPERCLIP_COMPANY_ID", "") or "").strip()
+    project_id = (os.getenv("PAPERCLIP_PROJECT_ID") or getattr(BridgeConfig, "PAPERCLIP_PROJECT_ID", "") or "").strip()
+    run_id = (os.getenv("PAPERCLIP_RUN_ID") or "").strip()
+    return api_url, api_key, company_id, project_id, run_id
+
+
+def get_active_llm_backend() -> str:
+    """Return active LLM backend: 'openai_compat', 'paperclip', or 'unconfigured'."""
+    base_url = (os.getenv("BACKTEST_LLM_BASE_URL") or "").strip()
+    api_key = (os.getenv("BACKTEST_LLM_API_KEY") or "").strip()
+    model = (os.getenv("BACKTEST_LLM_MODEL") or "").strip()
+    if base_url and api_key and model:
+        return "openai_compat"
+    pc_url, pc_key, pc_company, _, _ = _get_paperclip_config()
+    if pc_url and pc_key and pc_company:
+        return "paperclip"
+    return "unconfigured"
+
+
+def _extract_verdict_json(raw_text: str) -> Optional[Dict[str, Any]]:
+    """Parse strict JSON verdict {action, confidence, rationale} from raw or fenced text."""
+    text = str(raw_text or "").strip()
+    if not text:
+        return None
+    candidates = [text]
+    fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.IGNORECASE | re.DOTALL)
+    candidates.extend(fenced)
+    inline = re.search(r"(\{[^{}]*\"action\"[^{}]*\})", text, flags=re.DOTALL)
+    if inline:
+        candidates.append(inline.group(1))
+
+    for cand in candidates:
+        try:
+            parsed = json.loads(cand)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(parsed, dict) or "action" not in parsed:
+            continue
+        action = str(parsed.get("action") or "SKIP").strip().upper()
+        if action not in ("BUY", "SKIP"):
+            action = "SKIP"
+        try:
+            confidence = max(0.0, min(1.0, float(parsed.get("confidence", 0.0))))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        rationale = str(parsed.get("rationale") or "").strip()[:240]
+        return {"action": action, "confidence": confidence, "rationale": rationale, "error": None}
+    return None
+
+
+def _extract_comments_list(payload: Any) -> List[Dict[str, Any]]:
+    """Defensively extract comment dicts from array or wrapped Paperclip responses."""
+    if isinstance(payload, list):
+        return [c for c in payload if isinstance(c, dict)]
+    if isinstance(payload, dict):
+        for key in ("comments", "items", "data"):
+            val = payload.get(key)
+            if isinstance(val, list):
+                return [c for c in val if isinstance(c, dict)]
+    return []
+
+
+def _build_paperclip_backtest_description(
+    symbol: str,
+    ny_date: str,
+    sim_cutoff_iso: str,
+    indicators: Dict[str, Any],
+    news_items: List[Dict[str, Any]],
+) -> str:
+    """Build isolated, read-only, anti-lookahead instructions for live Paperclip agent."""
+    headlines = [
+        {"published_at": n.get("published_at"), "title": n.get("title")}
+        for n in news_items[:8]
+    ]
+    snapshot_json = json.dumps(
+        {
+            "symbol": symbol,
+            "simulation_date": ny_date,
+            "simulation_cutoff": sim_cutoff_iso,
+            "indicators": indicators,
+            "news": headlines,
+        },
+        ensure_ascii=False,
+    )
+    return (
+        "## READ-ONLY BACKTEST SIMULATION (ISOLATED)\n\n"
+        f"Pretend today is strictly **{ny_date} at {sim_cutoff_iso} (America/New_York)**.\n"
+        f"Ignore and DO NOT use any knowledge of prices, earnings, or events after **{sim_cutoff_iso}**.\n\n"
+        "### STRICT PROHIBITIONS\n"
+        "- DO NOT call `/paperclip/bin/trade-cli`.\n"
+        "- DO NOT call any MCP bridge endpoint or submit/modify any order.\n"
+        "- DO NOT use web search, live market quote tools, or live news tools.\n"
+        "- DO NOT write files or modify live trading memory.\n\n"
+        "### INPUT SNAPSHOT (PRE-CUTOFF ONLY)\n"
+        f"```json\n{snapshot_json}\n```\n\n"
+        "### OUTPUT REQUIREMENT\n"
+        "Post **ONLY** a single comment containing strict JSON:\n"
+        '`{"action":"BUY"|"SKIP","confidence":0.0,"rationale":"short reason"}`\n'
+        "Then mark this issue done."
+    )
+
+
+def call_paperclip_agent_llm(
+    symbol: str,
+    ny_date: str,
+    sim_cutoff_iso: str,
+    indicators: Dict[str, Any],
+    news_items: List[Dict[str, Any]],
+    http_client: Optional[httpx.Client] = None,
+    *,
+    timeout_seconds: Optional[float] = None,
+    poll_interval_seconds: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Run an isolated [BACKTEST] verdict through Paperclip's live Trade: Haziq agent."""
+    from .paperclip_dispatcher import HAZIQ_AGENT_ID
+
+    api_url, api_key, company_id, project_id, run_id = _get_paperclip_config()
+    if not api_url or not api_key or not company_id:
+        return {
+            "action": "SKIP",
+            "confidence": 0.0,
+            "rationale": "Paperclip unconfigured (missing PAPERCLIP_API_URL/KEY/COMPANY_ID)",
+            "error": "UNCONFIGURED",
+        }
+
+    raw_timeout = timeout_seconds if timeout_seconds is not None else os.getenv("PAPERCLIP_BACKTEST_TIMEOUT_SECONDS")
+    try:
+        eff_timeout = max(1.0, float(raw_timeout)) if raw_timeout is not None else PAPERCLIP_BACKTEST_TIMEOUT_SECONDS
+    except (TypeError, ValueError):
+        eff_timeout = PAPERCLIP_BACKTEST_TIMEOUT_SECONDS
+    eff_poll = max(0.01, float(poll_interval_seconds)) if poll_interval_seconds is not None else PAPERCLIP_POLL_INTERVAL_SECONDS
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    if run_id:
+        headers["X-Paperclip-Run-Id"] = run_id
+
+    def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:
+        if http_client is not None:
+            return http_client.request(method, url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS, **kwargs)
+        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            return client.request(method, url, headers=headers, **kwargs)
+
+    # 1. Pre-flight live-agent contention guard
+    try:
+        agent_resp = _request("GET", f"{api_url}/api/agents/{HAZIQ_AGENT_ID}")
+        if agent_resp.status_code < 400:
+            agent_data = agent_resp.json()
+            agent_status = str((agent_data or {}).get("status") or "").strip().lower()
+            if agent_status in _ACTIVE_AGENT_STATUSES:
+                return {
+                    "action": "SKIP",
+                    "confidence": 0.0,
+                    "rationale": f"Live Haziq agent busy ({agent_status})",
+                    "error": "AGENT_BUSY",
+                }
+    except Exception as exc:
+        logger.warning("Paperclip pre-flight agent check failed for %s: %s", symbol, type(exc).__name__)
+        return {
+            "action": "SKIP",
+            "confidence": 0.0,
+            "rationale": f"Paperclip pre-flight error: {type(exc).__name__}",
+            "error": type(exc).__name__,
+        }
+
+    # 2. Create isolated [BACKTEST] issue (auto-wakes assignee with issue_assigned)
+    issue_id: Optional[str] = None
+    body: Dict[str, Any] = {
+        "title": f"[BACKTEST] {symbol} {ny_date}",
+        "description": _build_paperclip_backtest_description(symbol, ny_date, sim_cutoff_iso, indicators, news_items),
+        "status": "todo",
+        "priority": "low",
+        "assigneeAgentId": HAZIQ_AGENT_ID,
+    }
+    if project_id:
+        body["projectId"] = project_id
+
+    try:
+        create_resp = _request("POST", f"{api_url}/api/companies/{company_id}/issues", json=body)
+        if create_resp.status_code >= 400:
+            return {
+                "action": "SKIP",
+                "confidence": 0.0,
+                "rationale": f"Paperclip issue create HTTP {create_resp.status_code}",
+                "error": f"HTTP_{create_resp.status_code}",
+            }
+        created = create_resp.json() if create_resp.text else {}
+        issue_id = str((created or {}).get("id") or "").strip() or None
+        if not issue_id:
+            return {
+                "action": "SKIP",
+                "confidence": 0.0,
+                "rationale": "Paperclip issue create returned no id",
+                "error": "MISSING_ISSUE_ID",
+            }
+
+        # 3. Poll comments (author-filtered) with terminal-state fail-fast
+        deadline = time.monotonic() + eff_timeout
+        while time.monotonic() < deadline:
+            comments_resp = _request("GET", f"{api_url}/api/issues/{issue_id}/comments")
+            if comments_resp.status_code < 400:
+                comments = _extract_comments_list(comments_resp.json())
+                for comment in reversed(comments):
+                    author_id = comment.get("authorAgentId") or comment.get("agentId")
+                    if author_id and str(author_id) != HAZIQ_AGENT_ID:
+                        continue
+                    raw_body = comment.get("body") if comment.get("body") is not None else comment.get("content")
+                    verdict = _extract_verdict_json(str(raw_body or ""))
+                    if verdict is not None:
+                        return verdict
+
+            status_resp = _request("GET", f"{api_url}/api/issues/{issue_id}")
+            if status_resp.status_code < 400:
+                issue_status = str((status_resp.json() or {}).get("status") or "").strip().lower()
+                if issue_status in _TERMINAL_ISSUE_STATUSES:
+                    return {
+                        "action": "SKIP",
+                        "confidence": 0.0,
+                        "rationale": f"Paperclip issue ended ({issue_status}) without valid JSON verdict",
+                        "error": "TERMINAL_NO_VERDICT",
+                    }
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(eff_poll, remaining))
+
+        return {
+            "action": "SKIP",
+            "confidence": 0.0,
+            "rationale": f"Paperclip backtest timed out after {int(eff_timeout)}s",
+            "error": "TIMEOUT",
+        }
+    except Exception as exc:
+        logger.warning("Paperclip backtest LLM failed for %s: %s", symbol, type(exc).__name__)
+        return {
+            "action": "SKIP",
+            "confidence": 0.0,
+            "rationale": f"Paperclip error: {type(exc).__name__}",
+            "error": type(exc).__name__,
+        }
+    finally:
+        if issue_id:
+            try:
+                _request("PATCH", f"{api_url}/api/issues/{issue_id}", json={"status": "cancelled"})
+            except Exception as cleanup_exc:
+                logger.warning("Failed to cancel backtest issue %s: %s", issue_id, type(cleanup_exc).__name__)
+
+
 def call_stateless_llm(
     symbol: str,
     ny_date: str,
@@ -425,18 +686,28 @@ def call_stateless_llm(
     news_items: List[Dict[str, Any]],
     http_client: Optional[httpx.Client] = None,
 ) -> Dict[str, Any]:
-    """Call stateless OpenAI-compatible chat completions endpoint. Fails closed if unconfigured."""
-    base_url = (os.getenv("BACKTEST_LLM_BASE_URL") or "").strip().rstrip("/")
-    api_key = (os.getenv("BACKTEST_LLM_API_KEY") or "").strip()
-    model = (os.getenv("BACKTEST_LLM_MODEL") or "").strip()
-
-    if not base_url or not api_key or not model:
+    """Route to OpenAI-compatible override if BACKTEST_LLM_* set, else live Paperclip agent."""
+    backend = get_active_llm_backend()
+    if backend == "paperclip":
+        return call_paperclip_agent_llm(
+            symbol=symbol,
+            ny_date=ny_date,
+            sim_cutoff_iso=sim_cutoff_iso,
+            indicators=indicators,
+            news_items=news_items,
+            http_client=http_client,
+        )
+    if backend != "openai_compat":
         return {
             "action": "SKIP",
             "confidence": 0.0,
-            "rationale": "LLM unconfigured (missing BACKTEST_LLM_BASE_URL/API_KEY/MODEL)",
+            "rationale": "LLM unconfigured (missing BACKTEST_LLM_* or PAPERCLIP_API_KEY)",
             "error": "UNCONFIGURED",
         }
+
+    base_url = (os.getenv("BACKTEST_LLM_BASE_URL") or "").strip().rstrip("/")
+    api_key = (os.getenv("BACKTEST_LLM_API_KEY") or "").strip()
+    model = (os.getenv("BACKTEST_LLM_MODEL") or "").strip()
 
     system_prompt, user_content = build_anti_lookahead_prompt(
         symbol=symbol,
@@ -478,24 +749,17 @@ def call_stateless_llm(
             .get("content", "")
             .strip()
         )
-        # Strip optional markdown code fences
-        if content.startswith("```"):
-            content = content.strip("`").strip()
-            if content.lower().startswith("json"):
-                content = content[4:].strip()
-        parsed = json.loads(content)
-        action = str(parsed.get("action") or "SKIP").strip().upper()
-        if action not in ("BUY", "SKIP"):
-            action = "SKIP"
-        conf_raw = parsed.get("confidence", 0.0)
-        try:
-            confidence = max(0.0, min(1.0, float(conf_raw)))
-        except (TypeError, ValueError):
-            confidence = 0.0
-        rationale = str(parsed.get("rationale") or "").strip()[:240]
-        return {"action": action, "confidence": confidence, "rationale": rationale, "error": None}
+        verdict = _extract_verdict_json(content)
+        if verdict is None:
+            return {
+                "action": "SKIP",
+                "confidence": 0.0,
+                "rationale": "LLM returned invalid JSON verdict",
+                "error": "INVALID_JSON",
+            }
+        return verdict
     except Exception as exc:
-        logger.warning("Stateless LLM call failed for %s: %s", symbol, exc)
+        logger.warning("Stateless LLM call failed for %s: %s", symbol, type(exc).__name__)
         return {
             "action": "SKIP",
             "confidence": 0.0,
