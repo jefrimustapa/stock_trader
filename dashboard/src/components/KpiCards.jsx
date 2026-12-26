@@ -19,14 +19,15 @@ import ArrowForwardIosIcon from '@mui/icons-material/ArrowForwardIos';
 import { getMoomooTokens } from '../theme';
 
 export function parseFinite(val) {
-  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+  if (val === null || val === undefined || typeof val === 'boolean') return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
   const num = Number(val);
   return Number.isFinite(num) ? num : null;
 }
 
 export function isOpendConnectedStatus(status) {
   const s = String(status || '').trim().toUpperCase();
-  return /\bCONNECTED\b/.test(s) && !s.includes('DISCONNECT') && !s.includes('ERROR') && !s.includes('UNCONNECT');
+  return /\bCONNECTED\b/.test(s) && !/\bNOT\s+CONNECTED\b/.test(s) && !s.includes('DISCONNECT') && !s.includes('ERROR') && !s.includes('UNCONNECT');
 }
 
 export function formatCurrency(val) {
@@ -395,7 +396,7 @@ export function KpiCards({ statusData, dataPayload, portfolioData, onNavigate })
                       variant="caption"
                       sx={{
                         fontWeight: 700,
-                        color: isPlPositive ? tokens.success.main : tokens.error.main,
+                        color: netPlPctNum === null ? 'text.secondary' : (netPlPctNum >= 0 ? tokens.success.main : tokens.error.main),
                       }}
                     >
                       ({netPlPct})
@@ -460,7 +461,13 @@ export function KpiCards({ statusData, dataPayload, portfolioData, onNavigate })
                   </Box>
                   <Chip
                     size="small"
-                    label={isMoomooConnected ? `${klineUsed} / ${klineTotal} Used` : 'Unavailable'}
+                    label={
+                      !isMoomooConnected
+                        ? 'Unavailable'
+                        : (klineUsed !== null && klineTotal !== null
+                          ? `${klineUsed} / ${klineTotal} Used`
+                          : `${klineRemaining} Left`)
+                    }
                     sx={{
                       fontWeight: 700,
                       fontSize: '0.68rem',

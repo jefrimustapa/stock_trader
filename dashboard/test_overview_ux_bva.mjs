@@ -77,6 +77,7 @@ test('formatCurrency & formatSignedCurrency handle BVA values', () => {
   assert.strictEqual(formatSignedCurrency(true), 'N/A');
   assert.strictEqual(formatSignedCurrency(false), 'N/A');
   assert.strictEqual(parseFinite(''), null);
+  assert.strictEqual(parseFinite('   '), null);
   assert.strictEqual(parseFinite(true), null);
   assert.strictEqual(parseFinite(Infinity), null);
 });
@@ -84,6 +85,7 @@ test('formatCurrency & formatSignedCurrency handle BVA values', () => {
 test('isOpendConnectedStatus rejects transitional and error states', () => {
   assert.strictEqual(isOpendConnectedStatus('CONNECTED'), true);
   assert.strictEqual(isOpendConnectedStatus('CONNECTED (SIMULATE)'), true);
+  assert.strictEqual(isOpendConnectedStatus('NOT CONNECTED'), false);
   assert.strictEqual(isOpendConnectedStatus('CONNECTING'), false);
   assert.strictEqual(isOpendConnectedStatus('RECONNECTING'), false);
   assert.strictEqual(isOpendConnectedStatus('DISCONNECTED'), false);
@@ -278,6 +280,26 @@ test('OverviewPage renders exact server.js /api/portfolio position fields safely
   assert.ok(html.includes('US.AAPL'));
   assert.ok(html.includes('System Healthy'));
   assert.ok(html.includes('Stale'));
+});
+
+test('KpiCards partial moomoo_quota never renders literal null / null Used', () => {
+  const theme = getTheme('dark');
+  const html = renderToString(
+    React.createElement(
+      ThemeProvider,
+      { theme },
+      React.createElement(KpiCards, {
+        statusData: { status: 'healthy', bridge: { opend_status: 'CONNECTED' } },
+        dataPayload: {
+          moomoo_quota: { status: 'HEALTHY', connected: true, remain_quota: 42, used_quota: null, total_quota: null },
+        },
+        portfolioData: { summary: { total_net_pl: null, total_net_pl_pct: -1.25 }, positions: [] },
+        onNavigate: () => {},
+      })
+    )
+  );
+  assert.ok(!html.includes('null / null'), 'Must never render null / null Used');
+  assert.ok(html.includes('42 Left'), 'Expected clean 42 Left fallback label');
 });
 
 test('Layout renders grouped headers and preserves nav-item-* IDs', () => {
