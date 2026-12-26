@@ -63,8 +63,23 @@ def _assert_store_paths_distinct(
         )
 
 
-def _serialize_config(cfg: BacktestConfig, allow_fetch: bool, max_new_fetches: int) -> Dict[str, Any]:
+def _serialize_config(
+    cfg: BacktestConfig,
+    allow_fetch: bool,
+    max_new_fetches: int,
+    *,
+    engine_mode: str = "replay",
+    data_provider: str = "yahoo",
+    decision_engine: str = "rule_based",
+    include_news: bool = False,
+    symbols: Optional[List[str]] = None,
+) -> Dict[str, Any]:
     return {
+        "engine_mode": engine_mode,
+        "data_provider": data_provider,
+        "decision_engine": decision_engine,
+        "include_news": bool(include_news),
+        "symbols": list(symbols) if symbols else None,
         "from_date": cfg.from_date,
         "to_date": cfg.to_date,
         "source": cfg.source,
@@ -290,7 +305,19 @@ class BacktestRunStore:
         allow_fetch: bool = False,
         max_new_fetches: int = 20,
         caller: str = "",
+        *,
+        engine_mode: str = "replay",
+        data_provider: str = "yahoo",
+        decision_engine: str = "rule_based",
+        include_news: bool = False,
+        symbols: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
+        if engine_mode not in ("replay", "full_system"):
+            raise ValueError(f"engine_mode must be 'replay' or 'full_system', got {engine_mode!r}")
+        if data_provider not in ("yahoo", "moomoo_subscribed"):
+            raise ValueError(f"data_provider must be 'yahoo' or 'moomoo_subscribed', got {data_provider!r}")
+        if decision_engine not in ("rule_based", "llm"):
+            raise ValueError(f"decision_engine must be 'rule_based' or 'llm', got {decision_engine!r}")
         if isinstance(allow_fetch, bool) is False:
             raise ValueError(f"allow_fetch must be a boolean, got {allow_fetch!r}")
         if (
@@ -309,7 +336,16 @@ class BacktestRunStore:
 
         run_id = f"bt-{uuid.uuid4().hex[:12]}"
         created_at = datetime.now(timezone.utc).isoformat()
-        params = _serialize_config(config, allow_fetch=allow_fetch, max_new_fetches=max_new_fetches)
+        params = _serialize_config(
+            config,
+            allow_fetch=allow_fetch,
+            max_new_fetches=max_new_fetches,
+            engine_mode=engine_mode,
+            data_provider=data_provider,
+            decision_engine=decision_engine,
+            include_news=include_news,
+            symbols=symbols,
+        )
         params_json = json.dumps(params, allow_nan=False)
 
         with self._lifecycle_lock:
@@ -347,6 +383,11 @@ class BacktestRunStore:
                     config,
                     allow_fetch,
                     max_new_fetches,
+                    engine_mode,
+                    data_provider,
+                    decision_engine,
+                    include_news,
+                    symbols,
                 )
             except Exception as exc:
                 logger.error("Failed to enqueue backtest run %s: %s", run_id, exc)
@@ -382,6 +423,11 @@ class BacktestRunStore:
         config: BacktestConfig,
         allow_fetch: bool,
         max_new_fetches: int,
+        engine_mode: str = "replay",
+        data_provider: str = "yahoo",
+        decision_engine: str = "rule_based",
+        include_news: bool = False,
+        symbols: Optional[List[str]] = None,
     ) -> None:
         started_at = datetime.now(timezone.utc).isoformat()
         conn = self._connect()
@@ -398,25 +444,57 @@ class BacktestRunStore:
             conn.close()
 
         try:
-            fetcher: Optional[Callable[[str, str, str, str], Dict[str, Any]]] = None
-            quota_fn: Optional[Callable[[], Any]] = None
-            if allow_fetch:
-                client = self._client_provider()
-                if client is None:
-                    raise RuntimeError("Moomoo OpenD client unavailable for live K-line fetch")
-                fetcher = build_opend_fetcher(client)
-                # Quota check is enforced inside build_opend_fetcher() so 0-quota
-                # get_cur_kline_with_sub() still runs when 30-day history quota is 0.
-                quota_fn = None
+            if engine_mode == "full_system":
+                from .backtest_providers import build_moomoo_subscribed_fetcher, build_yahoo_fetcher
+                from .backtest_simulator import run_full_system_backtest
 
-            cache = BacktestKlineCache(
-                cache_db_path=self.cache_db_path,
-                fetcher=fetcher,
-                quota_fn=quota_fn,
-                max_new_fetches=max_new_fetches,
-                allow_fetch=allow_fetch,
-            )
-            result = run_backtest(self.source_db_path, cache, config)
+                if data_provider == "moomoo_subscribed":
+                    client = self._client_provider()
+                    if client is None:
+                        raise RuntimeError("Moomoo OpenD client unavailable for subscribed K-line fetch")
+                    sim_cache_path = self.cache_db_path
+                    sim_fetcher = build_moomoo_subscribed_fetcher(client)
+                else:
+                    # Dedicated SQLite file for Yahoo Finance bars so Moomoo cache provenance is never overwritten.
+                    sim_cache_path = self.cache_db_path.parent / "backtest_yahoo_cache.sqlite"
+                    sim_fetcher = build_yahoo_fetcher()
+
+                sim_cache = BacktestKlineCache(
+                    cache_db_path=sim_cache_path,
+                    fetcher=sim_fetcher,
+                    quota_fn=None,
+                    max_new_fetches=max(max_new_fetches, 20),
+                    allow_fetch=True,
+                )
+                result = run_full_system_backtest(
+                    self.source_db_path,
+                    sim_cache,
+                    config,
+                    data_provider=data_provider,
+                    decision_engine=decision_engine,
+                    include_news=include_news,
+                    symbols=symbols,
+                )
+            else:
+                fetcher: Optional[Callable[[str, str, str, str], Dict[str, Any]]] = None
+                quota_fn: Optional[Callable[[], Any]] = None
+                if allow_fetch:
+                    client = self._client_provider()
+                    if client is None:
+                        raise RuntimeError("Moomoo OpenD client unavailable for live K-line fetch")
+                    fetcher = build_opend_fetcher(client)
+                    # Quota check is enforced inside build_opend_fetcher() so 0-quota
+                    # get_cur_kline_with_sub() still runs when 30-day history quota is 0.
+                    quota_fn = None
+
+                cache = BacktestKlineCache(
+                    cache_db_path=self.cache_db_path,
+                    fetcher=fetcher,
+                    quota_fn=quota_fn,
+                    max_new_fetches=max_new_fetches,
+                    allow_fetch=allow_fetch,
+                )
+                result = run_backtest(self.source_db_path, cache, config)
             summary_json = json.dumps(result.get("summary", {}), allow_nan=False)
             result_json = json.dumps(result, allow_nan=False)
             finished_at = datetime.now(timezone.utc).isoformat()

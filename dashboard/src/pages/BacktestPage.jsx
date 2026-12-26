@@ -36,6 +36,7 @@ import { createChart, AreaSeries, ColorType, CrosshairMode } from 'lightweight-c
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens } from '../theme';
 import { KlineDrawer } from '../components/KlineDrawer';
+import SegmentedTabs from '../components/SegmentedTabs';
 import {
   buildBacktestPayload,
   computeRunComparison,
@@ -166,6 +167,11 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   );
 
   const [form, setForm] = useState({
+    engine_mode: 'replay',
+    data_provider: 'yahoo',
+    decision_engine: 'rule_based',
+    include_news: false,
+    symbols: '',
     from_date: initialDates.from,
     to_date: initialDates.to,
     source: systemDefaults.source,
@@ -521,17 +527,66 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           gap: 1.75,
         }}
       >
-        {/* Primary Inputs (Date Range only) */}
+        {/* Engine Mode Switcher */}
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+          <SegmentedTabs
+            value={form.engine_mode}
+            onChange={(val) => setForm((prev) => ({ ...prev, engine_mode: val }))}
+            ariaLabel="Backtest engine mode"
+            options={[
+              { value: 'replay', label: 'Historical Replay (Orders / Candidates)', color: 'neutral' },
+              { value: 'full_system', label: 'Full System Simulation (Relive Date L0→L4)', color: 'primary' },
+            ]}
+          />
+        </Box>
+
+        {/* Primary Inputs */}
         <Box
           sx={{
             display: 'grid',
-            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)' },
+            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: form.engine_mode === 'full_system' ? 'repeat(4, 1fr)' : 'repeat(2, 1fr)' },
             gap: 1.5,
           }}
         >
           <TextField size="small" type="date" label="From (NY)" InputLabelProps={{ shrink: true }} value={form.from_date} onChange={handleField('from_date')} />
           <TextField size="small" type="date" label="To (NY)" InputLabelProps={{ shrink: true }} value={form.to_date} onChange={handleField('to_date')} />
+          {form.engine_mode === 'full_system' && (
+            <>
+              <TextField size="small" select label="K-Line Provider" value={form.data_provider} onChange={handleField('data_provider')}>
+                <MenuItem value="yahoo">Yahoo Finance (0 quota)</MenuItem>
+                <MenuItem value="moomoo_subscribed">Moomoo Subscribed (0 quota)</MenuItem>
+              </TextField>
+              <TextField size="small" select label="Decision Engine" value={form.decision_engine} onChange={handleField('decision_engine')}>
+                <MenuItem value="rule_based">Rule-Based (Fast / Deterministic)</MenuItem>
+                <MenuItem value="llm">LLM Deliberation (Point-in-Time)</MenuItem>
+              </TextField>
+            </>
+          )}
         </Box>
+
+        {form.engine_mode === 'full_system' && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5 }}>
+              <TextField
+                size="small"
+                label="Tickers (optional, max 20, comma-separated)"
+                placeholder="NVDA, MSFT, AAPL, PLTR"
+                value={form.symbols}
+                onChange={handleField('symbols')}
+                sx={{ flex: 1, minWidth: 240 }}
+              />
+              <FormControlLabel
+                control={<Switch checked={form.include_news} onChange={handleField('include_news')} size="small" />}
+                label="Include historical news (strict <= cutoff)"
+              />
+            </Box>
+            {form.decision_engine === 'llm' && (
+              <Alert severity="info" sx={{ py: 0.25 }}>
+                LLM mode instructs the model to treat the simulation date as today and ignore post-cutoff knowledge (stateless call via BACKTEST_LLM_* env vars; fails closed if unconfigured). Note: LLMs may still retain implicit training-data bias on well-known historical events.
+              </Alert>
+            )}
+          </Box>
+        )}
 
         {/* Read-only Current System Strategy Summary */}
         <Box
@@ -651,19 +706,27 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           </AccordionDetails>
         </Accordion>
 
-        {/* Actions */}
+          {/* Actions */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
-          <FormControlLabel
-            control={<Switch checked={form.allow_fetch} onChange={handleField('allow_fetch')} size="small" />}
-            label="Allow live OpenD K-line fetch on cache miss (uses 30-day quota)"
-          />
+          {form.engine_mode === 'replay' ? (
+            <FormControlLabel
+              control={<Switch checked={form.allow_fetch} onChange={handleField('allow_fetch')} size="small" />}
+              label="Allow live OpenD K-line fetch on cache miss (uses 30-day quota)"
+            />
+          ) : (
+            <Typography variant="caption" color="text.secondary">
+              {form.data_provider === 'yahoo'
+                ? 'Uses isolated Yahoo cache (0 Moomoo quota).'
+                : 'Uses subscribed Moomoo K-line only (0 history quota).'}
+            </Typography>
+          )}
           <Button
             type="submit"
             variant="contained"
             startIcon={submitting ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
             disabled={submitting}
           >
-            Run Backtest
+            {form.engine_mode === 'full_system' ? 'Run Full Simulation' : 'Run Backtest'}
           </Button>
         </Box>
       </Paper>
@@ -742,6 +805,55 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             </Typography>
             <EquityCurveChart equityCurve={equityCurve} isDark={isDark} tokens={tokens} />
           </Paper>
+
+          {/* Full System L0->L4 Decision Log & News Audit */}
+          {Array.isArray(selectedRun?.result?.decision_log) && (
+            <Paper id="backtest-decision-log" sx={{ borderRadius: 2.5, border: `1px solid ${theme.palette.divider}`, overflow: 'hidden' }}>
+              <Box sx={{ px: 2, py: 1.5, borderBottom: `1px solid ${theme.palette.divider}`, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                  L0 → L4 Decision Log ({selectedRun.result.decision_log.length})
+                </Typography>
+                {selectedRun.result.news_audit && (
+                  <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+                    <Chip size="small" variant="outlined" label={`News Used: ${selectedRun.result.news_audit.used_news_count ?? 0}`} />
+                    <Chip size="small" variant="outlined" color="warning" label={`Dropped Future News: ${selectedRun.result.news_audit.dropped_future_news ?? 0}`} />
+                  </Box>
+                )}
+              </Box>
+              <TableContainer sx={{ maxHeight: 340 }}>
+                <Table size="small" stickyHeader>
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Date</TableCell>
+                      <TableCell>Symbol</TableCell>
+                      <TableCell>Stage</TableCell>
+                      <TableCell>Decision</TableCell>
+                      <TableCell>Reason</TableCell>
+                      <TableCell align="right">News (Used/Drop)</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {selectedRun.result.decision_log.map((d, idx) => (
+                      <TableRow key={`${d.ny_date}-${d.symbol}-${idx}`} hover>
+                        <TableCell>{d.ny_date}</TableCell>
+                        <TableCell sx={{ fontWeight: 600 }}>{d.symbol}</TableCell>
+                        <TableCell>{d.stage}</TableCell>
+                        <TableCell>
+                          <Chip
+                            size="small"
+                            label={d.decision}
+                            color={d.decision === 'BUY' ? 'success' : 'default'}
+                          />
+                        </TableCell>
+                        <TableCell sx={{ maxWidth: 340 }}>{d.reason}</TableCell>
+                        <TableCell align="right">{d.news_used ?? 0} / {d.news_dropped_future ?? 0}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Paper>
+          )}
 
           {/* Trades Table */}
           <Paper sx={{ borderRadius: 2.5, border: `1px solid ${theme.palette.divider}`, overflow: 'hidden' }}>

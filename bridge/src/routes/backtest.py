@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -50,6 +50,11 @@ class BacktestRunRequest(BaseModel):
     starting_equity: float = Field(10000.0, gt=0.0, description="Starting equity in USD")
     allow_fetch: bool = Field(False, description="Allow live OpenD K-line fetch on cache miss")
     max_new_fetches: int = Field(20, ge=0, le=MAX_FETCH_LIMIT, description="Maximum new OpenD K-line fetches")
+    engine_mode: str = Field("replay", description="Backtest engine mode: replay or full_system")
+    data_provider: str = Field("yahoo", description="Full system K-line provider: yahoo or moomoo_subscribed")
+    decision_engine: str = Field("rule_based", description="Full system decision engine: rule_based or llm")
+    include_news: bool = Field(False, description="Fetch point-in-time historical news (strict <= cutoff)")
+    symbols: Optional[List[str]] = Field(None, description="Optional ticker list override (capped at 20)")
 
 
 @router.post("/run", status_code=status.HTTP_202_ACCEPTED)
@@ -88,6 +93,11 @@ def start_backtest_run(
             allow_fetch=req.allow_fetch,
             max_new_fetches=req.max_new_fetches,
             caller=caller,
+            engine_mode=req.engine_mode,
+            data_provider=req.data_provider,
+            decision_engine=req.decision_engine,
+            include_news=req.include_news,
+            symbols=req.symbols,
         )
     except BacktestStorageConfigError as exc:
         logger.error("Backtest storage configuration error: %s", exc)

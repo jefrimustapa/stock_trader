@@ -131,4 +131,50 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   assert.equal(hasStrategyOverrides({ ...defZeroSkip, min_rvol: '1.5' }, defZeroSkip), true);
 }
 
+// 7. Full System mode payload & validation
+{
+  const { payload, error } = buildBacktestPayload({
+    engine_mode: 'full_system',
+    data_provider: 'moomoo_subscribed',
+    decision_engine: 'llm',
+    include_news: true,
+    symbols: 'nvda, msft, NVDA, aapl',
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    source: 'orders',
+    trading_mode: 'DAY',
+    interval: '5m',
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+    slippage_bps: '0',
+    default_quantity: '10',
+    starting_equity: '1000',
+    max_new_fetches: '20',
+  });
+  assert.equal(error, null);
+  assert.equal(payload.engine_mode, 'full_system');
+  assert.equal(payload.data_provider, 'moomoo_subscribed');
+  assert.equal(payload.decision_engine, 'llm');
+  assert.equal(payload.include_news, true);
+  assert.deepEqual(payload.symbols, ['NVDA', 'MSFT', 'AAPL']);
+
+  const badEngine = buildBacktestPayload({
+    engine_mode: 'invalid',
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+  });
+  assert.equal(badEngine.payload, null);
+  const tooMany = buildBacktestPayload({
+    engine_mode: 'full_system',
+    symbols: Array.from({ length: 21 }, (_, i) => `S${i}`).join(','),
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+  });
+  assert.equal(tooMany.payload, null);
+}
+
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');
