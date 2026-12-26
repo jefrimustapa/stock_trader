@@ -104,9 +104,47 @@ export function buildBacktestPayload(form = {}) {
     return { payload: null, error: 'Starting equity must be positive.' };
   }
 
+  const engineMode = String(form.engine_mode || 'replay').trim().toLowerCase();
+  if (engineMode !== 'replay' && engineMode !== 'full_system') {
+    return { payload: null, error: 'Engine mode must be replay or full_system.' };
+  }
+
+  const dataProvider = String(form.data_provider || 'yahoo').trim().toLowerCase();
+  if (dataProvider !== 'yahoo' && dataProvider !== 'moomoo_subscribed') {
+    return { payload: null, error: 'Data provider must be yahoo or moomoo_subscribed.' };
+  }
+
+  const decisionEngine = String(form.decision_engine || 'rule_based').trim().toLowerCase();
+  if (decisionEngine !== 'rule_based' && decisionEngine !== 'llm') {
+    return { payload: null, error: 'Decision engine must be rule_based or llm.' };
+  }
+
+  let symbols = null;
+  if (engineMode === 'full_system') {
+    const rawSyms = Array.isArray(form.symbols)
+      ? form.symbols.join(',')
+      : String(form.symbols || '').trim();
+    if (rawSyms) {
+      const cleaned = rawSyms
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      const unique = [...new Set(cleaned)];
+      if (unique.length > 20) {
+        return { payload: null, error: 'Symbols list is capped at 20 tickers per run.' };
+      }
+      symbols = unique.length > 0 ? unique : null;
+    }
+  }
+
   return {
     error: null,
     payload: {
+      engine_mode: engineMode,
+      data_provider: dataProvider,
+      decision_engine: decisionEngine,
+      include_news: Boolean(form.include_news),
+      symbols,
       from_date: fromDate,
       to_date: toDate,
       source,

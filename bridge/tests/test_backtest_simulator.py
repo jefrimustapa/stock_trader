@@ -1,0 +1,231 @@
+"""Unit, BVA, and anti-lookahead tests for Full System Backtest (Phase 1)."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from bridge.src.backtest_cache import BacktestKlineCache
+from bridge.src.backtest_engine import BacktestConfig
+from bridge.src.backtest_providers import (
+    _check_range_complete,
+    build_anti_lookahead_prompt,
+    build_moomoo_subscribed_fetcher,
+    call_stateless_llm,
+    filter_news_point_in_time,
+    parse_yahoo_chart_payload,
+)
+from bridge.src.backtest_simulator import (
+    MAX_FULL_SYSTEM_SYMBOLS,
+    resolve_universe,
+    run_full_system_backtest,
+)
+
+
+def _create_source_db(path: Path, *, min_price: float = 5.0, trading_mode: str = "DAY") -> None:
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        """
+        CREATE TABLE screener_config (
+            id INTEGER PRIMARY KEY,
+            trading_mode TEXT,
+            min_price REAL,
+            max_price REAL,
+            min_rvol REAL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO screener_config (id, trading_mode, min_price, max_price, min_rvol) VALUES (1, ?, ?, 500.0, 0.0)",
+        (trading_mode, min_price),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_parse_yahoo_chart_payload_drops_bad_bars():
+    payload = {
+        "chart": {
+            "result": [
+                {
+                    "timestamp": [1734964200, 1734964500, 1734964800, None],
+                    "indicators": {
+                        "quote": [
+                            {
+                                "open": [100.0, None, -5.0, 101.0],
+                                "high": [102.0, 101.0, 10.0, 103.0],
+                                "low": [99.0, 99.0, 1.0, 100.0],
+                                "close": [101.5, 100.5, 8.0, 102.0],
+                                "volume": [1000, 500, 200, 300],
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    bars = parse_yahoo_chart_payload(payload, is_daily=False)
+    assert len(bars) == 1
+    assert bars[0]["close"] == 101.5
+    assert bars[0]["volume"] == 1000
+    assert parse_yahoo_chart_payload(None) == []
+    assert parse_yahoo_chart_payload({"chart": {"result": []}}) == []
+
+
+def test_moomoo_subscribed_fetcher_never_calls_history_kline():
+    released = []
+
+    class FakeClient:
+        def get_cur_kline_with_sub(self, symbol, interval, num):
+            return {
+                "status": "OK",
+                "candles": [
+                    {"time": "2026-12-22 09:30:00", "open": 100, "high": 101, "low": 99, "close": 100.5, "volume": 5000}
+                ],
+            }
+
+        def get_history_kline(self, *args, **kwargs):
+            raise AssertionError("MUST NOT call get_history_kline in subscribed-only mode!")
+
+        def release_kline_subscription(self, symbol, interval):
+            released.append((symbol, interval))
+
+    fetcher = build_moomoo_subscribed_fetcher(FakeClient())
+    resp = fetcher("US.NVDA", "5m", "2026-12-22", "2026-12-22")
+    assert resp["status"] == "OK"
+    assert len(resp["candles"]) == 1
+    assert resp["is_complete"] is True
+    assert released == [("US.NVDA", "5m")]
+
+    # Partial range MUST report is_complete=False to prevent cache poisoning
+    resp_partial = fetcher("US.NVDA", "5m", "2026-12-01", "2026-12-22")
+    assert resp_partial["is_complete"] is False
+
+
+def test_filter_news_point_in_time_drops_future_and_invalid_timestamps():
+    cutoff = datetime(2026, 12, 22, 15, 0, 0, tzinfo=timezone.utc)
+    raw = [
+        {"title": "Past article", "published_at": "2026-12-22T14:30:00Z"},
+        {"title": "Exact cutoff", "published_at": "2026-12-22T15:00:00Z"},
+        {"title": "Future article (MUST DROP)", "published_at": "2026-12-22T15:00:01Z"},
+        {"title": "Missing timestamp (MUST DROP)", "published_at": ""},
+        {"title": "Garbage timestamp (MUST DROP)", "published_at": "not-a-date"},
+        {"title": "Future unix ts (MUST DROP)", "datetime": int(datetime(2026, 12, 23, 0, 0, 0, tzinfo=timezone.utc).timestamp())},
+    ]
+    kept, dropped = filter_news_point_in_time(raw, cutoff)
+    titles = [x["title"] for x in kept]
+    assert "Past article" in titles
+    assert "Exact cutoff" in titles
+    assert len(kept) == 2
+    assert dropped == 4
+
+
+def test_llm_prompt_anti_lookahead_and_unconfigured_fail_closed():
+    sys_prompt, user_json = build_anti_lookahead_prompt(
+        symbol="US.NVDA",
+        ny_date="2026-12-22",
+        sim_cutoff_iso="2026-12-22T10:00:00-05:00",
+        indicators={"price": 140.0, "rvol": 1.8},
+        news_items=[{"published_at": "2026-12-22T14:00:00+00:00", "title": "Chip demand rises"}],
+    )
+    assert "2026-12-22" in sys_prompt
+    assert "Ignore" in sys_prompt
+    assert "after 2026-12-22T10:00:00-05:00" in sys_prompt
+    assert "Chip demand rises" in user_json
+
+    with patch.dict(os.environ, {"BACKTEST_LLM_BASE_URL": "", "BACKTEST_LLM_API_KEY": "", "BACKTEST_LLM_MODEL": ""}):
+        res = call_stateless_llm(
+            symbol="US.NVDA",
+            ny_date="2026-12-22",
+            sim_cutoff_iso="2026-12-22T10:00:00-05:00",
+            indicators={"price": 140.0},
+            news_items=[],
+        )
+    assert res["action"] == "SKIP"
+    assert res["error"] == "UNCONFIGURED"
+
+
+def test_resolve_universe_dedupes_and_caps():
+    many = [f"SYM{i}" for i in range(40)] + ["sym0", "US.SYM1"]
+    uni = resolve_universe(many)
+    assert len(uni) == MAX_FULL_SYSTEM_SYMBOLS
+    assert uni[0] == "US.SYM0"
+    assert len(set(uni)) == len(uni)
+
+
+def test_run_full_system_backtest_rule4_and_sl_first(tmp_path: Path):
+    source_db = tmp_path / "source.sqlite"
+    cache_db = tmp_path / "yahoo_cache.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
+
+    def fake_fetcher(symbol, interval, start_date, end_date):
+        if symbol == "US.PENNY":
+            return {
+                "status": "OK",
+                "is_complete": True,
+                "error": None,
+                "candles": [
+                    {"time": "2026-12-22 09:45:00", "open": 2.0, "high": 2.2, "low": 1.9, "close": 2.1, "volume": 10000},
+                ],
+            }
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                {"time": "2026-12-22 09:35:00", "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.5, "volume": 1000},
+                {"time": "2026-12-22 09:45:00", "open": 100.5, "high": 101.5, "low": 100.2, "close": 101.2, "volume": 1500},
+                # Post-cutoff bar hits BOTH SL (99.176) and TP (105.248) -> SL MUST win
+                {"time": "2026-12-22 10:05:00", "open": 101.2, "high": 108.0, "low": 98.0, "close": 104.0, "volume": 2000},
+            ],
+        }
+
+    def fake_news(symbol, from_date, to_date, cutoff_utc):
+        return ([{"title": "Good catalyst", "published_at": "2026-12-22T14:00:00+00:00"}], 3)
+
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=fake_fetcher, max_new_fetches=10, allow_fetch=True)
+    cfg = BacktestConfig(
+        from_date="2026-12-22",
+        to_date="2026-12-22",
+        source="orders",
+        trading_mode="DAY",
+        interval="5m",
+        sl_pct=0.02,
+        tp_pct=0.04,
+        starting_equity=10000.0,
+    )
+    result = run_full_system_backtest(
+        source_db,
+        cache,
+        cfg,
+        data_provider="yahoo",
+        decision_engine="rule_based",
+        include_news=True,
+        symbols=["US.PENNY", "US.NVDA"],
+        news_fetcher=fake_news,
+    )
+
+    assert result["meta"]["engine_mode"] == "full_system"
+    assert result["meta"]["data_provider"] == "yahoo"
+    assert result["news_audit"]["used_news_count"] == 1
+    assert result["news_audit"]["dropped_future_news"] == 3
+    # US.PENNY dropped by Rule 4
+    penny_log = [d for d in result["decision_log"] if d["symbol"] == "US.PENNY"]
+    assert penny_log[0]["stage"] == "L0/RULE4"
+    assert penny_log[0]["decision"] == "SKIP"
+    # US.NVDA bought and exited STOP_LOSS (pessimistic SL-first precedence)
+    assert len(result["trades"]) == 1
+    assert result["trades"][0]["symbol"] == "US.NVDA"
+    assert result["trades"][0]["exit_reason"] == "STOP_LOSS"
+    assert result["trades"][0]["net_pnl"] < 0
+    assert result["summary"]["executed_trades"] == 1
+
+
+def test_check_range_complete_validates_start_and_end_dates():
+    assert _check_range_complete([{"time": "2026-12-20"}, {"time": "2026-12-24"}], "2026-12-20", "2026-12-24", is_daily=True) is True
+    assert _check_range_complete([{"time": "2026-12-20"}, {"time": "2026-12-22"}], "2026-12-20", "2026-12-24", is_daily=True) is False
+    assert _check_range_complete([{"time": "2026-12-21"}, {"time": "2026-12-24"}], "2026-12-20", "2026-12-24", is_daily=True) is False
+    assert _check_range_complete([], "2026-12-20", "2026-12-24", is_daily=True) is False
