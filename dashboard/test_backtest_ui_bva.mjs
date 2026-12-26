@@ -109,6 +109,8 @@ assert.equal(formatProfitFactor(1.456), '1.46');
     portfolioData: { summary: { net_asset_value: 1482.75 } },
   });
   assert.equal(defZeroSkip.active_mode, 'SWING');
+  assert.equal(defZeroSkip.trading_mode, 'SWING');
+  assert.equal(defZeroSkip.source, 'orders');
   assert.equal(defZeroSkip.equity_source, 'live');
   assert.equal(defZeroSkip.starting_equity, '1482.75');
 
@@ -123,6 +125,8 @@ assert.equal(formatProfitFactor(1.456), '1.46');
 
   assert.equal(hasStrategyOverrides(defZeroSkip, defZeroSkip), false);
   assert.equal(hasStrategyOverrides({ ...defZeroSkip, starting_equity: '1482.750' }, defZeroSkip), false);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, source: 'candidates' }, defZeroSkip), true);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, trading_mode: 'ALL' }, defZeroSkip), true);
   assert.equal(hasStrategyOverrides({ ...defZeroSkip, sl_pct: '0.03' }, defZeroSkip), true);
   assert.equal(hasStrategyOverrides({ ...defZeroSkip, min_rvol: '1.5' }, defZeroSkip), true);
 }

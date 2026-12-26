@@ -168,8 +168,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   const [form, setForm] = useState({
     from_date: initialDates.from,
     to_date: initialDates.to,
-    source: 'orders',
-    trading_mode: 'ALL',
+    source: systemDefaults.source,
+    trading_mode: systemDefaults.trading_mode,
     interval: systemDefaults.interval,
     sl_pct: systemDefaults.sl_pct,
     tp_pct: systemDefaults.tp_pct,
@@ -182,16 +182,22 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   });
 
   const equityTouchedRef = useRef(false);
+  const modeTouchedRef = useRef(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  // Keep Starting Equity synced with live account equity while user hasn't manually edited it.
+  // Keep Starting Equity & Trading Mode synced with live system context while user hasn't manually edited them.
   useEffect(() => {
-    if (equityTouchedRef.current) return;
     setForm((prev) => {
-      if (prev.starting_equity === systemDefaults.starting_equity) return prev;
-      return { ...prev, starting_equity: systemDefaults.starting_equity };
+      let next = prev;
+      if (!equityTouchedRef.current && prev.starting_equity !== systemDefaults.starting_equity) {
+        next = { ...next, starting_equity: systemDefaults.starting_equity };
+      }
+      if (!modeTouchedRef.current && prev.trading_mode !== systemDefaults.trading_mode) {
+        next = { ...next, trading_mode: systemDefaults.trading_mode };
+      }
+      return next;
     });
-  }, [systemDefaults.starting_equity]);
+  }, [systemDefaults.starting_equity, systemDefaults.trading_mode]);
 
   const isCustomized = useMemo(
     () => hasStrategyOverrides(form, systemDefaults),
@@ -335,13 +341,19 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     if (key === 'starting_equity') {
       equityTouchedRef.current = true;
     }
+    if (key === 'trading_mode') {
+      modeTouchedRef.current = true;
+    }
     setForm((prev) => ({ ...prev, [key]: val }));
   };
 
   const handleResetOverrides = () => {
     equityTouchedRef.current = false;
+    modeTouchedRef.current = false;
     setForm((prev) => ({
       ...prev,
+      source: systemDefaults.source,
+      trading_mode: systemDefaults.trading_mode,
       interval: systemDefaults.interval,
       sl_pct: systemDefaults.sl_pct,
       tp_pct: systemDefaults.tp_pct,
@@ -509,25 +521,16 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           gap: 1.75,
         }}
       >
-        {/* Primary Inputs (4) */}
+        {/* Primary Inputs (Date Range only) */}
         <Box
           sx={{
             display: 'grid',
-            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' },
+            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)' },
             gap: 1.5,
           }}
         >
           <TextField size="small" type="date" label="From (NY)" InputLabelProps={{ shrink: true }} value={form.from_date} onChange={handleField('from_date')} />
           <TextField size="small" type="date" label="To (NY)" InputLabelProps={{ shrink: true }} value={form.to_date} onChange={handleField('to_date')} />
-          <TextField size="small" select label="Source" value={form.source} onChange={handleField('source')}>
-            <MenuItem value="orders">orders (paper_orders)</MenuItem>
-            <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
-          </TextField>
-          <TextField size="small" select label="Trading Mode" value={form.trading_mode} onChange={handleField('trading_mode')}>
-            <MenuItem value="ALL">ALL</MenuItem>
-            <MenuItem value="DAY">DAY</MenuItem>
-            <MenuItem value="SWING">SWING</MenuItem>
-          </TextField>
         </Box>
 
         {/* Read-only Current System Strategy Summary */}
@@ -547,7 +550,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', mr: 0.5 }}>
             Current System Strategy:
           </Typography>
-          <Chip size="small" variant="outlined" label={`Active Mode: ${systemDefaults.active_mode}`} />
+          <Chip size="small" variant="outlined" label={`Source: ${form.source}`} />
+          <Chip size="small" variant="outlined" label={`Mode: ${form.trading_mode}`} />
           <Chip size="small" variant="outlined" label={`Interval: ${form.interval}`} />
           <Chip size="small" variant="outlined" label={`SL: ${safeNum(form.sl_pct, null) !== null ? `${(safeNum(form.sl_pct, 0) * 100).toFixed(1)}%` : '—'} (fallback)`} />
           <Chip size="small" variant="outlined" label={`TP: ${safeNum(form.tp_pct, null) !== null ? `${(safeNum(form.tp_pct, 0) * 100).toFixed(1)}%` : '—'} (fallback)`} />
@@ -605,10 +609,19 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             <Box
               sx={{
                 display: 'grid',
-                gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' },
+                gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(5, 1fr)' },
                 gap: 1.5,
               }}
             >
+              <TextField size="small" select label="Source" value={form.source} onChange={handleField('source')}>
+                <MenuItem value="orders">orders (paper_orders)</MenuItem>
+                <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
+              </TextField>
+              <TextField size="small" select label="Trading Mode" value={form.trading_mode} onChange={handleField('trading_mode')}>
+                <MenuItem value="ALL">ALL</MenuItem>
+                <MenuItem value="DAY">DAY</MenuItem>
+                <MenuItem value="SWING">SWING</MenuItem>
+              </TextField>
               <TextField size="small" select label="Interval" value={form.interval} onChange={handleField('interval')}>
                 <MenuItem value="1m">1m</MenuItem>
                 <MenuItem value="5m">5m</MenuItem>

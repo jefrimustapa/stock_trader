@@ -204,6 +204,8 @@ export function formatProfitFactor(value) {
 }
 
 const OVERRIDE_KEYS = [
+  'source',
+  'trading_mode',
   'interval',
   'sl_pct',
   'tp_pct',
@@ -241,6 +243,8 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
 
   return {
     active_mode: activeMode,
+    source: 'orders',
+    trading_mode: activeMode,
     equity_source: liveEquity !== null ? 'live' : 'fallback',
     interval: '5m',
     sl_pct: '0.02',
