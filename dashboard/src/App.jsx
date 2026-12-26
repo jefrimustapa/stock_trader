@@ -262,7 +262,7 @@ export function App() {
           />
         );
       case 'quota':
-        return <QuotaPage />;
+        return <QuotaPage onNavigate={navigateTo} />;
       case 'logs':
         return <LogsPage />;
       case 'docs':

@@ -409,6 +409,39 @@ async function runTests() {
     check('BVA [0 override]: ignores non-positive override and falls back safely', dynResZeroGuard.total_quota === 300);
     check('BVA [0 override]: percent_used is finite number', Number.isFinite(dynResZeroGuard.percent_used));
 
+    // -------------------------------------------------------------
+    // 12. Realtime Subscription Quota Summary & Force Refresh Metadata
+    // -------------------------------------------------------------
+    console.log('\n--- 12. Realtime Subscription Quota Summary & ?force=1 Bypass ---');
+    const { getRealtimeQuotaSummary } = require('./server.js');
+    const rtMissing = getRealtimeQuotaSummary(path.join(TEST_SHARED_DATA_DIR, 'missing.sqlite'));
+    check('RT BVA [missing DB]: available is false and used_slots is null', rtMissing.available === false && rtMissing.used_slots === null);
+
+    const rtDbPath = path.join(TEST_SHARED_DATA_DIR, 'quota_rt_test.sqlite');
+    const rtDb = new DatabaseSync(rtDbPath);
+    rtDb.exec(`
+      CREATE TABLE IF NOT EXISTS realtime_subscriptions (
+        symbol TEXT PRIMARY KEY,
+        subscribed_at TEXT NOT NULL,
+        slots_used INTEGER NOT NULL DEFAULT 2
+      );
+      INSERT INTO realtime_subscriptions (symbol, subscribed_at, slots_used) VALUES ('US.AAPL', '${new Date().toISOString()}', 2);
+      INSERT INTO realtime_subscriptions (symbol, subscribed_at, slots_used) VALUES ('US.NVDA', '${new Date().toISOString()}', 2);
+    `);
+    rtDb.close();
+
+    const rtSummary = getRealtimeQuotaSummary(rtDbPath, 100);
+    check('RT BVA [2 symbols]: available is true', rtSummary.available === true);
+    check('RT BVA [2 symbols]: subscribed_symbols is 2', rtSummary.subscribed_symbols === 2);
+    check('RT BVA [2 symbols]: used_slots is 4', rtSummary.used_slots === 4);
+    check('RT BVA [2 symbols]: remaining_slots is 96', rtSummary.remaining_slots === 96);
+
+    const resForce = await makeRequest('/api/screener/kline-quota?force=1', 'GET', authHeader);
+    check('API ?force=1 responds 200 OK', resForce.statusCode === 200);
+    check('API ?force=1 sets cache_hit: false', resForce.data?.cache_hit === false);
+    check('API includes realtime_quota object', Boolean(resForce.data?.realtime_quota));
+    check('API includes cached_at timestamp string', typeof resForce.data?.cached_at === 'string');
+
   } finally {
     if (serverProcess) {
       serverProcess.kill('SIGTERM');

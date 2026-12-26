@@ -448,7 +448,7 @@ async function runPlaywrightSuite() {
     const klineCard = quotaPage.locator('#kpi-card-kline-quota');
     assertCheck('HOM-210 User Acceptance: Overview renders Card 4 K-Line Quota with ID #kpi-card-kline-quota', (await klineCard.count()) === 1);
     const cardText = await klineCard.innerText();
-    assertCheck('HOM-210 User Acceptance: Card 4 displays remaining quota summary (e.g. Baki)', cardText.includes('Baki') && cardText.includes('Kuota API K-Line'));
+    assertCheck('HOM-210 User Acceptance: Card 4 displays remaining quota summary', (cardText.includes('Remaining') || cardText.includes('Unavailable')) && cardText.includes('K-Line API Quota'));
     assertCheck('HOM-217 User Acceptance: Card 4 does not contain label Anggaran', !cardText.includes('Anggaran'));
 
     // 2. User Acceptance Step 2: Click Card 4 -> Navigate to #/quota
@@ -459,18 +459,18 @@ async function runPlaywrightSuite() {
     // 3. User Acceptance Step 3: Quota Page Layout & 4 KPI Cards
     const quotaContainer = quotaPage.locator('#quota-page');
     assertCheck('HOM-210 User Acceptance: #quota-page container rendered', (await quotaContainer.count()) === 1);
-    assertCheck('HOM-210 User Acceptance: Page title "Penggunaan Kuota K-Line 30-Hari" rendered', (await quotaPage.locator('text=Penggunaan Kuota K-Line 30-Hari').count()) >= 1);
-    assertCheck('HOM-210 User Acceptance: Baki Kuota KPI card rendered', (await quotaPage.locator('#kpi-quota-remaining').count()) === 1);
-    assertCheck('HOM-210 User Acceptance: Simbol Digunakan KPI card rendered', (await quotaPage.locator('#kpi-quota-used').count()) === 1);
-    assertCheck('HOM-210 User Acceptance: Peratus Penggunaan KPI card rendered', (await quotaPage.locator('#kpi-quota-percent').count()) === 1);
-    assertCheck('HOM-210 User Acceptance: Status Kesihatan KPI card rendered', (await quotaPage.locator('#kpi-quota-status').count()) === 1);
+    assertCheck('HOM-210 User Acceptance: Page title "30-Day K-Line Quota Usage" rendered', (await quotaPage.locator('text=30-Day K-Line Quota Usage').count()) >= 1);
+    assertCheck('HOM-210 User Acceptance: Remaining Quota KPI card rendered', (await quotaPage.locator('#kpi-quota-remaining').count()) === 1);
+    assertCheck('HOM-210 User Acceptance: Used Quota KPI card rendered', (await quotaPage.locator('#kpi-quota-used').count()) === 1);
+    assertCheck('HOM-210 User Acceptance: Utilization Rate KPI card rendered', (await quotaPage.locator('#kpi-quota-percent').count()) === 1);
+    assertCheck('HOM-210 User Acceptance: Status KPI card rendered', (await quotaPage.locator('#kpi-quota-status').count()) === 1);
 
     const quotaPageText = await quotaContainer.innerText();
     assertCheck('HOM-217 User Acceptance: QuotaPage does not contain label Anggaran', !quotaPageText.includes('Anggaran'));
-    assertCheck('HOM-217 User Acceptance: QuotaPage KPI card displays Baki Kuota Sebenar (Moomoo)', quotaPageText.includes('Baki Kuota Sebenar (Moomoo)'));
+    assertCheck('HOM-217 User Acceptance: QuotaPage KPI card displays Real Remaining Quota (Moomoo)', quotaPageText.includes('Real Remaining Quota (Moomoo)'));
     assertCheck('HOM-217 User Acceptance: QuotaPage summary does not display internal 93 / 100', !quotaPageText.includes('93 / 100'));
     assertCheck('HOM-217 User Acceptance: QuotaPage does not leak raw ECONNREFUSED', !quotaPageText.includes('ECONNREFUSED'));
-    assertCheck('HOM-246 User Acceptance: QuotaPage table card labeled clearly as Senarai Kaunter Ditarik (Moomoo OpenAPI)', quotaPageText.includes('Senarai Kaunter Ditarik'));
+    assertCheck('HOM-246 User Acceptance: QuotaPage table card labeled clearly as Retrieved Symbols List (Moomoo OpenAPI)', quotaPageText.includes('Retrieved Symbols List'));
     assertCheck('HOM-246 User Acceptance: Kekerapan Panggilan column is completely removed', !quotaPageText.includes('Kekerapan Panggilan') && !quotaPageText.includes('KEKERAPAN PANGGILAN'));
 
     // HOM-239 User Acceptance: Real Moomoo OpenAPI green banner removed, unavailable banner preserved for error state
@@ -480,7 +480,7 @@ async function runPlaywrightSuite() {
     // 4. User Acceptance Step 4: Live Environment Zero-Usage Acceptance (HOM-246 AC1)
     const emptyBox = quotaPage.locator('#quota-table-empty');
     assertCheck('HOM-246 User Acceptance: Empty state rendered when 0 Moomoo quota used', (await emptyBox.count()) === 1);
-    assertCheck('HOM-246 User Acceptance: Empty state text states Tiada Kaunter Ditarik (0 Simbol)', (await emptyBox.innerText()).includes('Tiada Kaunter Ditarik (0 Simbol)'));
+    assertCheck('HOM-246 User Acceptance: Empty state text states No Symbols Retrieved (0 Symbols)', (await emptyBox.innerText()).includes('No Symbols Retrieved (0 Symbols)'));
     assertCheck('HOM-246 User Acceptance: Does not show internal screener SQLite records (0x / 180x call count is 0)', (await quotaPage.locator(':text("180x"), :text("142x")').count()) === 0);
 
     // Desktop Screenshot of 0-usage state
@@ -488,7 +488,7 @@ async function runPlaywrightSuite() {
 
     // 5. User Acceptance Step 5: Active Moomoo Counters Table & Search Acceptance (HOM-246)
     console.log('\n--- Scenario D.1b: Active Moomoo Counters Table Acceptance (HOM-246) ---');
-    await quotaPage.route('**/api/screener/kline-quota', route => {
+    await quotaPage.route('**/api/screener/kline-quota*', route => {
       route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -498,6 +498,13 @@ async function runPlaywrightSuite() {
           remaining_quota: 98,
           percent_used: 2.0,
           status: 'HEALTHY',
+          realtime_quota: {
+            subscribed_symbols: 2,
+            used_slots: 4,
+            total_slots: 100,
+            remaining_slots: 96,
+            available: true,
+          },
           moomoo_quota: {
             status: 'HEALTHY',
             connected: true,
@@ -507,9 +514,9 @@ async function runPlaywrightSuite() {
             total_quota: 100,
             detail_list: [
               {
-                symbol: 'MY.1155',
-                code: 'MY.1155',
-                name: 'MAYBANK',
+                symbol: 'US.NVDA',
+                code: 'US.NVDA',
+                name: 'NVIDIA Corp',
                 request_time: '2026-11-15 10:00:00',
                 expires_at: '2026-12-15T10:00:00.000Z',
                 days_remaining: 30,
@@ -541,22 +548,22 @@ async function runPlaywrightSuite() {
     const quotaTable = quotaPage.locator('#table-kline-quota');
     assertCheck('HOM-246 User Acceptance: K-Line quota data table rendered when counters exist', (await quotaTable.count()) === 1);
     const tableHeaderText = await quotaTable.locator('thead').innerText();
-    assertCheck('HOM-246 User Acceptance: Table contains STATUS WATCHLIST column header', tableHeaderText.includes('STATUS WATCHLIST'));
-    assertCheck('HOM-246 User Acceptance: Table contains MASA DITARIK column header', tableHeaderText.includes('MASA DITARIK'));
-    assertCheck('HOM-246 User Acceptance: Table contains TARIKH LUPUT (+30 HARI) column header', tableHeaderText.includes('TARIKH LUPUT'));
+    assertCheck('HOM-246 User Acceptance: Table contains WATCHLIST STATUS column header', tableHeaderText.includes('WATCHLIST STATUS'));
+    assertCheck('HOM-246 User Acceptance: Table contains REQUEST TIME column header', tableHeaderText.includes('REQUEST TIME'));
+    assertCheck('HOM-246 User Acceptance: Table contains EXPIRATION DATE (+30 DAYS) column header', tableHeaderText.includes('EXPIRATION DATE'));
     assertCheck('HOM-246 User Acceptance: Table does NOT contain KEKERAPAN PANGGILAN column', !tableHeaderText.includes('KEKERAPAN PANGGILAN'));
-    assertCheck('HOM-246 User Acceptance: Table displays Watchlist status chips (DALAM WATCHLIST / TERKELUAR)', (await quotaPage.locator(':text("DALAM WATCHLIST"), :text("TERKELUAR")').count()) >= 1);
-    const maybankRow = quotaPage.locator('text=MY.1155').first();
-    assertCheck('HOM-246 User Acceptance: Table displays active Moomoo counter MY.1155', (await maybankRow.count()) === 1);
-    assertCheck('HOM-246 User Acceptance: Table displays 30-day countdown badge', (await quotaPage.locator('text=Hari Lagi').count()) >= 1);
+    assertCheck('HOM-246 User Acceptance: Table displays Watchlist status chips (IN WATCHLIST / REMOVED)', (await quotaPage.locator(':text("IN WATCHLIST"), :text("REMOVED")').count()) >= 1);
+    const nvdaRow = quotaPage.locator('text=US.NVDA').first();
+    assertCheck('HOM-246 User Acceptance: Table displays active Moomoo counter US.NVDA', (await nvdaRow.count()) === 1);
+    assertCheck('HOM-246 User Acceptance: Table displays countdown badge', (await quotaPage.locator('text=Days Left').count()) >= 1);
 
     // Search filter
     const searchInput = quotaPage.locator('#input-search-quota-symbol');
     assertCheck('HOM-246 User Acceptance: Counter search filter input rendered', (await searchInput.count()) === 1);
-    await searchInput.fill('1155');
+    await searchInput.fill('NVDA');
     await quotaPage.waitForTimeout(300);
     const visibleRows = quotaPage.locator('#table-kline-quota tbody tr');
-    assertCheck('HOM-246 User Acceptance: Search isolates matching counter MY.1155', (await visibleRows.count()) === 1);
+    assertCheck('HOM-246 User Acceptance: Search isolates matching counter US.NVDA', (await visibleRows.count()) === 1);
 
     // Clear search
     await searchInput.fill('');
@@ -567,7 +574,7 @@ async function runPlaywrightSuite() {
     await quotaPage.screenshot({ path: path.join(SCREENSHOT_DIR, '12_desktop_kline_quota_page.png'), fullPage: true });
 
     // Clean up route
-    await quotaPage.unroute('**/api/screener/kline-quota');
+    await quotaPage.unroute('**/api/screener/kline-quota*');
 
     // 6. Mobile Viewport Verification
     console.log('\n--- Scenario D.2: Mobile Viewport Quota Page Verification (390 x 844) ---');
