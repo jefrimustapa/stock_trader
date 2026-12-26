@@ -843,6 +843,14 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 label={`${selectedRun.params.from_date} → ${selectedRun.params.to_date || selectedRun.params.from_date}`}
               />
             )}
+            {selectedRun?.result?.meta?.llm_backend && (
+              <Chip
+                size="small"
+                variant="outlined"
+                color="info"
+                label={`LLM: ${selectedRun.result.meta.llm_backend}`}
+              />
+            )}
             {(selectedRun.status === 'PENDING' || selectedRun.status === 'RUNNING') && (
               <CircularProgress size={16} />
             )}
@@ -852,6 +860,86 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               </Typography>
             )}
           </Box>
+
+          {/* Saved Run Parameters Snapshot */}
+          {selectedRun?.params && (
+            <Paper
+              id="backtest-run-params"
+              sx={{
+                px: 2,
+                py: 1.1,
+                borderRadius: 2,
+                border: `1px solid ${theme.palette.divider}`,
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 0.75,
+              }}
+            >
+              <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', mr: 0.25 }}>
+                Run Params:
+              </Typography>
+              {selectedRun.params.engine_mode !== 'full_system' && (
+                <Chip size="small" variant="outlined" label={`Source: ${selectedRun.params.source || 'orders'}`} />
+              )}
+              <Chip size="small" variant="outlined" label={`Mode: ${selectedRun.params.trading_mode || '—'}`} />
+              <Chip size="small" variant="outlined" label={`Interval: ${selectedRun.params.interval || '—'}`} />
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`SL: ${safeNum(selectedRun.params.sl_pct, null) !== null ? `${(safeNum(selectedRun.params.sl_pct, 0) * 100).toFixed(1)}%` : '—'}`}
+              />
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`TP: ${safeNum(selectedRun.params.tp_pct, null) !== null ? `${(safeNum(selectedRun.params.tp_pct, 0) * 100).toFixed(1)}%` : '—'}`}
+              />
+              <Chip size="small" variant="outlined" label={`Equity: ${formatCurrency(selectedRun.params.starting_equity)}`} />
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`Slip: ${safeNum(selectedRun.params.slippage_bps, null) !== null ? `${safeNum(selectedRun.params.slippage_bps, 0)} bps` : '—'}`}
+              />
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`RVOL: ${safeNum(selectedRun.params.min_rvol, null) !== null ? `>= ${safeNum(selectedRun.params.min_rvol, 0)}` : 'off'}`}
+              />
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`Qty: ${safeNum(selectedRun.params.default_quantity, null) !== null ? safeNum(selectedRun.params.default_quantity, 0) : '—'}`}
+              />
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`Max Fetch: ${safeNum(selectedRun.params.max_new_fetches, null) !== null ? safeNum(selectedRun.params.max_new_fetches, 0) : '—'}`}
+              />
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`Fetch: ${selectedRun.params.allow_fetch ? 'on' : 'off'}`}
+              />
+              {selectedRun.params.engine_mode === 'full_system' && (
+                <>
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={`News: ${selectedRun.params.include_news ? 'on' : 'off'}`}
+                  />
+                  {Array.isArray(selectedRun.params.symbols) && selectedRun.params.symbols.length > 0 && (
+                    <Tooltip title={selectedRun.params.symbols.join(', ')} arrow>
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={`Tickers: ${selectedRun.params.symbols.length}`}
+                      />
+                    </Tooltip>
+                  )}
+                </>
+              )}
+            </Paper>
+          )}
 
           {/* Mini L0 -> L4 Funnel Strip */}
           {funnelStats && (
