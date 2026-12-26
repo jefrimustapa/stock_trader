@@ -544,6 +544,9 @@ export function ScreenerTab({
 
         {/* Right Summary Sidebar */}
         <Grid item xs={12} lg={3.5}>
+          <Typography variant="overline" sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: 0.8, display: 'block', mb: 1 }}>
+            Runtime Snapshot
+          </Typography>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <Card sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
               <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
