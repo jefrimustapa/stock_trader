@@ -217,6 +217,58 @@ class TestBacktestStoreAndApi(unittest.TestCase):
         )
         self.assertFalse(adapted("US.AAPL", "5m", "2026-12-22", "2026-12-22")["is_complete"])
 
+    def test_zero_quota_subscribe_fallback_and_unix_epoch_timestamps(self) -> None:
+        released = []
+
+        class _ZeroQuotaSubClient:
+            def get_cur_kline_with_sub(self, symbol, interval, num):
+                return {
+                    "status": "HEALTHY",
+                    "candles": [
+                        # 2026-12-22 10:00:00 NY & 10:05:00 NY as Unix epoch seconds
+                        {"time": 1797951600, "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 500},
+                        {"time": 1797951900, "open": 101.0, "high": 105.0, "low": 100.5, "close": 104.5, "volume": 600},
+                    ],
+                }
+
+            def release_kline_subscription(self, symbol, interval):
+                released.append((symbol, interval))
+
+            def get_kline_quota(self):
+                return {"status": "HEALTHY", "connected": True, "used_quota": 100, "remain_quota": 0}
+
+            def get_history_kline(self, **kwargs):
+                raise AssertionError("Should NOT call quota-consuming history API when subscribe succeeded")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "agent_activity.sqlite"
+            cache = Path(tmp) / "backtest_cache.sqlite"
+            runs = Path(tmp) / "backtest_runs.sqlite"
+            _create_source_db(src)
+
+            store = BacktestRunStore(runs, src, cache, client_provider=lambda: _ZeroQuotaSubClient())
+            try:
+                from bridge.src.backtest_engine import BacktestConfig
+                submitted = store.submit_run(
+                    BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", interval="5m"),
+                    allow_fetch=True,
+                    max_new_fetches=5,
+                )
+                deadline = time.time() + 5.0
+                detail = None
+                while time.time() < deadline:
+                    cur = store.get_run(submitted["run_id"])
+                    if cur and cur["status"] in ("COMPLETED", "FAILED"):
+                        detail = cur
+                        break
+                    time.sleep(0.05)
+                self.assertIsNotNone(detail)
+                self.assertEqual(detail["status"], "COMPLETED")
+                self.assertEqual(detail["result"]["summary"]["executed_trades"], 1)
+                self.assertEqual(released, [("US.AAPL", "5m")])
+            finally:
+                store.shutdown()
+
     def test_api_auth_validation_e2e_and_delete_conflict(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "agent_activity.sqlite"
