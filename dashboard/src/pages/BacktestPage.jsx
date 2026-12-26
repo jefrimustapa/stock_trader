@@ -190,6 +190,9 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   const equityTouchedRef = useRef(false);
   const modeTouchedRef = useRef(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [detailTab, setDetailTab] = useState('chart');
+  const [logDecisionFilter, setLogDecisionFilter] = useState('ALL');
+  const [logSearch, setLogSearch] = useState('');
 
   // Keep Starting Equity & Trading Mode synced with live system context while user hasn't manually edited them.
   useEffect(() => {
@@ -462,23 +465,61 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       ]
     : [];
 
+  const isFullSystemMode = form.engine_mode === 'full_system';
+  const decisionLogRows = Array.isArray(selectedRun?.result?.decision_log) ? selectedRun.result.decision_log : [];
+  const filteredDecisionLog = useMemo(() => {
+    const q = logSearch.trim().toUpperCase();
+    return decisionLogRows.filter((row) => {
+      if (logDecisionFilter !== 'ALL' && String(row.decision || '').toUpperCase() !== logDecisionFilter) {
+        return false;
+      }
+      if (q && !String(row.symbol || '').toUpperCase().includes(q) && !String(row.reason || '').toUpperCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [decisionLogRows, logDecisionFilter, logSearch]);
+
+  const funnelStats = useMemo(() => {
+    if (decisionLogRows.length === 0) return null;
+    const scanned = decisionLogRows.length;
+    const l0Passed = decisionLogRows.filter((d) => !String(d.stage || '').startsWith('L0') || d.stage === 'L0-L4').length;
+    const buyDecisions = decisionLogRows.filter((d) => d.decision === 'BUY').length;
+    return { scanned, l0Passed, buyDecisions, executed: trades.length };
+  }, [decisionLogRows, trades.length]);
+
+  const formatRunModeSummary = (params) => {
+    if (!params) return '—';
+    const range = `${params.from_date || '—'} → ${params.to_date || '—'}`;
+    if (params.engine_mode === 'full_system') {
+      const prov = params.data_provider === 'moomoo_subscribed' ? 'Moomoo Sub' : 'Yahoo';
+      const eng = params.decision_engine === 'llm' ? 'LLM' : 'Rule-Based';
+      return `${range} · Full System · ${prov} · ${eng}`;
+    }
+    return `${range} · Replay · ${params.source || 'orders'} · ${params.trading_mode || 'ALL'}`;
+  };
+
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
         <Box>
           <Typography variant="h5" sx={{ fontWeight: 700 }}>
-            Backtest Replay
+            Backtest Lab
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Read-only historical replay against cached K-line bars with Moomoo fees and overnight interest.
+            {isFullSystemMode
+              ? 'Full L0 → L4 simulation using current system setup, point-in-time news, and Moomoo fees.'
+              : 'Read-only historical replay of saved orders/candidates against cached K-line bars.'}
           </Typography>
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-          <Chip
-            size="small"
-            variant="outlined"
-            label={`Cache: ${cacheStatus?.cache?.total_bars ?? '—'} bars (${cacheStatus?.cache?.total_ranges ?? '—'} ranges)`}
-          />
+          <Tooltip title="Cached bars stored in Moomoo OpenD backtest_cache.sqlite">
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`Moomoo Cache: ${cacheStatus?.cache?.total_bars ?? '0'} bars`}
+            />
+          </Tooltip>
           <Chip
             size="small"
             color={cacheStatus?.quota?.status === 'HEALTHY' ? 'success' : 'default'}
@@ -561,8 +602,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 <MenuItem value="moomoo_subscribed">Moomoo Subscribed (0 quota)</MenuItem>
               </TextField>
               <TextField size="small" select label="Decision Engine" value={form.decision_engine} onChange={handleField('decision_engine')}>
-                <MenuItem value="rule_based">Rule-Based (Fast / Deterministic)</MenuItem>
-                <MenuItem value="llm">LLM Deliberation (Point-in-Time)</MenuItem>
+                <MenuItem value="rule_based">Rule-Based (Fast)</MenuItem>
+                <MenuItem value="llm">LLM (Point-in-Time)</MenuItem>
               </TextField>
             </>
           )}
@@ -592,7 +633,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           </Box>
         )}
 
-        {/* Read-only Current System Strategy Summary */}
+        {/* Read-only Current System Strategy Summary (compact single-row) */}
         <Box
           id="backtest-system-strategy-summary"
           sx={{
@@ -600,24 +641,27 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             flexWrap: 'wrap',
             alignItems: 'center',
             gap: 0.75,
-            p: 1.25,
+            px: 1.25,
+            py: 1,
             borderRadius: 1.5,
             bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)',
             border: `1px solid ${theme.palette.divider}`,
           }}
         >
-          <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', mr: 0.5 }}>
-            Current System Strategy:
+          <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', mr: 0.25 }}>
+            Active Setup:
           </Typography>
-          <Chip size="small" variant="outlined" label={`Source: ${form.source}`} />
+          {!isFullSystemMode && (
+            <Chip size="small" variant="outlined" label={`Source: ${form.source}`} />
+          )}
           <Chip size="small" variant="outlined" label={`Mode: ${form.trading_mode}`} />
-          <Chip size="small" variant="outlined" label={`Interval: ${form.interval}`} />
-          <Chip size="small" variant="outlined" label={`SL: ${safeNum(form.sl_pct, null) !== null ? `${(safeNum(form.sl_pct, 0) * 100).toFixed(1)}%` : '—'} (fallback)`} />
-          <Chip size="small" variant="outlined" label={`TP: ${safeNum(form.tp_pct, null) !== null ? `${(safeNum(form.tp_pct, 0) * 100).toFixed(1)}%` : '—'} (fallback)`} />
+          <Chip size="small" variant="outlined" label={`${form.interval}`} />
+          <Chip size="small" variant="outlined" label={`SL: ${safeNum(form.sl_pct, null) !== null ? `${(safeNum(form.sl_pct, 0) * 100).toFixed(1)}%` : '—'}`} />
+          <Chip size="small" variant="outlined" label={`TP: ${safeNum(form.tp_pct, null) !== null ? `${(safeNum(form.tp_pct, 0) * 100).toFixed(1)}%` : '—'}`} />
           <Chip
             size="small"
             variant="outlined"
-            label={`Equity: ${formatCurrency(form.starting_equity)} (${(() => {
+            label={`Eq: ${formatCurrency(form.starting_equity)} (${(() => {
               const eqForm = safeNum(form.starting_equity, null);
               const eqDef = safeNum(systemDefaults.starting_equity, null);
               const sameEq = eqForm !== null && eqDef !== null
@@ -626,8 +670,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               return sameEq ? systemDefaults.equity_source : 'custom';
             })()})`}
           />
-          <Chip size="small" variant="outlined" label={`Slippage: ${String(form.slippage_bps ?? '').trim() || '0'} bps`} />
-          <Chip size="small" variant="outlined" label={`Min RVOL: ${String(form.min_rvol ?? '').trim() || 'none'}`} />
+          <Chip size="small" variant="outlined" label={`Slip: ${String(form.slippage_bps ?? '').trim() || '0'}bps`} />
+          <Chip size="small" variant="outlined" label={`RVOL: ${String(form.min_rvol ?? '').trim() || 'off'}`} />
           {isCustomized && (
             <Chip
               id="chip-backtest-customized"
@@ -672,10 +716,12 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 gap: 1.5,
               }}
             >
-              <TextField size="small" select label="Source" value={form.source} onChange={handleField('source')}>
-                <MenuItem value="orders">orders (paper_orders)</MenuItem>
-                <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
-              </TextField>
+              {!isFullSystemMode && (
+                <TextField size="small" select label="Source" value={form.source} onChange={handleField('source')}>
+                  <MenuItem value="orders">orders (paper_orders)</MenuItem>
+                  <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
+                </TextField>
+              )}
               <TextField size="small" select label="Trading Mode" value={form.trading_mode} onChange={handleField('trading_mode')}>
                 <MenuItem value="ALL">ALL</MenuItem>
                 <MenuItem value="DAY">DAY</MenuItem>
@@ -762,7 +808,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         </Paper>
       )}
 
-      {/* Selected Run KPIs & Chart */}
+      {/* Selected Run Header + Metadata + Funnel Strip + Tabs */}
       {selectedRun && (
         <>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
@@ -770,6 +816,33 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               Run {selectedRun.run_id}
             </Typography>
             <Chip size="small" label={selectedRun.status} color={getStatusChipColor(selectedRun.status)} />
+            <Chip
+              size="small"
+              variant="outlined"
+              color={selectedRun?.params?.engine_mode === 'full_system' ? 'primary' : 'default'}
+              label={selectedRun?.params?.engine_mode === 'full_system' ? 'FULL SYSTEM' : 'REPLAY'}
+            />
+            {selectedRun?.params?.engine_mode === 'full_system' && (
+              <>
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={selectedRun?.params?.data_provider === 'moomoo_subscribed' ? 'Moomoo Sub' : 'Yahoo'}
+                />
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={selectedRun?.params?.decision_engine === 'llm' ? 'LLM' : 'Rule-Based'}
+                />
+              </>
+            )}
+            {selectedRun?.params?.from_date && (
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`${selectedRun.params.from_date} → ${selectedRun.params.to_date || selectedRun.params.from_date}`}
+              />
+            )}
             {(selectedRun.status === 'PENDING' || selectedRun.status === 'RUNNING') && (
               <CircularProgress size={16} />
             )}
@@ -779,6 +852,43 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               </Typography>
             )}
           </Box>
+
+          {/* Mini L0 -> L4 Funnel Strip */}
+          {funnelStats && (
+            <Paper
+              id="backtest-funnel-strip"
+              sx={{
+                px: 2,
+                py: 1.25,
+                borderRadius: 2,
+                border: `1px solid ${theme.palette.divider}`,
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1.25,
+              }}
+            >
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
+                <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                  Funnel:
+                </Typography>
+                <Chip size="small" variant="outlined" label={`${funnelStats.scanned} Scanned`} />
+                <Typography variant="caption" color="text.secondary">→</Typography>
+                <Chip size="small" variant="outlined" label={`${funnelStats.l0Passed} L0 Passed`} />
+                <Typography variant="caption" color="text.secondary">→</Typography>
+                <Chip size="small" variant="outlined" color="info" label={`${funnelStats.buyDecisions} BUY`} />
+                <Typography variant="caption" color="text.secondary">→</Typography>
+                <Chip size="small" color={funnelStats.executed > 0 ? 'success' : 'default'} label={`${funnelStats.executed} Executed`} />
+              </Box>
+              {selectedRun?.result?.news_audit && (
+                <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+                  <Chip size="small" variant="outlined" label={`News Used: ${selectedRun.result.news_audit.used_news_count ?? 0}`} />
+                  <Chip size="small" variant="outlined" color="warning" label={`Dropped Future News: ${selectedRun.result.news_audit.dropped_future_news ?? 0}`} />
+                </Box>
+              )}
+            </Paper>
+          )}
 
           {summary && summary.executed_trades === 0 && (
             <Alert severity="warning">
@@ -803,28 +913,65 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             </Box>
           )}
 
-          <Paper sx={{ p: 2, borderRadius: 2.5, border: `1px solid ${theme.palette.divider}` }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
-              Equity Curve
-            </Typography>
-            <EquityCurveChart equityCurve={equityCurve} isDark={isDark} tokens={tokens} />
-          </Paper>
+          {/* Tabbed Run Details */}
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+            <SegmentedTabs
+              value={detailTab}
+              onChange={setDetailTab}
+              ariaLabel="Run detail sections"
+              options={[
+                { value: 'chart', label: 'Equity Curve', color: 'primary' },
+                ...(decisionLogRows.length > 0
+                  ? [{ value: 'log', label: `L0 → L4 Log (${decisionLogRows.length})`, color: 'info' }]
+                  : []),
+                { value: 'trades', label: `Trades (${trades.length})`, color: 'success' },
+              ]}
+            />
+          </Box>
+
+          {detailTab === 'chart' && (
+            <Paper sx={{ p: 2, borderRadius: 2.5, border: `1px solid ${theme.palette.divider}` }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+                Equity Curve
+              </Typography>
+              <EquityCurveChart equityCurve={equityCurve} isDark={isDark} tokens={tokens} />
+            </Paper>
+          )}
 
           {/* Full System L0->L4 Decision Log & News Audit */}
-          {Array.isArray(selectedRun?.result?.decision_log) && (
+          {detailTab === 'log' && decisionLogRows.length > 0 && (
             <Paper id="backtest-decision-log" sx={{ borderRadius: 2.5, border: `1px solid ${theme.palette.divider}`, overflow: 'hidden' }}>
               <Box sx={{ px: 2, py: 1.5, borderBottom: `1px solid ${theme.palette.divider}`, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                  L0 → L4 Decision Log ({selectedRun.result.decision_log.length})
-                </Typography>
-                {selectedRun.result.news_audit && (
-                  <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
-                    <Chip size="small" variant="outlined" label={`News Used: ${selectedRun.result.news_audit.used_news_count ?? 0}`} />
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    L0 → L4 Decision Log ({filteredDecisionLog.length} / {decisionLogRows.length})
+                  </Typography>
+                  <SegmentedTabs
+                    size="sm"
+                    value={logDecisionFilter}
+                    onChange={setLogDecisionFilter}
+                    ariaLabel="Filter decision log"
+                    options={[
+                      { value: 'ALL', label: 'All', color: 'neutral' },
+                      { value: 'BUY', label: 'BUY', color: 'success' },
+                      { value: 'SKIP', label: 'SKIP', color: 'neutral' },
+                    ]}
+                  />
+                </Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                  <TextField
+                    size="small"
+                    placeholder="Search symbol or reason..."
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    sx={{ minWidth: 200 }}
+                  />
+                  {selectedRun.result.news_audit && (
                     <Chip size="small" variant="outlined" color="warning" label={`Dropped Future News: ${selectedRun.result.news_audit.dropped_future_news ?? 0}`} />
-                  </Box>
-                )}
+                  )}
+                </Box>
               </Box>
-              <TableContainer sx={{ maxHeight: 340 }}>
+              <TableContainer sx={{ maxHeight: 380 }}>
                 <Table size="small" stickyHeader>
                   <TableHead>
                     <TableRow>
@@ -837,22 +984,32 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {selectedRun.result.decision_log.map((d, idx) => (
-                      <TableRow key={`${d.ny_date}-${d.symbol}-${idx}`} hover>
-                        <TableCell>{d.ny_date}</TableCell>
-                        <TableCell sx={{ fontWeight: 600 }}>{d.symbol}</TableCell>
-                        <TableCell>{d.stage}</TableCell>
-                        <TableCell>
-                          <Chip
-                            size="small"
-                            label={d.decision}
-                            color={d.decision === 'BUY' ? 'success' : 'default'}
-                          />
+                    {filteredDecisionLog.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} align="center" sx={{ py: 3 }}>
+                          <Typography variant="body2" color="text.secondary">
+                            No decision log rows match this filter.
+                          </Typography>
                         </TableCell>
-                        <TableCell sx={{ maxWidth: 340 }}>{d.reason}</TableCell>
-                        <TableCell align="right">{d.news_used ?? 0} / {d.news_dropped_future ?? 0}</TableCell>
                       </TableRow>
-                    ))}
+                    ) : (
+                      filteredDecisionLog.map((d, idx) => (
+                        <TableRow key={`${d.ny_date}-${d.symbol}-${idx}`} hover>
+                          <TableCell>{d.ny_date}</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>{d.symbol}</TableCell>
+                          <TableCell>{d.stage}</TableCell>
+                          <TableCell>
+                            <Chip
+                              size="small"
+                              label={d.decision}
+                              color={d.decision === 'BUY' ? 'success' : 'default'}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ maxWidth: 340 }}>{d.reason}</TableCell>
+                          <TableCell align="right">{d.news_used ?? 0} / {d.news_dropped_future ?? 0}</TableCell>
+                        </TableRow>
+                      ))
+                    )}
                   </TableBody>
                 </Table>
               </TableContainer>
@@ -860,6 +1017,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           )}
 
           {/* Trades Table */}
+          {detailTab === 'trades' && (
           <Paper sx={{ borderRadius: 2.5, border: `1px solid ${theme.palette.divider}`, overflow: 'hidden' }}>
             <Box sx={{ px: 2, py: 1.5, borderBottom: `1px solid ${theme.palette.divider}` }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
@@ -920,6 +1078,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               </Table>
             </TableContainer>
           </Paper>
+          )}
         </>
       )}
 
@@ -981,7 +1140,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                       <Chip size="small" label={r.status} color={getStatusChipColor(r.status)} />
                     </TableCell>
                     <TableCell>
-                      {r.params?.from_date || '—'} → {r.params?.to_date || '—'} ({r.params?.source || '—'})
+                      {formatRunModeSummary(r.params)}
                     </TableCell>
                     <TableCell align="right">{r.summary?.executed_trades ?? '—'}</TableCell>
                     <TableCell align="right">{r.summary ? formatCurrency(r.summary.net_pnl, { signed: true }) : '—'}</TableCell>
