@@ -549,15 +549,22 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           </Typography>
           <Chip size="small" variant="outlined" label={`Active Mode: ${systemDefaults.active_mode}`} />
           <Chip size="small" variant="outlined" label={`Interval: ${form.interval}`} />
-          <Chip size="small" variant="outlined" label={`SL: ${Number.isFinite(Number(form.sl_pct)) && form.sl_pct !== '' ? `${(Number(form.sl_pct) * 100).toFixed(1)}%` : '—'} (fallback)`} />
-          <Chip size="small" variant="outlined" label={`TP: ${Number.isFinite(Number(form.tp_pct)) && form.tp_pct !== '' ? `${(Number(form.tp_pct) * 100).toFixed(1)}%` : '—'} (fallback)`} />
+          <Chip size="small" variant="outlined" label={`SL: ${safeNum(form.sl_pct, null) !== null ? `${(safeNum(form.sl_pct, 0) * 100).toFixed(1)}%` : '—'} (fallback)`} />
+          <Chip size="small" variant="outlined" label={`TP: ${safeNum(form.tp_pct, null) !== null ? `${(safeNum(form.tp_pct, 0) * 100).toFixed(1)}%` : '—'} (fallback)`} />
           <Chip
             size="small"
             variant="outlined"
-            label={`Equity: ${formatCurrency(form.starting_equity)} (${isCustomized && form.starting_equity !== systemDefaults.starting_equity ? 'custom' : systemDefaults.equity_source})`}
+            label={`Equity: ${formatCurrency(form.starting_equity)} (${(() => {
+              const eqForm = safeNum(form.starting_equity, null);
+              const eqDef = safeNum(systemDefaults.starting_equity, null);
+              const sameEq = eqForm !== null && eqDef !== null
+                ? eqForm.toFixed(2) === eqDef.toFixed(2)
+                : String(form.starting_equity ?? '').trim() === String(systemDefaults.starting_equity ?? '').trim();
+              return sameEq ? systemDefaults.equity_source : 'custom';
+            })()})`}
           />
-          <Chip size="small" variant="outlined" label={`Slippage: ${form.slippage_bps || '0'} bps`} />
-          <Chip size="small" variant="outlined" label={`Min RVOL: ${String(form.min_rvol || '').trim() || 'none'}`} />
+          <Chip size="small" variant="outlined" label={`Slippage: ${String(form.slippage_bps ?? '').trim() || '0'} bps`} />
+          <Chip size="small" variant="outlined" label={`Min RVOL: ${String(form.min_rvol ?? '').trim() || 'none'}`} />
           {isCustomized && (
             <Chip
               id="chip-backtest-customized"

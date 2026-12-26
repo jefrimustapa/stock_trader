@@ -113,7 +113,7 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   assert.equal(defZeroSkip.starting_equity, '1482.75');
 
   const defNeg = resolveSystemStrategyDefaults({
-    statusData: { bridge: { total_equity: -50 } },
+    statusData: { trading_mode: '   ', bridge: { total_equity: -50 } },
     screenerConfig: { trading_mode: 'SWING' },
     portfolioData: { summary: { net_asset_value: NaN } },
   });

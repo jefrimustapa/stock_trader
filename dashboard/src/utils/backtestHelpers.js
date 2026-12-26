@@ -219,9 +219,11 @@ const OVERRIDE_KEYS = [
  * Uses the first strictly positive finite equity candidate without `??` short-circuiting.
  */
 export function resolveSystemStrategyDefaults({ statusData, screenerConfig, portfolioData } = {}) {
-  const activeMode = String(
-    statusData?.trading_mode || screenerConfig?.trading_mode || 'DAY'
-  ).trim().toUpperCase() || 'DAY';
+  const activeMode = (
+    String(statusData?.trading_mode ?? '').trim() ||
+    String(screenerConfig?.trading_mode ?? '').trim() ||
+    'DAY'
+  ).toUpperCase();
 
   const equityCandidates = [
     statusData?.bridge?.total_equity,
