@@ -1348,15 +1348,85 @@ function getKlineQuotaData(customDbPath = null, customWatchlistPath = null, tota
     }
 }
 
+function getRealtimeQuotaSummary(customDbPath = null, totalSlotsOverride = null) {
+    const quotaDbPath = customDbPath || path.join(SHARED_DATA_DIR, 'quota_tracker.sqlite');
+    const envFallback = Number(process.env.MAX_KLINE_30D_SYMBOLS);
+    const fallbackTotal = (Number.isFinite(envFallback) && envFallback > 0) ? Math.floor(envFallback) : 100;
+    const overrideTotal = (typeof totalSlotsOverride === 'number' && Number.isFinite(totalSlotsOverride) && totalSlotsOverride > 0)
+        ? Math.floor(totalSlotsOverride)
+        : null;
+
+    const emptyResult = {
+        subscribed_symbols: null,
+        used_slots: null,
+        total_slots: overrideTotal ?? fallbackTotal,
+        remaining_slots: null,
+        available: false
+    };
+
+    if (!fs.existsSync(quotaDbPath)) {
+        return emptyResult;
+    }
+
+    let db;
+    try {
+        db = new DatabaseSync(quotaDbPath, { readOnly: true });
+        const rtTableCheck = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='realtime_subscriptions'").get();
+        if (!rtTableCheck) {
+            db.close();
+            return emptyResult;
+        }
+        let syncedTotal = null;
+        const syncTableCheck = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='opend_quota_sync'").get();
+        if (syncTableCheck) {
+            const syncRow = db.prepare("SELECT total_quota FROM opend_quota_sync WHERE id = 1").get();
+            if (syncRow && typeof syncRow.total_quota !== 'boolean' && Number.isFinite(Number(syncRow.total_quota)) && Number(syncRow.total_quota) > 0) {
+                syncedTotal = Math.floor(Number(syncRow.total_quota));
+            }
+        }
+        const row = db.prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(slots_used), 0) as used_slots FROM realtime_subscriptions").get();
+        db.close();
+
+        const subscribedSymbols = Math.max(0, Number(row?.cnt) || 0);
+        const rawUsedSlots = row?.used_slots != null &&
+            typeof row.used_slots !== 'boolean' &&
+            !(typeof row.used_slots === 'string' && row.used_slots.trim() === '') &&
+            Number.isFinite(Number(row.used_slots))
+            ? Number(row.used_slots)
+            : (subscribedSymbols * 2);
+        const usedSlots = Math.max(0, rawUsedSlots);
+        const totalSlots = overrideTotal ?? syncedTotal ?? fallbackTotal;
+        const remainingSlots = Math.max(0, totalSlots - usedSlots);
+
+        return {
+            subscribed_symbols: subscribedSymbols,
+            used_slots: usedSlots,
+            total_slots: totalSlots,
+            remaining_slots: remainingSlots,
+            available: true
+        };
+    } catch (err) {
+        if (db) {
+            try { db.close(); } catch (e) {}
+        }
+        console.warn('[Dashboard] Could not read realtime_subscriptions:', err.message);
+        return emptyResult;
+    }
+}
+
 let moomooQuotaCache = {
     data: null,
     cachedAt: 0
 };
 
-async function getMoomooOpenApiQuota(customBridgeUrl = null) {
+async function getMoomooOpenApiQuota(customBridgeUrl = null, forceRefresh = false) {
     const now = Date.now();
-    if (moomooQuotaCache.data && (now - moomooQuotaCache.cachedAt < 30000)) {
-        return moomooQuotaCache.data;
+    if (!forceRefresh && moomooQuotaCache.data && (now - moomooQuotaCache.cachedAt < 30000)) {
+        return {
+            ...moomooQuotaCache.data,
+            cache_hit: true,
+            cached_at: new Date(moomooQuotaCache.cachedAt).toISOString()
+        };
     }
     const targetUrl = customBridgeUrl || BRIDGE_URL;
     if (!BRIDGE_SERVICE_TOKEN) {
@@ -1367,6 +1437,8 @@ async function getMoomooOpenApiQuota(customBridgeUrl = null) {
             remain_quota: null,
             total_quota: null,
             detail_list: [],
+            cache_hit: false,
+            cached_at: new Date(now).toISOString(),
             error: 'Bridge service token not configured'
         };
     }
@@ -1375,13 +1447,20 @@ async function getMoomooOpenApiQuota(customBridgeUrl = null) {
             headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
             timeout: 2500
         });
-        const result = bridgeRes.data;
+        const result = {
+            ...bridgeRes.data,
+            cache_hit: false,
+            cached_at: new Date(now).toISOString()
+        };
         moomooQuotaCache = {
-            data: result,
+            data: bridgeRes.data,
             cachedAt: now
         };
         return result;
     } catch (err) {
+        if (forceRefresh) {
+            moomooQuotaCache = { data: null, cachedAt: 0 };
+        }
         let errMsg = (err.response && err.response.data && (err.response.data.detail || err.response.data.error)) || err.message;
         if (/ECONNREFUSED|Connection refused|not reachable|ENOTFOUND|EAI_AGAIN|connect/i.test(errMsg)) {
             errMsg = 'Unable to connect to Moomoo OpenD';
@@ -1395,6 +1474,8 @@ async function getMoomooOpenApiQuota(customBridgeUrl = null) {
             remain_quota: null,
             total_quota: null,
             detail_list: [],
+            cache_hit: false,
+            cached_at: new Date(now).toISOString(),
             error: errMsg
         };
     }
@@ -1402,11 +1483,14 @@ async function getMoomooOpenApiQuota(customBridgeUrl = null) {
 
 app.get('/api/screener/kline-quota', authenticateDashboard, async (req, res) => {
     try {
-        const moomooQuota = await getMoomooOpenApiQuota();
-        const liveTotalQuota = (moomooQuota && moomooQuota.connected && typeof moomooQuota.total_quota === 'number' && moomooQuota.total_quota > 0)
+        const forceParam = String(req.query?.force || '').toLowerCase();
+        const forceRefresh = forceParam === '1' || forceParam === 'true';
+        const moomooQuota = await getMoomooOpenApiQuota(null, forceRefresh);
+        const liveTotalQuota = (moomooQuota && moomooQuota.connected && typeof moomooQuota.total_quota === 'number' && Number.isFinite(moomooQuota.total_quota) && moomooQuota.total_quota > 0)
             ? moomooQuota.total_quota
             : null;
         const quotaData = getKlineQuotaData(null, null, liveTotalQuota);
+        const realtimeQuota = getRealtimeQuotaSummary(null, liveTotalQuota);
         const activeWatchlistSymbols = getActiveWatchlistSymbols();
 
         let enrichedMoomooQuota = { ...moomooQuota };
@@ -1418,9 +1502,12 @@ app.get('/api/screener/kline-quota', authenticateDashboard, async (req, res) => 
 
         return res.json({
             ...quotaData,
+            realtime_quota: realtimeQuota,
             moomoo_quota: enrichedMoomooQuota,
             moomoo_counters: enrichedMoomooQuota.detail_list,
-            opend_connected: Boolean(moomooQuota && moomooQuota.connected)
+            opend_connected: Boolean(moomooQuota && moomooQuota.connected),
+            cache_hit: Boolean(moomooQuota && moomooQuota.cache_hit),
+            cached_at: moomooQuota?.cached_at || null
         });
     } catch (err) {
         console.error('[Dashboard] Error fetching kline quota data:', err);
@@ -2562,6 +2649,7 @@ if (require.main === module) {
 module.exports = {
     app,
     getKlineQuotaData,
+    getRealtimeQuotaSummary,
     getMoomooOpenApiQuota,
     getActiveWatchlistSymbols,
     enrichMoomooDetailList
