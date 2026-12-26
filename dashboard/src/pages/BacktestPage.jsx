@@ -603,7 +603,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               </TextField>
               <TextField size="small" select label="Decision Engine" value={form.decision_engine} onChange={handleField('decision_engine')}>
                 <MenuItem value="rule_based">Rule-Based (Fast)</MenuItem>
-                <MenuItem value="llm">LLM (Point-in-Time)</MenuItem>
+                <MenuItem value="llm">LLM (Paperclip / Live Model)</MenuItem>
               </TextField>
             </>
           )}
@@ -627,7 +627,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             </Box>
             {form.decision_engine === 'llm' && (
               <Alert severity="info" sx={{ py: 0.25 }}>
-                LLM mode instructs the model to treat the simulation date as today and ignore post-cutoff knowledge (stateless call via BACKTEST_LLM_* env vars; fails closed if unconfigured). Note: LLMs may still retain implicit training-data bias on well-known historical events.
+                Uses your live Paperclip <strong>Trade: Haziq</strong> agent automatically (follows any future model/adapter change in Paperclip; capped at 5 calls/run, skips if Haziq is busy, and creates isolated cancelled <code>[BACKTEST]</code> issues). If <code>BACKTEST_LLM_*</code> env vars are set, that fast OpenAI-compat endpoint takes precedence (20 calls/run). Note: LLMs may still retain implicit training-data bias on well-known historical events.
               </Alert>
             )}
           </Box>
