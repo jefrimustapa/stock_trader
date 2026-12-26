@@ -468,8 +468,13 @@ def _extract_verdict_json(raw_text: str) -> Optional[Dict[str, Any]]:
         action = str(parsed.get("action") or "SKIP").strip().upper()
         if action not in ("BUY", "SKIP"):
             action = "SKIP"
+        raw_conf = parsed.get("confidence", 0.0)
         try:
-            confidence = max(0.0, min(1.0, float(parsed.get("confidence", 0.0))))
+            if isinstance(raw_conf, bool):
+                confidence = 0.0
+            else:
+                conf_val = float(raw_conf)
+                confidence = max(0.0, min(1.0, conf_val)) if math.isfinite(conf_val) else 0.0
         except (TypeError, ValueError):
             confidence = 0.0
         rationale = str(parsed.get("rationale") or "").strip()[:240]
@@ -572,19 +577,25 @@ def call_paperclip_agent_llm(
         with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
             return client.request(method, url, headers=headers, **kwargs)
 
-    # 1. Pre-flight live-agent contention guard
+    # 1. Pre-flight live-agent contention guard (fail-closed on HTTP >= 400)
     try:
         agent_resp = _request("GET", f"{api_url}/api/agents/{HAZIQ_AGENT_ID}")
-        if agent_resp.status_code < 400:
-            agent_data = agent_resp.json()
-            agent_status = str((agent_data or {}).get("status") or "").strip().lower()
-            if agent_status in _ACTIVE_AGENT_STATUSES:
-                return {
-                    "action": "SKIP",
-                    "confidence": 0.0,
-                    "rationale": f"Live Haziq agent busy ({agent_status})",
-                    "error": "AGENT_BUSY",
-                }
+        if agent_resp.status_code >= 400:
+            return {
+                "action": "SKIP",
+                "confidence": 0.0,
+                "rationale": f"Paperclip pre-flight HTTP {agent_resp.status_code}",
+                "error": f"PREFLIGHT_HTTP_{agent_resp.status_code}",
+            }
+        agent_data = agent_resp.json()
+        agent_status = str((agent_data or {}).get("status") or "").strip().lower()
+        if agent_status in _ACTIVE_AGENT_STATUSES:
+            return {
+                "action": "SKIP",
+                "confidence": 0.0,
+                "rationale": f"Live Haziq agent busy ({agent_status})",
+                "error": "AGENT_BUSY",
+            }
     except Exception as exc:
         logger.warning("Paperclip pre-flight agent check failed for %s: %s", symbol, type(exc).__name__)
         return {

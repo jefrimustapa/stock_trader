@@ -417,3 +417,158 @@ def test_openai_compat_precedence_over_paperclip():
         clear=False,
     ):
         assert get_active_llm_backend() == "openai_compat"
+
+
+def test_paperclip_preflight_http_error_and_queued_fail_closed():
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def __init__(self, resp):
+            self._resp = resp
+
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            calls.append((method, url))
+            return self._resp
+
+    env = {
+        "PAPERCLIP_API_URL": "http://paperclip.local",
+        "PAPERCLIP_API_KEY": "test-key",
+        "PAPERCLIP_COMPANY_ID": "comp-1",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        v_503 = call_paperclip_agent_llm(
+            "US.NVDA", "2026-12-22", "2026-12-22T10:00:00-05:00", {}, [], http_client=FakeClient(FakeResp(503, {}))
+        )
+        assert v_503["action"] == "SKIP"
+        assert v_503["error"] == "PREFLIGHT_HTTP_503"
+
+        v_queued = call_paperclip_agent_llm(
+            "US.NVDA", "2026-12-22", "2026-12-22T10:00:00-05:00", {}, [], http_client=FakeClient(FakeResp(200, {"status": "queued"}))
+        )
+        assert v_queued["action"] == "SKIP"
+        assert v_queued["error"] == "AGENT_BUSY"
+    assert len(calls) == 2  # Never POSTs an issue
+
+
+def test_paperclip_timeout_cancels_issue_and_nan_confidence_safe():
+    from bridge.src.backtest_providers import _extract_verdict_json
+
+    nan_verdict = _extract_verdict_json('{"action":"BUY","confidence":"NaN","rationale":"edge"}')
+    assert nan_verdict is not None
+    assert nan_verdict["confidence"] == 0.0
+    inf_verdict = _extract_verdict_json('{"action":"BUY","confidence":"Infinity","rationale":"edge"}')
+    assert inf_verdict is not None
+    assert inf_verdict["confidence"] == 0.0
+    bool_verdict = _extract_verdict_json('{"action":"BUY","confidence":true,"rationale":"edge"}')
+    assert bool_verdict is not None
+    assert bool_verdict["confidence"] == 0.0
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            calls.append((method, url, json))
+            if method == "GET" and "/api/agents/" in url:
+                return FakeResp(200, {"status": "idle"})
+            if method == "POST" and url.endswith("/issues"):
+                return FakeResp(201, {"id": "iss-bt-timeout"})
+            if method == "GET" and url.endswith("/comments"):
+                return FakeResp(200, [])
+            if method == "GET" and url.endswith("/issues/iss-bt-timeout"):
+                return FakeResp(200, {"status": "in_progress"})
+            if method == "PATCH" and url.endswith("/issues/iss-bt-timeout"):
+                return FakeResp(200, {"status": "cancelled"})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+    with patch.dict(
+        os.environ,
+        {
+            "PAPERCLIP_API_URL": "http://paperclip.local",
+            "PAPERCLIP_API_KEY": "test-key",
+            "PAPERCLIP_COMPANY_ID": "comp-1",
+        },
+        clear=False,
+    ):
+        verdict = call_paperclip_agent_llm(
+            "US.NVDA",
+            "2026-12-22",
+            "2026-12-22T10:00:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            timeout_seconds=1.0,
+            poll_interval_seconds=0.3,
+        )
+    assert verdict["action"] == "SKIP"
+    assert verdict["error"] == "TIMEOUT"
+    assert any(m == "PATCH" and u.endswith("/issues/iss-bt-timeout") and b == {"status": "cancelled"} for m, u, b in calls)
+
+
+def test_paperclip_backend_meta_and_cap_enforced(tmp_path: Path):
+    source_db = tmp_path / "source.sqlite"
+    cache_db = tmp_path / "yahoo_cache.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
+
+    def fake_fetcher(symbol, interval, start_date, end_date):
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                {"time": "2026-12-22 09:45:00", "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.5, "volume": 1000},
+                {"time": "2026-12-22 10:05:00", "open": 100.5, "high": 101.5, "low": 100.0, "close": 101.0, "volume": 1200},
+            ],
+        }
+
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=fake_fetcher, max_new_fetches=10, allow_fetch=True)
+    cfg = BacktestConfig(
+        from_date="2026-12-22",
+        to_date="2026-12-22",
+        source="orders",
+        trading_mode="DAY",
+        interval="5m",
+        sl_pct=0.02,
+        tp_pct=0.04,
+        starting_equity=10000.0,
+    )
+    symbols = [f"US.SYM{i}" for i in range(7)]
+    with patch.dict(
+        os.environ,
+        {
+            "BACKTEST_LLM_BASE_URL": "",
+            "BACKTEST_LLM_API_KEY": "",
+            "BACKTEST_LLM_MODEL": "",
+            "PAPERCLIP_API_URL": "http://paperclip.local",
+            "PAPERCLIP_API_KEY": "test-key",
+            "PAPERCLIP_COMPANY_ID": "comp-1",
+        },
+        clear=False,
+    ), patch("bridge.src.backtest_simulator.call_stateless_llm", return_value={"action": "SKIP", "confidence": 0.0, "rationale": "ok"}):
+        result = run_full_system_backtest(
+            source_db,
+            cache,
+            cfg,
+            data_provider="yahoo",
+            decision_engine="llm",
+            symbols=symbols,
+        )
+    assert result["meta"]["llm_backend"] == "paperclip"
+    assert result["meta"]["llm_calls_used"] == 5
