@@ -1651,8 +1651,23 @@ function ensureBridgeToken(res) {
 
 function handleBacktestProxyError(res, err, fallbackMsg) {
     const statusCode = err?.response?.status || 502;
-    const detail = err?.response?.data?.detail || err?.response?.data?.error;
-    const safeError = typeof detail === 'string' && detail.trim() ? detail : fallbackMsg;
+    const detail = err?.response?.data?.detail ?? err?.response?.data?.error;
+    let safeError = fallbackMsg;
+    if (typeof detail === 'string' && detail.trim()) {
+        safeError = detail;
+    } else if (Array.isArray(detail) && detail.length > 0) {
+        const parts = detail
+            .map((d) => {
+                if (typeof d === 'string') return d;
+                if (d && typeof d.msg === 'string') {
+                    const loc = Array.isArray(d.loc) ? d.loc.filter((p) => p !== 'body').join('.') : '';
+                    return loc ? `${loc}: ${d.msg}` : d.msg;
+                }
+                return null;
+            })
+            .filter(Boolean);
+        if (parts.length > 0) safeError = parts.join('; ');
+    }
     return res.status(statusCode).json({ error: safeError });
 }
 
@@ -1673,8 +1688,13 @@ app.post('/api/backtest/run', authenticateDashboard, async (req, res) => {
 app.get('/api/backtest/runs', authenticateDashboard, async (req, res) => {
     const targetUrl = ensureBridgeToken(res);
     if (!targetUrl) return;
-    const limit = Number.parseInt(String(req.query.limit ?? '20'), 10);
-    const offset = Number.parseInt(String(req.query.offset ?? '0'), 10);
+    const rawLimit = req.query.limit === undefined ? '20' : req.query.limit;
+    const rawOffset = req.query.offset === undefined ? '0' : req.query.offset;
+    if (typeof rawLimit !== 'string' || typeof rawOffset !== 'string' || !/^\d+$/.test(rawLimit) || !/^\d+$/.test(rawOffset)) {
+        return res.status(422).json({ error: 'Invalid pagination parameters (limit 1-100, offset >= 0)' });
+    }
+    const limit = Number(rawLimit);
+    const offset = Number(rawOffset);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) {
         return res.status(422).json({ error: 'Invalid pagination parameters (limit 1-100, offset >= 0)' });
     }

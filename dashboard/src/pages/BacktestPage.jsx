@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Box,
   Typography,
@@ -39,11 +39,31 @@ import {
   formatProfitFactor,
 } from '../utils/backtestHelpers';
 
+function safeNum(value, fallback = 0) {
+  if (value === null || value === undefined || typeof value === 'boolean') return fallback;
+  if (typeof value === 'string' && !value.trim()) return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function nyDateStr(dateObj) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(dateObj);
+  } catch {
+    return dateObj.toISOString().slice(0, 10);
+  }
+}
+
 function defaultDateRange() {
   const now = new Date();
-  const to = now.toISOString().slice(0, 10);
+  const to = nyDateStr(now);
   const fromDate = new Date(now.getTime() - 7 * 86400000);
-  const from = fromDate.toISOString().slice(0, 10);
+  const from = nyDateStr(fromDate);
   return { from, to };
 }
 
@@ -66,7 +86,7 @@ function getExitReasonColor(reason) {
 
 function EquityCurveChart({ equityCurve, isDark, tokens }) {
   const containerRef = useRef(null);
-  const points = normalizeEquityPoints(equityCurve);
+  const points = useMemo(() => normalizeEquityPoints(equityCurve), [equityCurve]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -111,7 +131,7 @@ function EquityCurveChart({ equityCurve, isDark, tokens }) {
       ro.disconnect();
       chart.remove();
     };
-  }, [equityCurve, isDark, tokens.success.main, tokens.error.main]);
+  }, [points, isDark, tokens.success.main, tokens.error.main]);
 
   if (points.length === 0) {
     return (
@@ -151,7 +171,6 @@ export function BacktestPage() {
   const [runs, setRuns] = useState([]);
   const [selectedRun, setSelectedRun] = useState(null);
   const [compareIds, setCompareIds] = useState([]);
-  const [compareRuns, setCompareRuns] = useState([null, null]);
   const [cacheStatus, setCacheStatus] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [loadingRuns, setLoadingRuns] = useState(false);
@@ -160,10 +179,13 @@ export function BacktestPage() {
   const [drawerStock, setDrawerStock] = useState(null);
 
   const pollTimerRef = useRef(null);
+  const mountedRef = useRef(true);
+  const activeRunIdRef = useRef(null);
+  const reqSeqRef = useRef(0);
 
   const clearPoll = useCallback(() => {
     if (pollTimerRef.current) {
-      clearInterval(pollTimerRef.current);
+      clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
     }
   }, []);
@@ -171,7 +193,7 @@ export function BacktestPage() {
   const fetchCacheStatus = useCallback(async () => {
     try {
       const res = await apiFetch('/api/backtest/cache-status');
-      if (res.ok) {
+      if (res.ok && mountedRef.current) {
         setCacheStatus(await res.json());
       }
     } catch {
@@ -180,58 +202,102 @@ export function BacktestPage() {
   }, []);
 
   const fetchRuns = useCallback(async () => {
-    setLoadingRuns(true);
+    if (mountedRef.current) setLoadingRuns(true);
     try {
       const res = await apiFetch('/api/backtest/runs?limit=25&offset=0');
-      if (res.ok) {
+      if (res.ok && mountedRef.current) {
         const data = await res.json();
         setRuns(Array.isArray(data.runs) ? data.runs : []);
       }
     } catch (err) {
-      setErrorMsg(err?.message || 'Failed to load backtest runs.');
+      if (mountedRef.current) setErrorMsg(err?.message || 'Failed to load backtest runs.');
     } finally {
-      setLoadingRuns(false);
+      if (mountedRef.current) setLoadingRuns(false);
     }
   }, []);
 
   const loadRunDetail = useCallback(async (runId) => {
+    const seq = ++reqSeqRef.current;
+    activeRunIdRef.current = runId;
     try {
       const res = await apiFetch(`/api/backtest/runs/${encodeURIComponent(runId)}`);
+      if (!mountedRef.current || seq !== reqSeqRef.current || activeRunIdRef.current !== runId) {
+        return { stale: true, detail: null, fatal: false };
+      }
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         setErrorMsg(body?.error || `Failed to load run ${runId}.`);
-        return null;
+        const fatal = res.status === 401 || res.status === 403 || res.status === 404;
+        return { stale: false, detail: null, fatal };
       }
       const detail = await res.json();
+      if (!mountedRef.current || seq !== reqSeqRef.current || activeRunIdRef.current !== runId) {
+        return { stale: true, detail: null, fatal: false };
+      }
       setSelectedRun(detail);
-      return detail;
+      return { stale: false, detail, fatal: false };
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current || activeRunIdRef.current !== runId) {
+        return { stale: true, detail: null, fatal: false };
+      }
       setErrorMsg(err?.message || 'Failed to load run detail.');
-      return null;
+      return { stale: false, detail: null, fatal: false };
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     fetchRuns();
     fetchCacheStatus();
-    return () => clearPoll();
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+      clearPoll();
+    };
   }, [fetchRuns, fetchCacheStatus, clearPoll]);
 
   useEffect(() => {
     clearPoll();
-    if (!selectedRun) return undefined;
-    if (selectedRun.status !== 'PENDING' && selectedRun.status !== 'RUNNING') return undefined;
+    const runId = selectedRun?.run_id;
+    const status = selectedRun?.status;
+    if (!runId || (status !== 'PENDING' && status !== 'RUNNING')) return undefined;
+    activeRunIdRef.current = runId;
 
-    pollTimerRef.current = setInterval(async () => {
-      const updated = await loadRunDetail(selectedRun.run_id);
-      if (updated && updated.status !== 'PENDING' && updated.status !== 'RUNNING') {
-        clearPoll();
-        fetchRuns();
-        fetchCacheStatus();
-      }
-    }, 1500);
+    let cancelled = false;
+    let consecutiveErrors = 0;
 
-    return () => clearPoll();
+    const scheduleNext = () => {
+      if (cancelled || !mountedRef.current || activeRunIdRef.current !== runId) return;
+      pollTimerRef.current = setTimeout(async () => {
+        if (cancelled || !mountedRef.current || activeRunIdRef.current !== runId) return;
+        const outcome = await loadRunDetail(runId);
+        if (cancelled || outcome.stale || activeRunIdRef.current !== runId) return;
+        if (outcome.detail) {
+          consecutiveErrors = 0;
+          if (outcome.detail.status !== 'PENDING' && outcome.detail.status !== 'RUNNING') {
+            clearPoll();
+            fetchRuns();
+            fetchCacheStatus();
+            return;
+          }
+          scheduleNext();
+        } else {
+          consecutiveErrors += 1;
+          if (outcome.fatal || consecutiveErrors >= 3) {
+            clearPoll();
+            return;
+          }
+          scheduleNext();
+        }
+      }, 1500);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      clearPoll();
+    };
   }, [selectedRun?.run_id, selectedRun?.status, loadRunDetail, fetchRuns, fetchCacheStatus, clearPoll]);
 
   const handleField = (key) => (e) => {
@@ -263,6 +329,9 @@ export function BacktestPage() {
         return;
       }
       setInfoMsg(`Queued backtest ${body.run_id}.`);
+      reqSeqRef.current += 1;
+      activeRunIdRef.current = body.run_id;
+      clearPoll();
       setSelectedRun(body);
       fetchRuns();
     } catch (err) {
@@ -282,7 +351,9 @@ export function BacktestPage() {
         setErrorMsg(body?.error || body?.detail || `Failed to delete run (HTTP ${res.status}).`);
         return;
       }
-      if (selectedRun?.run_id === runId) {
+      if (selectedRun?.run_id === runId || activeRunIdRef.current === runId) {
+        reqSeqRef.current += 1;
+        activeRunIdRef.current = null;
         clearPoll();
         setSelectedRun(null);
       }
@@ -302,21 +373,12 @@ export function BacktestPage() {
     });
   };
 
-  useEffect(() => {
-    let active = true;
-    if (compareIds.length < 2) {
-      setCompareRuns([null, null]);
-      return undefined;
-    }
+  const comparison = useMemo(() => {
+    if (compareIds.length < 2) return null;
     const rA = runs.find((r) => r.run_id === compareIds[0]) || null;
     const rB = runs.find((r) => r.run_id === compareIds[1]) || null;
-    if (active) setCompareRuns([rA, rB]);
-    return () => {
-      active = false;
-    };
+    return computeRunComparison(rA, rB);
   }, [compareIds, runs]);
-
-  const comparison = computeRunComparison(compareRuns[0], compareRuns[1]);
   const summary = selectedRun?.summary || selectedRun?.result?.summary || null;
   const trades = Array.isArray(selectedRun?.result?.trades) ? selectedRun.result.trades : [];
   const equityCurve = Array.isArray(selectedRun?.result?.equity_curve) ? selectedRun.result.equity_curve : [];
@@ -450,17 +512,17 @@ export function BacktestPage() {
           </Box>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(3, 1fr)' }, gap: 1.5 }}>
             {[
-              ['Net P&L', comparison.net_pnl, (v) => formatCurrency(v, { signed: true })],
-              ['Gross P&L', comparison.gross_pnl, (v) => formatCurrency(v, { signed: true })],
-              ['Est Fees', comparison.est_fees, (v) => formatCurrency(v)],
-              ['Win Rate', comparison.win_rate_pct, (v) => formatPercent(v, 1)],
-              ['Max Drawdown', comparison.max_drawdown_usd, (v) => formatCurrency(v)],
-              ['Executed Trades', comparison.executed_trades, (v) => `${v}`],
-            ].map(([label, metric, fmt]) => (
+              ['Net P&L', comparison.net_pnl, (v) => formatCurrency(v, { signed: true }), (v) => formatCurrency(v, { signed: true })],
+              ['Gross P&L', comparison.gross_pnl, (v) => formatCurrency(v, { signed: true }), (v) => formatCurrency(v, { signed: true })],
+              ['Est Fees', comparison.est_fees, (v) => formatCurrency(v), (v) => formatCurrency(v, { signed: true })],
+              ['Win Rate', comparison.win_rate_pct, (v) => formatPercent(v, 1), (v) => `${v >= 0 ? '+' : ''}${formatPercent(v, 1)}`],
+              ['Max Drawdown', comparison.max_drawdown_usd, (v) => formatCurrency(v), (v) => formatCurrency(v, { signed: true })],
+              ['Executed Trades', comparison.executed_trades, (v) => `${v}`, (v) => `${v >= 0 ? '+' : ''}${v}`],
+            ].map(([label, metric, fmt, fmtDelta]) => (
               <Box key={label} sx={{ p: 1.25, borderRadius: 1.5, bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)' }}>
                 <Typography variant="caption" color="text.secondary">{label}</Typography>
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  {fmt(metric.a)} → {fmt(metric.b)} ({metric.delta >= 0 ? '+' : ''}{metric.delta})
+                  {fmt(metric.a)} → {fmt(metric.b)} ({fmtDelta(metric.delta)})
                 </Typography>
               </Box>
             ))}
@@ -555,9 +617,9 @@ export function BacktestPage() {
                         <TableCell>
                           <Chip size="small" label={t.exit_reason || '—'} color={getExitReasonColor(t.exit_reason)} variant="outlined" />
                         </TableCell>
-                        <TableCell align="right">{Number(t.mfe || 0).toFixed(2)} / {Number(t.mae || 0).toFixed(2)}</TableCell>
-                        <TableCell align="right">{formatCurrency(Number(t.est_fees || 0) + Number(t.interest_fee || 0))}</TableCell>
-                        <TableCell align="right" sx={{ fontWeight: 700, color: Number(t.net_pnl || 0) >= 0 ? tokens.success.main : tokens.error.main }}>
+                        <TableCell align="right">{safeNum(t.mfe).toFixed(2)} / {safeNum(t.mae).toFixed(2)}</TableCell>
+                        <TableCell align="right">{formatCurrency(safeNum(t.est_fees) + safeNum(t.interest_fee))}</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, color: safeNum(t.net_pnl) >= 0 ? tokens.success.main : tokens.error.main }}>
                           {formatCurrency(t.net_pnl, { signed: true })}
                         </TableCell>
                       </TableRow>
