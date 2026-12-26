@@ -193,8 +193,8 @@ test('resolveL0TabFromHash parses query tabs and legacy hashes', () => {
 });
 
 // 6. Sidebar grouping covers every navItem exactly once
-test('Layout navGroups partition all 11 navItems with zero duplicates', () => {
-  assert.strictEqual(navItems.length, 11);
+test('Layout navGroups partition all 12 navItems with zero duplicates', () => {
+  assert.strictEqual(navItems.length, 12);
   assert.strictEqual(navGroups.length, 3);
   const groupedIds = navGroups.flatMap((g) => g.ids);
   const allIds = navItems.map((n) => n.id);

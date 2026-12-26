@@ -1638,6 +1638,128 @@ app.post('/api/agents/retention/run', authenticateDashboard, async (req, res) =>
     }
 });
 
+// Backtest Replay API Proxy Endpoints (Phase 3)
+const BACKTEST_RUN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function ensureBridgeToken(res) {
+    if (!BRIDGE_SERVICE_TOKEN) {
+        res.status(500).json({ error: 'Bridge service token is not configured' });
+        return null;
+    }
+    return BRIDGE_URL || 'http://mcp-bridge:8000';
+}
+
+function handleBacktestProxyError(res, err, fallbackMsg) {
+    const statusCode = err?.response?.status || 502;
+    const detail = err?.response?.data?.detail ?? err?.response?.data?.error;
+    let safeError = fallbackMsg;
+    if (typeof detail === 'string' && detail.trim()) {
+        safeError = detail;
+    } else if (Array.isArray(detail) && detail.length > 0) {
+        const parts = detail
+            .map((d) => {
+                if (typeof d === 'string') return d;
+                if (d && typeof d.msg === 'string') {
+                    const loc = Array.isArray(d.loc) ? d.loc.filter((p) => p !== 'body').join('.') : '';
+                    return loc ? `${loc}: ${d.msg}` : d.msg;
+                }
+                return null;
+            })
+            .filter(Boolean);
+        if (parts.length > 0) safeError = parts.join('; ');
+    }
+    return res.status(statusCode).json({ error: safeError });
+}
+
+app.post('/api/backtest/run', authenticateDashboard, async (req, res) => {
+    const targetUrl = ensureBridgeToken(res);
+    if (!targetUrl) return;
+    try {
+        const bridgeRes = await axios.post(`${targetUrl}/api/v1/backtest/run`, req.body || {}, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.status(bridgeRes.status || 202).json(bridgeRes.data);
+    } catch (err) {
+        return handleBacktestProxyError(res, err, 'Failed to start backtest run');
+    }
+});
+
+app.get('/api/backtest/runs', authenticateDashboard, async (req, res) => {
+    const targetUrl = ensureBridgeToken(res);
+    if (!targetUrl) return;
+    const rawLimit = req.query.limit === undefined ? '20' : req.query.limit;
+    const rawOffset = req.query.offset === undefined ? '0' : req.query.offset;
+    if (typeof rawLimit !== 'string' || typeof rawOffset !== 'string' || !/^\d+$/.test(rawLimit) || !/^\d+$/.test(rawOffset)) {
+        return res.status(422).json({ error: 'Invalid pagination parameters (limit 1-100, offset >= 0)' });
+    }
+    const limit = Number(rawLimit);
+    const offset = Number(rawOffset);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) {
+        return res.status(422).json({ error: 'Invalid pagination parameters (limit 1-100, offset >= 0)' });
+    }
+    try {
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/backtest/runs`, {
+            params: { limit, offset },
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        return handleBacktestProxyError(res, err, 'Failed to list backtest runs');
+    }
+});
+
+app.get('/api/backtest/runs/:runId', authenticateDashboard, async (req, res) => {
+    const targetUrl = ensureBridgeToken(res);
+    if (!targetUrl) return;
+    const runId = String(req.params.runId || '').trim();
+    if (!BACKTEST_RUN_ID_RE.test(runId)) {
+        return res.status(400).json({ error: 'Invalid run_id format' });
+    }
+    try {
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/backtest/runs/${encodeURIComponent(runId)}`, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        return handleBacktestProxyError(res, err, 'Failed to load backtest run detail');
+    }
+});
+
+app.delete('/api/backtest/runs/:runId', authenticateDashboard, async (req, res) => {
+    const targetUrl = ensureBridgeToken(res);
+    if (!targetUrl) return;
+    const runId = String(req.params.runId || '').trim();
+    if (!BACKTEST_RUN_ID_RE.test(runId)) {
+        return res.status(400).json({ error: 'Invalid run_id format' });
+    }
+    try {
+        const bridgeRes = await axios.delete(`${targetUrl}/api/v1/backtest/runs/${encodeURIComponent(runId)}`, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        return handleBacktestProxyError(res, err, 'Failed to delete backtest run');
+    }
+});
+
+app.get('/api/backtest/cache-status', authenticateDashboard, async (req, res) => {
+    const targetUrl = ensureBridgeToken(res);
+    if (!targetUrl) return;
+    try {
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/backtest/cache-status`, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        return handleBacktestProxyError(res, err, 'Failed to read backtest cache status');
+    }
+});
+
 app.get('/api/agents/retrospectives', authenticateDashboard, async (req, res) => {
     try {
         if (!BRIDGE_SERVICE_TOKEN) {
