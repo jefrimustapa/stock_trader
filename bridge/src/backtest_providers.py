@@ -15,6 +15,8 @@ import logging
 import math
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -305,42 +307,85 @@ def fetch_yahoo_spark_daily_batch(
     *,
     range_str: str = "1mo",
     batch_size: int = 20,
-    delay_seconds: float = 0.15,
+    delay_seconds: float = 0.0,
     http_client: Optional[httpx.Client] = None,
+    max_workers: int = 8,
 ) -> Dict[str, List[Dict[str, Any]]]:
-    """Fetch daily OHLCV bars in batches via Yahoo v7 spark (no Moomoo quota)."""
+    """
+    Fetch real daily OHLCV bars via Yahoo v8 chart JSON (replaces v7 spark,
+    which omits open/high/low/volume and caused L0 to reject 100% of symbols).
+    Preserves the exact return shape: { 'US.AAPL': [{'date','open','high','low','close','volume'}, ...] }.
+    """
+    del batch_size  # Kept for signature backward compatibility.
     headers = {"User-Agent": "Mozilla/5.0 (compatible; StockTraderBacktest/1.0)"}
     tickers = [clean_us_ticker(s) for s in symbols if clean_us_ticker(s)]
     deduped = list(dict.fromkeys(tickers))
-    eff_batch = max(1, min(20, int(batch_size)))
-    merged: Dict[str, List[Dict[str, Any]]] = {}
+    if not deduped:
+        return {}
 
-    def _run_batches(client: httpx.Client) -> None:
-        for i in range(0, len(deduped), eff_batch):
-            chunk = deduped[i : i + eff_batch]
-            url = (
-                "https://query1.finance.yahoo.com/v7/finance/spark"
-                f"?symbols={quote_plus(','.join(chunk))}&range={quote_plus(range_str)}&interval=1d"
-            )
-            try:
-                resp = client.get(url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS)
-                if resp.status_code == 429:
-                    logger.warning("Yahoo spark rate-limited (HTTP 429); stopping remaining batches")
-                    break
-                if resp.status_code >= 400:
-                    logger.warning("Yahoo spark batch HTTP %s", resp.status_code)
-                else:
-                    merged.update(parse_yahoo_spark_payload(resp.json()))
-            except Exception as exc:
-                logger.warning("Yahoo spark batch failed: %s", type(exc).__name__)
-            if delay_seconds > 0 and (i + eff_batch) < len(deduped):
+    merged: Dict[str, List[Dict[str, Any]]] = {}
+    rate_limited = threading.Event()
+
+    def _fetch_one(ticker: str, client: httpx.Client) -> Tuple[str, List[Dict[str, Any]]]:
+        if rate_limited.is_set():
+            return ticker, []
+        url = (
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{quote_plus(ticker)}"
+            f"?range={quote_plus(range_str)}&interval=1d&includePrePost=false"
+        )
+        try:
+            resp = client.get(url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS)
+            if resp.status_code == 429:
+                rate_limited.set()
+                logger.warning("Yahoo v8 chart rate-limited (HTTP 429) on %s; stopping remaining fetches", ticker)
+                return ticker, []
+            if resp.status_code >= 400:
+                logger.warning("Yahoo v8 chart HTTP %s for %s", resp.status_code, ticker)
+                return ticker, []
+            raw_candles = parse_yahoo_chart_payload(resp.json(), is_daily=True)
+            daily_bars: List[Dict[str, Any]] = []
+            for c in raw_candles:
+                t_str = str(c.get("time") or "").strip()
+                if len(t_str) >= 10:
+                    daily_bars.append({
+                        "date": t_str[:10],
+                        "open": float(c["open"]),
+                        "high": float(c["high"]),
+                        "low": float(c["low"]),
+                        "close": float(c["close"]),
+                        "volume": int(round(float(c.get("volume") or 0.0))),
+                    })
+            return ticker, daily_bars
+        except Exception as exc:
+            logger.warning("Yahoo v8 chart fetch failed for %s: %s", ticker, type(exc).__name__)
+            return ticker, []
+        finally:
+            if delay_seconds > 0:
                 time.sleep(delay_seconds)
 
+    def _run(client: httpx.Client) -> None:
+        workers = max(1, min(int(max_workers or 8), len(deduped)))
+        if workers == 1 or http_client is not None:
+            for ticker in deduped:
+                if rate_limited.is_set():
+                    break
+                tk, bars = _fetch_one(ticker, client)
+                if bars:
+                    merged[normalize_us_symbol(tk)] = bars
+            return
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_fetch_one, tk, client) for tk in deduped]
+            for fut in as_completed(futures):
+                tk, bars = fut.result()
+                if bars:
+                    merged[normalize_us_symbol(tk)] = bars
+
     if http_client is not None:
-        _run_batches(http_client)
+        _run(http_client)
     else:
-        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
-            _run_batches(client)
+        limits = httpx.Limits(max_connections=16, max_keepalive_connections=8)
+        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, limits=limits) as client:
+            _run(client)
     return merged
 
 

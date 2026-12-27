@@ -1015,7 +1015,19 @@ def run_full_system_backtest(
             )
     else:
         db_syms = load_historical_db_symbols(source_db_path, limit=100)
-        scr_syms = broad_pool_fetcher() if broad_pool_fetcher is not None else fetch_yahoo_screener_symbols(count_per_screener=100)
+        if broad_pool_fetcher is not None:
+            scr_syms = broad_pool_fetcher()
+            l0_data_source = "injected_broad_pool"
+        else:
+            if data_provider == "moomoo_subscribed":
+                logger.warning(
+                    "L0 broad-pool discovery uses Yahoo screener/chart fallback when data_provider='moomoo_subscribed' "
+                    "(Moomoo OpenD intraday quota does not cover 200 historical symbols)."
+                )
+                l0_data_source = "yahoo_l0_fallback_for_moomoo"
+            else:
+                l0_data_source = "yahoo_v8_chart_ohlcv"
+            scr_syms = fetch_yahoo_screener_symbols(count_per_screener=100)
         pool: List[str] = []
         seen_pool = set()
         for src_list in (db_syms, scr_syms, DEFAULT_UNIVERSE):
@@ -1070,6 +1082,7 @@ def run_full_system_backtest(
             "spark_returned": len(daily_map),
             "stage4_kline_selected": len(universe),
             "fallback_used": fallback_used,
+            "l0_data_source": l0_data_source,
             "spark_range": spark_range,
             "sources": {
                 "db_history": len(db_syms),
