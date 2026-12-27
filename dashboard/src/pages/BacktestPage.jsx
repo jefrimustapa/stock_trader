@@ -1085,7 +1085,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               onChange={handleField('starting_equity')}
               InputProps={{
                 startAdornment: <InputAdornment position="start">$</InputAdornment>,
-                inputProps: { min: 1, step: 100 },
+                inputProps: { min: 0.01, step: 'any' },
               }}
             />
             <TextField
@@ -1096,7 +1096,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               value={form.min_rvol}
               onChange={handleField('min_rvol')}
               placeholder="off"
-              InputProps={{ inputProps: { min: 0, step: 0.1 } }}
+              InputProps={{ inputProps: { min: 0, step: 'any' } }}
             />
             <TextField
               id="backtest-input-max-rvol"
@@ -1107,7 +1107,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               onChange={handleField('max_rvol')}
               placeholder="off"
               helperText={isFullSystemMode ? '0.1 – 100.0' : 'Full System only'}
-              InputProps={{ inputProps: { min: 0.1, max: 100, step: 0.5 } }}
+              InputProps={{ inputProps: { min: 0.1, max: 100, step: 'any' } }}
             />
             <TextField
               id="backtest-input-min-price"
@@ -1119,7 +1119,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               helperText={isFullSystemMode ? '$5 – $10,000 (Rule 4)' : 'Full System only'}
               InputProps={{
                 startAdornment: <InputAdornment position="start">$</InputAdornment>,
-                inputProps: { min: 5, max: 10000, step: 1 },
+                inputProps: { min: 5, max: 10000, step: 'any' },
               }}
             />
             <TextField
@@ -1130,7 +1130,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               value={form.min_volume}
               onChange={handleField('min_volume')}
               helperText={isFullSystemMode ? '50,000 – 1B (L0)' : 'Full System only'}
-              InputProps={{ inputProps: { min: 50000, max: 1000000000, step: 50000 } }}
+              InputProps={{ inputProps: { min: 50000, max: 1000000000, step: 'any' } }}
             />
             <TextField
               id="backtest-input-max-candidates-per-lane"
