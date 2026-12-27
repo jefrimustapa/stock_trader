@@ -169,3 +169,27 @@ All trading guardrails (`MAX_CONCURRENT_POSITIONS`, duplicate-order prevention, 
 - Never use SQLite `paper_orders` rows (`PENDING`, `SUBMITTED`, `PARTIAL`, `WAITING_SUBMIT`, `SUBMITTED_PAPER_SIM`) as a live guardrail source — SQLite is historical audit/metadata only.
 - If OpenD is disconnected, stale, returns non-`RET_OK`, or returns malformed order/position rows, guardrails retry up to **3×** and then fail closed with `MAX_CONCURRENT_POSITIONS_UNAVAILABLE` (never BUY).
 - See [BLUEPRINT.md §10](BLUEPRINT.md#10-moomoo-opend-single-source-of-truth-mandate-guardrails--live-state) for exact status and side rules.
+
+## Backtest Lab — Configurable Strategy & Risk Settings
+
+All Backtest Lab strategy and risk controls default to the current live settings and never write back to `screener_config.sqlite` or `agent_activity.sqlite`. Overrides are persisted per run inside `backtest_runs.sqlite` and displayed in **Active Setup** and **Run Params**.
+
+| Parameter | API Field | Default | Bounds / Notes |
+| :--- | :--- | :--- | :--- |
+| **Trading Mode** | `trading_mode` | Live `trading_mode` (`DAY`/`SWING`) | `ALL`, `DAY`, `SWING` |
+| **Interval** | `interval` | `day` (SWING) / `15m` (DAY) | `1m`, `5m`, `15m`, `day` (`day` disallowed for `DAY` mode) |
+| **Stop Loss (%)** | `sl_pct` | Live `day_mode_max_sl_pct` (fraction) | `0 < x < 1` (entered as `%` in UI) |
+| **Take Profit (%)** | `tp_pct` | `2 ×` live SL% (fraction) | `0 < x < 1` (entered as `%` in UI) |
+| **Starting Equity** | `starting_equity` | Live account equity (fallback `$10,000`) | `> 0` USD |
+| **Min RVOL** | `min_rvol` | Live `screener_config.min_rvol` | `>= 0` (blank = off) |
+| **Max RVOL** | `max_rvol` | Live `screener_config.max_rvol` | `0.1–100.0` (must satisfy `min_rvol <= max_rvol`; enforced in L0 & entry) |
+| **Min Price ($)** | `min_price` | Live `screener_config.min_price` (clamped `>= $5.00`) | `$5.00–$10,000.00` (Rule 4 penny stock floor for BUY) |
+| **Min ADV20 Volume** | `min_volume` | Live `screener_config.min_volume` (`1,000,000`) | `50,000–1,000,000,000` |
+| **Max Candidates / Lane** | `max_candidates_per_lane` | Live `screener_config.max_candidates_per_lane` (`5`) | Integer `1–20` per lane (`MOMENTUM` + `SETUP` dual-lane L0, up to `2×` unique symbols) |
+| **Max New Fetches** | `max_new_fetches` | `null` (unlimited) | No artificial per-run fetch cap (Moomoo OpenD account quota still applies when `allow_fetch=true`) |
+| **Scan Interval (s)** | `scan_interval_seconds` | Live `screener_config.scan_interval_seconds` (`300`) | Integer `60–3600` (Full System intraday cadence) |
+| **Enforce Mode-Specific Exit Rules** | `mode_exit_enforcement_enabled` | Live `screener_config.mode_exit_enforcement_enabled` (`false`) | `true`: DAY 15:50 NY EOD close; `false`: no forced time-exit (omitting in Replay API preserves legacy `true`) |
+| **Allow Scale-In on Held Positions** | `allow_scale_in` | Live `screener_config.allow_scale_in` (`true`) | `true`: opens independent scale-in lots (max 3 lots/symbol) in Full System mode |
+| **Maximum Capital Ceiling** | `max_buying_power` | Live `screener_config.max_buying_power` (`$100,000`) | `$50 – $100,000,000` (matches live; blank uses live default; Full System sizing & risk audit cap) |
+
+Use **Reset to Live Settings** in Backtest Lab to clear manual overrides and re-sync with live values.

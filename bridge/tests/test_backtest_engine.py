@@ -187,10 +187,23 @@ class TestBacktestCache(unittest.TestCase):
             cache_err.get_bars("US.MSFT", "5m", "2026-12-22", "2026-12-22")
             self.assertEqual(calls, [])
 
+            cache_unlimited = BacktestKlineCache(
+                Path(tmp) / "c_unlimited.sqlite",
+                fetcher=fake_fetcher,
+                max_new_fetches=None,
+            )
+            for i in range(25):
+                cache_unlimited.get_bars(f"US.SYM{i}", "5m", "2026-12-22", "2026-12-22")
+            self.assertEqual(len(calls), 25)
+            self.assertEqual(cache_unlimited.new_fetches_used, 25)
+            self.assertIsNone(cache_unlimited.max_new_fetches)
+
     def test_negative_max_fetches_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 BacktestKlineCache(Path(tmp) / "c.sqlite", max_new_fetches=-1)
+            with self.assertRaises(ValueError):
+                BacktestKlineCache(Path(tmp) / "c2.sqlite", max_new_fetches=True)  # type: ignore[arg-type]
 
 
 class TestBacktestEngine(unittest.TestCase):
@@ -652,6 +665,84 @@ class TestBacktestEngine(unittest.TestCase):
             src_conn.close()
             self.assertNotIn("kline_bars", tables)
             self.assertNotIn("fetch_log", tables)
+
+    def test_override_fields_bva_and_mode_exit_toggle(self) -> None:
+        # BVA validation for new override fields
+        for bad_kwargs in (
+            {"max_buying_power": 0.0},
+            {"max_buying_power": 49.99},
+            {"max_buying_power": 100_000_001.0},
+            {"max_buying_power": True},
+            {"max_buying_power": float("nan")},
+            {"scan_interval_seconds": 59},
+            {"scan_interval_seconds": 3601},
+            {"scan_interval_seconds": 120.5},
+            {"scan_interval_seconds": False},
+            {"mode_exit_enforcement_enabled": "yes"},
+            {"allow_scale_in": 1},
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad_kwargs}"):
+                BacktestConfig(from_date="2026-12-22", to_date="2026-12-23", **bad_kwargs)
+
+        ok = BacktestConfig(
+            from_date="2026-12-22",
+            to_date="2026-12-23",
+            mode_exit_enforcement_enabled=False,
+            allow_scale_in=True,
+            max_buying_power=50.0,
+            scan_interval_seconds=60,
+        )
+        self.assertEqual(ok.max_buying_power, 50.0)
+        self.assertEqual(ok.scan_interval_seconds, 60)
+        self.assertFalse(ok.mode_exit_enforcement_enabled)
+        self.assertTrue(ok.allow_scale_in)
+
+        # Behavior: mode_exit_enforcement_enabled=False skips DAY EOD cutoff and holds into next day
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "agent_activity.sqlite"
+            conn = sqlite3.connect(str(db))
+            conn.execute(
+                """
+                CREATE TABLE paper_orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    client_order_id TEXT, order_id TEXT, cycle_id TEXT, symbol TEXT,
+                    order_side TEXT, quantity INTEGER, entry_price REAL,
+                    stop_loss_price REAL, take_profit_price REAL, status TEXT,
+                    source TEXT, created_at TEXT, trading_mode TEXT, market_price REAL,
+                    dealt_qty REAL, dealt_avg_price REAL, borrowed_amount REAL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO paper_orders (
+                    client_order_id, order_id, cycle_id, symbol, order_side, quantity,
+                    entry_price, stop_loss_price, take_profit_price, status, created_at,
+                    trading_mode, market_price, dealt_qty, dealt_avg_price, borrowed_amount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("eod-1", "ord-eod-1", "cyc-1", "US.TEST", "BUY", 10, 100.0, 95.0, 105.0, "FILLED", "2026-12-22T15:00:00+00:00", "DAY", 100.0, 10, 100.0, 0.0),
+            )
+            conn.commit()
+            conn.close()
+
+            bars = [
+                {"time": "2026-12-22 10:00:00", "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.5, "volume": 1000},
+                {"time": "2026-12-22 15:50:00", "open": 101.0, "high": 101.5, "low": 100.5, "close": 101.0, "volume": 1000},
+                {"time": "2026-12-23 10:00:00", "open": 102.0, "high": 106.0, "low": 101.5, "close": 105.5, "volume": 1000},
+            ]
+            cache = BacktestKlineCache(
+                Path(tmp) / "cache.sqlite",
+                fetcher=lambda s, i, st, en: {"status": "OK", "is_complete": True, "candles": bars},
+                max_new_fetches=5,
+            )
+            res_on = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-23", mode_exit_enforcement_enabled=True))
+            self.assertEqual(res_on["trades"][0]["exit_reason"], "EOD_CUTOFF")
+            self.assertTrue(res_on["meta"]["mode_exit_enforcement_enabled"])
+
+            res_off = run_backtest(db, cache, BacktestConfig(from_date="2026-12-22", to_date="2026-12-23", mode_exit_enforcement_enabled=False))
+            self.assertEqual(res_off["trades"][0]["exit_reason"], "TAKE_PROFIT")
+            self.assertFalse(res_off["meta"]["mode_exit_enforcement_enabled"])
 
 
 if __name__ == "__main__":

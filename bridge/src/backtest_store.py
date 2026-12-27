@@ -26,7 +26,6 @@ from .moomoo_client import get_moomoo_client
 logger = logging.getLogger(__name__)
 
 HISTORY_KLINE_PAGE_LIMIT = 1000
-MAX_FETCH_LIMIT = 50
 MAX_ACTIVE_JOBS = 3
 MAX_DATE_RANGE_DAYS = 90
 ACTIVE_STATUSES = ("PENDING", "RUNNING")
@@ -66,7 +65,7 @@ def _assert_store_paths_distinct(
 def _serialize_config(
     cfg: BacktestConfig,
     allow_fetch: bool,
-    max_new_fetches: int,
+    max_new_fetches: Optional[int],
     *,
     engine_mode: str = "replay",
     data_provider: str = "yahoo",
@@ -90,14 +89,22 @@ def _serialize_config(
         "entry_cutoff": cfg.entry_cutoff.strftime("%H:%M:%S") if cfg.entry_cutoff else None,
         "eod_cutoff": cfg.eod_cutoff.strftime("%H:%M:%S"),
         "min_rvol": cfg.min_rvol,
+        "max_rvol": cfg.max_rvol,
+        "min_price": cfg.min_price,
+        "min_volume": cfg.min_volume,
+        "max_candidates_per_lane": cfg.max_candidates_per_lane,
         "sl_pct": cfg.sl_pct,
         "tp_pct": cfg.tp_pct,
         "slippage_bps": cfg.slippage_bps,
         "default_quantity": cfg.default_quantity,
         "starting_equity": cfg.starting_equity,
+        "mode_exit_enforcement_enabled": cfg.mode_exit_enforcement_enabled,
+        "allow_scale_in": cfg.allow_scale_in,
+        "max_buying_power": cfg.max_buying_power,
+        "scan_interval_seconds": cfg.scan_interval_seconds,
         "allow_fetch": bool(allow_fetch),
         "force_refresh": bool(force_refresh),
-        "max_new_fetches": int(max_new_fetches),
+        "max_new_fetches": None if max_new_fetches is None else int(max_new_fetches),
     }
 
 
@@ -305,7 +312,7 @@ class BacktestRunStore:
         self,
         config: BacktestConfig,
         allow_fetch: bool = False,
-        max_new_fetches: int = 20,
+        max_new_fetches: Optional[int] = None,
         caller: str = "",
         *,
         engine_mode: str = "replay",
@@ -322,13 +329,12 @@ class BacktestRunStore:
             raise ValueError(f"decision_engine must be 'rule_based' or 'llm', got {decision_engine!r}")
         if isinstance(allow_fetch, bool) is False:
             raise ValueError(f"allow_fetch must be a boolean, got {allow_fetch!r}")
-        if (
+        if max_new_fetches is not None and (
             isinstance(max_new_fetches, bool)
             or not isinstance(max_new_fetches, int)
             or max_new_fetches < 0
-            or max_new_fetches > MAX_FETCH_LIMIT
         ):
-            raise ValueError(f"max_new_fetches must be an integer in [0, {MAX_FETCH_LIMIT}], got {max_new_fetches!r}")
+            raise ValueError(f"max_new_fetches must be None or a non-negative integer, got {max_new_fetches!r}")
         span_days = (
             datetime.fromisoformat(config.to_date).date() - datetime.fromisoformat(config.from_date).date()
         ).days
@@ -429,7 +435,7 @@ class BacktestRunStore:
         run_id: str,
         config: BacktestConfig,
         allow_fetch: bool,
-        max_new_fetches: int,
+        max_new_fetches: Optional[int],
         engine_mode: str = "replay",
         data_provider: str = "yahoo",
         decision_engine: str = "rule_based",

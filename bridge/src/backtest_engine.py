@@ -136,11 +136,19 @@ class BacktestConfig:
     entry_cutoff: Optional[time] = None
     eod_cutoff: time = DEFAULT_DAY_EOD_CUTOFF
     min_rvol: Optional[float] = None
+    max_rvol: Optional[float] = None
+    min_price: Optional[float] = None
+    min_volume: Optional[float] = None
+    max_candidates_per_lane: Optional[int] = None
     sl_pct: float = 0.02
     tp_pct: float = 0.04
     slippage_bps: float = 0.0
     default_quantity: int = 10
     starting_equity: float = 10000.0
+    mode_exit_enforcement_enabled: Optional[bool] = None
+    allow_scale_in: Optional[bool] = None
+    max_buying_power: Optional[float] = None
+    scan_interval_seconds: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.from_date = validate_trade_date(self.from_date)
@@ -214,6 +222,71 @@ class BacktestConfig:
         if eq is None or eq <= 0.0:
             raise ValueError(f"starting_equity must be finite and > 0, got {self.starting_equity!r}")
         self.starting_equity = eq
+
+        if self.mode_exit_enforcement_enabled is not None and not isinstance(self.mode_exit_enforcement_enabled, bool):
+            raise ValueError(
+                f"mode_exit_enforcement_enabled must be a bool or None, got {self.mode_exit_enforcement_enabled!r}"
+            )
+        if self.allow_scale_in is not None and not isinstance(self.allow_scale_in, bool):
+            raise ValueError(
+                f"allow_scale_in must be a bool or None, got {self.allow_scale_in!r}"
+            )
+        if self.max_buying_power is not None:
+            if isinstance(self.max_buying_power, bool):
+                raise ValueError(f"max_buying_power must not be a bool, got {self.max_buying_power!r}")
+            bp = _parse_finite_float(self.max_buying_power)
+            if bp is None or bp < 50.0 or bp > 100_000_000.0:
+                raise ValueError(
+                    f"max_buying_power must be finite and in [50, 100000000], got {self.max_buying_power!r}"
+                )
+            self.max_buying_power = bp
+        if self.scan_interval_seconds is not None:
+            if (
+                isinstance(self.scan_interval_seconds, bool)
+                or not isinstance(self.scan_interval_seconds, int)
+                or self.scan_interval_seconds < 60
+                or self.scan_interval_seconds > 3600
+            ):
+                raise ValueError(
+                    f"scan_interval_seconds must be an integer in [60, 3600], got {self.scan_interval_seconds!r}"
+                )
+        if self.max_rvol is not None:
+            if isinstance(self.max_rvol, bool):
+                raise ValueError(f"max_rvol must not be a bool, got {self.max_rvol!r}")
+            mr = _parse_finite_float(self.max_rvol)
+            if mr is None or mr < 0.1 or mr > 100.0:
+                raise ValueError(f"max_rvol must be finite and in [0.1, 100.0], got {self.max_rvol!r}")
+            self.max_rvol = mr
+        if self.min_rvol is not None and self.max_rvol is not None and self.min_rvol > self.max_rvol:
+            raise ValueError(
+                f"min_rvol ({self.min_rvol}) must be <= max_rvol ({self.max_rvol})"
+            )
+        if self.min_price is not None:
+            if isinstance(self.min_price, bool):
+                raise ValueError(f"min_price must not be a bool, got {self.min_price!r}")
+            mp = _parse_finite_float(self.min_price)
+            if mp is None or mp < 5.0 or mp > 10_000.0:
+                raise ValueError(f"min_price must be finite and in [5.0, 10000.0], got {self.min_price!r}")
+            self.min_price = mp
+        if self.min_volume is not None:
+            if isinstance(self.min_volume, bool):
+                raise ValueError(f"min_volume must not be a bool, got {self.min_volume!r}")
+            mv = _parse_finite_float(self.min_volume)
+            if mv is None or mv < 50_000.0 or mv > 1_000_000_000.0:
+                raise ValueError(
+                    f"min_volume must be finite and in [50000, 1000000000], got {self.min_volume!r}"
+                )
+            self.min_volume = mv
+        if self.max_candidates_per_lane is not None:
+            if (
+                isinstance(self.max_candidates_per_lane, bool)
+                or not isinstance(self.max_candidates_per_lane, int)
+                or self.max_candidates_per_lane < 1
+                or self.max_candidates_per_lane > 20
+            ):
+                raise ValueError(
+                    f"max_candidates_per_lane must be an integer in [1, 20], got {self.max_candidates_per_lane!r}"
+                )
 
     def effective_window(self, mode: str) -> Tuple[time, time]:
         if mode == "SWING":
@@ -440,10 +513,13 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tu
 
         flow = str(item.get("flow_type") or payload.get("flow_type") or "BUY").strip().upper()
         # In agent_pipeline.py, flow_type == "SELL" and is_monitoring_only mark already-held exits, not SHORT entries.
+        eff_allow_scale_in = (
+            cfg.allow_scale_in if cfg.allow_scale_in is not None else _as_bool(payload.get("allow_scale_in"))
+        )
         is_monitoring = (
             flow == "SELL"
             or _as_bool(payload.get("is_monitoring_only"))
-            or (_as_bool(payload.get("is_held")) and not _as_bool(payload.get("allow_scale_in")))
+            or (_as_bool(payload.get("is_held")) and not eff_allow_scale_in)
         )
         if not malformed and is_monitoring:
             excluded_monitoring_rows += 1
@@ -612,6 +688,9 @@ def _simulate_single_trade(
     base["sl_price"] = sl_price
     base["tp_price"] = tp_price
 
+    enforce_mode_exit = (
+        True if cfg.mode_exit_enforcement_enabled is None else bool(cfg.mode_exit_enforcement_enabled)
+    )
     # Intraday bars are open-time keyed so bar_dt >= entry_dt_ny includes the entry bar.
     # For daily bars, exclude the entry day's full OHLC bar (it contains pre-entry price action).
     eligible_bars: List[Tuple[datetime, Dict[str, Any]]] = []
@@ -625,7 +704,7 @@ def _simulate_single_trade(
                 continue
         elif bar_dt < entry_dt_ny:
             continue
-        if rec["trading_mode"] == "DAY" and bar_dt.strftime("%Y-%m-%d") != rec["ny_date"]:
+        if enforce_mode_exit and rec["trading_mode"] == "DAY" and bar_dt.strftime("%Y-%m-%d") != rec["ny_date"]:
             continue
         eligible_bars.append((bar_dt, bar))
 
@@ -646,7 +725,7 @@ def _simulate_single_trade(
 
         # Evaluate DAY EOD cutoff at bar_open BEFORE updating MFE/MAE or checking SL/TP,
         # so price action occurring after eod_cutoff cannot leak into the exit.
-        if rec["trading_mode"] == "DAY" and cfg.interval != "day":
+        if enforce_mode_exit and rec["trading_mode"] == "DAY" and cfg.interval != "day":
             bar_tod = bar_dt.timetz().replace(tzinfo=None)
             if bar_tod >= cfg.eod_cutoff:
                 raw_exit, exit_dt_ny, exit_reason = bar_open, bar_dt, "EOD_CUTOFF"
@@ -676,7 +755,7 @@ def _simulate_single_trade(
         last_dt, last_bar = eligible_bars[-1]
         raw_exit = float(last_bar["close"])
         exit_dt_ny = last_dt
-        exit_reason = "EOD_LAST_BAR" if rec["trading_mode"] == "DAY" else "MARK_TO_MARKET"
+        exit_reason = "EOD_LAST_BAR" if (enforce_mode_exit and rec["trading_mode"] == "DAY") else "MARK_TO_MARKET"
 
     try:
         exit_fill = _apply_slippage(raw_exit, cfg.slippage_bps, is_buy=not is_long)
@@ -845,6 +924,10 @@ def run_backtest(
             "min_rvol": config.min_rvol,
             "slippage_bps": config.slippage_bps,
             "eod_cutoff": config.eod_cutoff.strftime("%H:%M:%S"),
+            "mode_exit_enforcement_enabled": config.mode_exit_enforcement_enabled,
+            "allow_scale_in": config.allow_scale_in,
+            "max_buying_power": config.max_buying_power,
+            "scan_interval_seconds": config.scan_interval_seconds,
             "excluded_exit_rows": loader_meta.get("excluded_exit_rows", 0),
             "excluded_monitoring_rows": loader_meta.get("excluded_monitoring_rows", 0),
             "bias_note": bias_note,
@@ -876,7 +959,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--default-qty", type=int, default=10, help="Default shares for candidate replay.")
     parser.add_argument("--starting-equity", type=float, default=10000.0, help="Starting equity in USD.")
     parser.add_argument("--no-fetch", action="store_true", help="Disable live OpenD K-line fetches (cache only).")
-    parser.add_argument("--max-fetches", type=int, default=20, help="Maximum new K-line fetches allowed.")
+    parser.add_argument("--max-fetches", type=int, default=None, help="Optional maximum new K-line fetches allowed (default: unlimited).")
     parser.add_argument("--out", default=None, help="Optional output file path for strict JSON.")
     return parser
 
