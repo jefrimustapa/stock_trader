@@ -998,8 +998,11 @@ def test_continuous_loop_late_setup_reentry_cooldown_and_unique_refs(tmp_path: P
                 {"time": "2026-12-22 11:35:00", "open": 101.5, "high": 107.0, "low": 101.2, "close": 106.0, "volume": 4000},
                 # Inside 30m cooldown (11:50) -> MUST NOT re-enter
                 {"time": "2026-12-22 11:50:00", "open": 106.0, "high": 107.0, "low": 105.5, "close": 106.5, "volume": 5000},
+                # Stabilize SMA closer so 12:10 breakout is not overextended (> 3% anti-chase)
+                {"time": "2026-12-22 12:00:00", "open": 106.2, "high": 106.8, "low": 105.8, "close": 106.2, "volume": 4000},
+                {"time": "2026-12-22 12:05:00", "open": 106.2, "high": 106.6, "low": 105.9, "close": 106.3, "volume": 4000},
                 # After 30m cooldown (12:10) -> MUST re-enter with unique ref_id
-                {"time": "2026-12-22 12:10:00", "open": 106.5, "high": 108.0, "low": 106.2, "close": 107.5, "volume": 6000},
+                {"time": "2026-12-22 12:10:00", "open": 106.3, "high": 107.5, "low": 106.2, "close": 107.2, "volume": 10000},
                 # EOD cutoff bar
                 {"time": "2026-12-22 15:50:00", "open": 108.0, "high": 108.5, "low": 107.5, "close": 108.2, "volume": 2000},
             ],
@@ -1170,3 +1173,232 @@ def test_continuous_loop_skip_compaction_and_nan_confidence_sanitized(tmp_path: 
     assert len(penny_skips) == 1
     assert len(nvda_skips) == 1
     assert nvda_skips[0]["confidence"] == 0.0
+
+
+def test_live_parity_scan_interval_throttles_entries_not_exits(tmp_path: Path):
+    source_db = tmp_path / "scan.sqlite"
+    conn = sqlite3.connect(str(source_db))
+    conn.execute(
+        """
+        CREATE TABLE screener_config (
+            id INTEGER PRIMARY KEY,
+            trading_mode TEXT,
+            min_price REAL,
+            max_price REAL,
+            min_rvol REAL,
+            max_rvol REAL,
+            min_volume REAL,
+            max_buying_power REAL,
+            scan_interval_seconds INTEGER,
+            allow_scale_in INTEGER
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO screener_config VALUES (1, 'DAY', 5.0, 500.0, 0.0, NULL, 0.0, NULL, 600, 0)"
+    )
+    conn.commit()
+    conn.close()
+
+    def fake_fetcher(sym, interval, s, e):
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                # 10:00 scan runs -> BUY
+                {"time": "2026-12-22 10:00:00", "open": 100.0, "high": 100.5, "low": 99.8, "close": 100.2, "volume": 1000},
+                # 10:05 non-scan tick -> exit sentinel STILL fires STOP_LOSS!
+                {"time": "2026-12-22 10:05:00", "open": 97.0, "high": 97.5, "low": 95.0, "close": 96.0, "volume": 2000},
+                # 10:10 scan tick (600s elapsed) -> NVDA is in 30m cooldown, MSFT is scanned
+                {"time": "2026-12-22 10:10:00", "open": 96.0, "high": 96.5, "low": 95.5, "close": 96.2, "volume": 1500},
+            ],
+        }
+
+    scan_times = []
+
+    def spy_llm(**kw):
+        scan_times.append((kw["symbol"], kw["sim_cutoff_iso"]))
+        return {"action": "BUY" if kw["symbol"] == "US.NVDA" else "SKIP", "confidence": 0.9, "rationale": "ok"}
+
+    cache = BacktestKlineCache(cache_db_path=tmp_path / "scan_cache.sqlite", fetcher=fake_fetcher, max_new_fetches=5, allow_fetch=True)
+    cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="orders", trading_mode="DAY", interval="5m", sl_pct=0.02, tp_pct=0.04)
+    out = run_full_system_backtest(source_db, cache, cfg, data_provider="yahoo", decision_engine="llm", symbols=["US.NVDA", "US.MSFT"], llm_caller=spy_llm)
+    assert out["meta"]["screener_config_used"]["scan_interval_seconds"] == 600
+    # 10:00 scans both NVDA & MSFT; 10:05 throttled (exit still fires); 10:10 scans MSFT (NVDA in cooldown)
+    assert [t[1][11:19] for t in scan_times] == ["10:00:00", "10:00:00", "10:10:00"]
+    assert scan_times[2][0] == "US.MSFT"
+    assert len(out["trades"]) == 1
+    assert out["trades"][0]["exit_reason"] == "STOP_LOSS"
+    assert "10:05:00" in out["trades"][0]["exit_time"]
+
+
+def test_live_parity_max_bp_max_rvol_min_volume_and_legacy_defaults(tmp_path: Path):
+    from bridge.src.backtest_simulator import load_active_screener_config, screen_broad_universe_l0
+
+    # 1. Legacy schema missing new columns loads safe defaults
+    legacy_db = tmp_path / "legacy.sqlite"
+    _create_source_db(legacy_db, min_price=5.0, trading_mode="DAY")
+    lcfg = load_active_screener_config(legacy_db)
+    assert lcfg["scan_interval_seconds"] == 300
+    assert lcfg["max_rvol"] is None
+    assert lcfg["max_buying_power"] is None
+    assert lcfg["min_volume"] == 0.0
+    assert lcfg["allow_scale_in"] is False
+
+    # 2. min_volume ADV20 filter in screen_broad_universe_l0
+    daily_map = {
+        "US.LIQUID": [
+            {"date": "2026-12-19", "open": 50, "high": 52, "low": 49, "close": 51, "volume": 2_000_000},
+            {"date": "2026-12-21", "open": 51, "high": 53, "low": 50, "close": 52, "volume": 2_200_000},
+        ],
+        "US.THIN": [
+            {"date": "2026-12-19", "open": 50, "high": 52, "low": 49, "close": 51, "volume": 50_000},
+            {"date": "2026-12-21", "open": 51, "high": 53, "low": 50, "close": 52, "volume": 60_000},
+        ],
+    }
+    selected, _ = screen_broad_universe_l0(daily_map, as_of_date="2026-12-22", min_price=5.0, max_price=500.0, min_volume=500_000)
+    assert selected == ["US.LIQUID"]
+
+    # 3. Portfolio-wide max_buying_power ($500 cap with $400 open blocks $200 trade) + max_rvol
+    cfg_db = tmp_path / "bp.sqlite"
+    conn = sqlite3.connect(str(cfg_db))
+    conn.execute(
+        """
+        CREATE TABLE screener_config (
+            id INTEGER PRIMARY KEY, trading_mode TEXT, min_price REAL, max_price REAL,
+            min_rvol REAL, max_rvol REAL, min_volume REAL, max_buying_power REAL,
+            scan_interval_seconds INTEGER, allow_scale_in INTEGER
+        )
+        """
+    )
+    conn.execute("INSERT INTO screener_config VALUES (1, 'DAY', 5.0, 500.0, 0.0, 3.0, 0.0, 500.0, 300, 0)")
+    conn.commit()
+    conn.close()
+
+    def bp_fetcher(sym, interval, s, e):
+        if sym == "US.AAA":
+            return {"status": "OK", "is_complete": True, "error": None, "candles": [{"time": "2026-12-22 10:00:00", "open": 400.0, "high": 402.0, "low": 399.0, "close": 400.0, "volume": 1000}]}
+        if sym == "US.HOT":
+            return {"status": "OK", "is_complete": True, "error": None, "candles": [
+                {"time": "2026-12-22 09:35:00", "open": 20.0, "high": 20.5, "low": 19.8, "close": 20.0, "volume": 1000},
+                {"time": "2026-12-22 10:00:00", "open": 20.0, "high": 21.0, "low": 19.9, "close": 20.5, "volume": 5000},  # 5x > max_rvol 3x
+            ]}
+        return {"status": "OK", "is_complete": True, "error": None, "candles": [{"time": "2026-12-22 10:00:00", "open": 200.0, "high": 202.0, "low": 199.0, "close": 200.0, "volume": 1000}]}
+
+    cache = BacktestKlineCache(cache_db_path=tmp_path / "bp_cache.sqlite", fetcher=bp_fetcher, max_new_fetches=5, allow_fetch=True)
+    cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="orders", trading_mode="DAY", interval="5m", starting_equity=10000.0)
+    out = run_full_system_backtest(
+        cfg_db,
+        cache,
+        cfg,
+        data_provider="yahoo",
+        decision_engine="llm",
+        symbols=["US.AAA", "US.BBB", "US.HOT"],
+        llm_caller=lambda **kw: {"action": "BUY", "confidence": 0.9, "rationale": "ok"},
+    )
+    assert [t["symbol"] for t in out["trades"]] == ["US.AAA"]
+    assert any(r["symbol"] == "US.BBB" and r["stage"] == "L4/RULE1" for r in out["decision_log"])
+    assert any(r["symbol"] == "US.HOT" and "max 3.00x" in r["reason"] for r in out["decision_log"])
+
+    # 4. Daily mode also enforces max_rvol
+    def daily_fetcher(sym, interval, s, e):
+        return {"status": "OK", "is_complete": True, "error": None, "candles": [
+            {"time": "2026-12-19", "open": 20.0, "high": 20.5, "low": 19.8, "close": 20.0, "volume": 1000},
+            {"time": "2026-12-21", "open": 20.0, "high": 21.0, "low": 19.9, "close": 20.5, "volume": 5000},  # 5x > max_rvol 3x
+        ]}
+
+    daily_cache = BacktestKlineCache(cache_db_path=tmp_path / "daily_cache.sqlite", fetcher=daily_fetcher, max_new_fetches=5, allow_fetch=True)
+    daily_cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="orders", trading_mode="SWING", interval="day")
+    out_daily = run_full_system_backtest(
+        cfg_db,
+        daily_cache,
+        daily_cfg,
+        data_provider="yahoo",
+        decision_engine="llm",
+        symbols=["US.HOT"],
+        llm_caller=lambda **kw: {"action": "BUY", "confidence": 0.9, "rationale": "ok"},
+    )
+    assert out_daily["trades"] == []
+    assert any("max 3.00x" in r["reason"] for r in out_daily["decision_log"])
+
+    # 5. scan_interval_seconds='inf' does NOT abort loading the rest of screener_config
+    inf_db = tmp_path / "inf.sqlite"
+    ic = sqlite3.connect(str(inf_db))
+    ic.execute(
+        """
+        CREATE TABLE screener_config (
+            id INTEGER PRIMARY KEY, trading_mode TEXT, min_price REAL, max_price REAL,
+            min_rvol REAL, max_rvol REAL, min_volume REAL, max_buying_power REAL,
+            scan_interval_seconds TEXT, allow_scale_in INTEGER
+        )
+        """
+    )
+    ic.execute("INSERT INTO screener_config VALUES (1, 'SWING', 12.0, 250.0, 1.5, 4.0, 100000.0, 750.0, 'inf', 1)")
+    ic.commit()
+    ic.close()
+    icfg = load_active_screener_config(inf_db)
+    assert icfg["scan_interval_seconds"] == 300
+    assert icfg["trading_mode"] == "SWING"
+    assert icfg["min_price"] == 12.0
+    assert icfg["max_buying_power"] == 750.0
+    assert icfg["allow_scale_in"] is True
+
+    # 6. Production wiring: agent_activity.sqlite lacks screener_config, separate screener_config.sqlite is used
+    activity_db = tmp_path / "agent_activity.sqlite"
+    ac = sqlite3.connect(str(activity_db))
+    ac.execute("CREATE TABLE paper_orders (symbol TEXT)")
+    ac.commit()
+    ac.close()
+    sep_out = run_full_system_backtest(
+        activity_db,
+        daily_cache,
+        daily_cfg,
+        screener_db_path=inf_db,
+        data_provider="yahoo",
+        decision_engine="llm",
+        symbols=["US.HOT"],
+        llm_caller=lambda **kw: {"action": "SKIP", "confidence": 0.0, "rationale": "ok"},
+    )
+    assert sep_out["meta"]["screener_config_used"]["max_buying_power"] == 750.0
+    assert sep_out["meta"]["screener_config_used"]["min_price"] == 12.0
+    assert sep_out["meta"]["screener_config_used"]["allow_scale_in"] is True
+
+
+def test_smarter_rule_based_sentiment_antichase_and_wick():
+    from bridge.src.backtest_simulator import _score_rule_based
+
+    strong = {
+        "trend_up": True,
+        "pct_change_pct": 1.2,
+        "broke_prev_high": True,
+        "body_bullish": True,
+        "rvol": 2.0,
+        "ext_from_sma_slow_pct": 1.1,
+        "upper_wick_ratio": 0.15,
+    }
+    # 1. Strong breakout passes BUY
+    act, score, _ = _score_rule_based(strong, [], 0.0)
+    assert act == "BUY"
+    assert score >= 0.65
+
+    # 2. Negative news vetoes BUY
+    act_neg, score_neg, reason_neg = _score_rule_based(strong, [{"title": "Company announces secondary offering"}], 0.0)
+    assert act_neg == "SKIP"
+    assert score_neg == 0.0
+    assert "offering" in reason_neg
+
+    # 3. Word-boundary control: "sector" and "second" MUST NOT trigger "sec" veto
+    act_wb, _, _ = _score_rule_based(strong, [{"title": "Strong sector rotation in second quarter"}], 0.0)
+    assert act_wb == "BUY"
+
+    # 4. Positive news boosts borderline setup into BUY
+    border = {**strong, "broke_prev_high": False, "rvol": 1.3}  # 0.25 + 0.15 + 0.15 = 0.55 < 0.65
+    assert _score_rule_based(border, [], 0.0)[0] == "SKIP"
+    assert _score_rule_based(border, [{"title": "Q4 earnings beat estimates"}], 0.0)[0] == "BUY"
+
+    # 5. Anti-chase (> 3%) and upper-wick (> 0.55) block weak entries
+    chase = {**strong, "ext_from_sma_slow_pct": 4.5}
+    assert _score_rule_based(chase, [], 0.0)[0] == "SKIP"
+    wick = {**strong, "upper_wick_ratio": 0.70}
+    assert _score_rule_based(wick, [], 0.0)[0] == "SKIP"

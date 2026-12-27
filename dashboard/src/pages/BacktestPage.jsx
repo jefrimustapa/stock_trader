@@ -755,6 +755,9 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           />
           <Chip size="small" variant="outlined" label={`Slip: ${String(form.slippage_bps ?? '').trim() || '0'}bps`} />
           <Chip size="small" variant="outlined" label={`RVOL: ${String(form.min_rvol ?? '').trim() || 'off'}`} />
+          {isFullSystemMode && (
+            <Chip size="small" variant="outlined" label={`Scan: ${safeNum(screenerConfig?.scan_interval_seconds, 300)}s`} />
+          )}
           {isCustomized && (
             <Chip
               id="chip-backtest-customized"
@@ -1014,6 +1017,13 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                     variant="outlined"
                     label={`News: ${selectedRun.params.include_news ? 'on' : 'off'}`}
                   />
+                  {selectedRun?.result?.meta?.screener_config_used?.scan_interval_seconds != null && (
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      label={`Scan: ${safeNum(selectedRun.result.meta.screener_config_used.scan_interval_seconds, 300)}s`}
+                    />
+                  )}
                   {Array.isArray(selectedRun.params.symbols) && selectedRun.params.symbols.length > 0 && (
                     <Tooltip title={selectedRun.params.symbols.join(', ')} arrow>
                       <Chip
