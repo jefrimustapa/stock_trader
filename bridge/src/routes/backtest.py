@@ -37,7 +37,7 @@ class BacktestRunRequest(BaseModel):
     to_date: str = Field(..., description="End NY trade date (YYYY-MM-DD)")
     source: str = Field("orders", description="Replay source: orders or candidates")
     trading_mode: str = Field("ALL", description="Trading mode filter: ALL, DAY, or SWING")
-    interval: str = Field("5m", description="K-line interval: 1m, 5m, 15m, or day")
+    interval: Optional[str] = Field(None, description="K-line interval: 1m, 5m, 15m, or day (omit in full_system DAY for live-like auto selection)")
     entry_start: Optional[str] = Field(None, description="Optional naive NY entry start (HH:MM:SS)")
     entry_cutoff: Optional[str] = Field(None, description="Optional naive NY entry cutoff (HH:MM:SS)")
     eod_cutoff: str = Field("15:50:00", description="DAY EOD cutoff time (HH:MM:SS NY)")
@@ -111,12 +111,19 @@ def start_backtest_run(
 ) -> Dict[str, Any]:
     """Queue an asynchronous read-only backtest run and return 202 with its run_id."""
     try:
+        # Preserve None for full_system so run_full_system_backtest resolves against effective live mode
+        # and populates meta.interval_fallback_reason accurately.
+        effective_req_interval = req.interval
+        if req.engine_mode != "full_system" and (
+            effective_req_interval is None or not str(effective_req_interval).strip()
+        ):
+            effective_req_interval = "day" if str(req.trading_mode or "").upper() == "SWING" else "5m"
         cfg = BacktestConfig(
             from_date=req.from_date,
             to_date=req.to_date,
             source=req.source,
             trading_mode=req.trading_mode,
-            interval=req.interval,
+            interval=effective_req_interval,
             entry_start=req.entry_start,
             entry_cutoff=req.entry_cutoff,
             eod_cutoff=req.eod_cutoff,
@@ -143,9 +150,9 @@ def start_backtest_run(
 
     try:
         store = _get_store_safe()
-        # Cross-check effective min_rvol <= max_rvol only for full_system (replay ignores max_rvol).
+        # Cross-check effective min_rvol <= max_rvol and >60d DAY Yahoo limit for full_system.
         if req.engine_mode == "full_system":
-            from ..backtest_simulator import load_active_screener_config
+            from ..backtest_simulator import load_active_screener_config, resolve_effective_base_interval
             from ..config import BridgeConfig
 
             sibling_screener = store.source_db_path.parent / "screener_config.sqlite"
@@ -155,6 +162,13 @@ def start_backtest_run(
                 else (BridgeConfig.SHARED_DATA_DIR / "screener_config.sqlite")
             )
             scr_cfg = load_active_screener_config(scr_db_path)
+            eff_mode_check = str(req.trading_mode or "ALL").strip().upper()
+            if eff_mode_check == "ALL":
+                eff_mode_check = str(scr_cfg.get("trading_mode") or "DAY").strip().upper()
+            # Pre-flight validation: fail closed with HTTP 422 on invalid DAY/day or >60d Yahoo intraday requests.
+            resolve_effective_base_interval(
+                eff_mode_check, req.data_provider, req.from_date, req.interval
+            )
             eff_min_rvol = float(req.min_rvol) if req.min_rvol is not None else float(scr_cfg.get("min_rvol") or 0.0)
             eff_max_rvol = float(req.max_rvol) if req.max_rvol is not None else scr_cfg.get("max_rvol")
             if eff_max_rvol is not None and eff_min_rvol > eff_max_rvol:

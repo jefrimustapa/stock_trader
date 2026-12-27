@@ -231,14 +231,14 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     setForm((prev) => {
       const nextMode = touched.has('trading_mode') ? prev.trading_mode : systemDefaults.trading_mode;
       const nextInterval = touched.has('trading_mode')
-        ? (nextMode === 'SWING' ? 'day' : '15m')
+        ? (nextMode === 'SWING' ? 'day' : '')
         : systemDefaults.interval;
       return {
         ...prev,
         trading_mode: nextMode,
         interval: nextInterval,
-        sl_pct: systemDefaults.sl_pct,
-        tp_pct: systemDefaults.tp_pct,
+        sl_pct: touched.has('sl_pct') ? prev.sl_pct : systemDefaults.sl_pct,
+        tp_pct: touched.has('tp_pct') ? prev.tp_pct : systemDefaults.tp_pct,
         min_rvol: touched.has('min_rvol') ? prev.min_rvol : systemDefaults.min_rvol,
         max_rvol: touched.has('max_rvol') ? prev.max_rvol : systemDefaults.max_rvol,
         min_price: touched.has('min_price') ? prev.min_price : systemDefaults.min_price,
@@ -246,7 +246,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         max_candidates_per_lane: touched.has('max_candidates_per_lane')
           ? prev.max_candidates_per_lane
           : systemDefaults.max_candidates_per_lane,
-        starting_equity: systemDefaults.starting_equity,
+        starting_equity: touched.has('starting_equity') ? prev.starting_equity : systemDefaults.starting_equity,
         mode_exit_enforcement_enabled: touched.has('mode_exit_enforcement_enabled')
           ? prev.mode_exit_enforcement_enabled
           : systemDefaults.mode_exit_enforcement_enabled,
@@ -470,7 +470,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     touchedFieldsRef.current.add(key);
     setForm((prev) => {
       if (key === 'trading_mode') {
-        const nextInterval = val === 'SWING' ? 'day' : '15m';
+        const nextInterval = val === 'SWING' ? 'day' : '';
         return { ...prev, trading_mode: val, interval: nextInterval };
       }
       return { ...prev, [key]: val };
@@ -1221,7 +1221,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             <Chip size="small" variant="outlined" label={`Source: ${form.source}`} />
           )}
           <Chip size="small" variant="outlined" label={`Mode: ${form.trading_mode}`} />
-          <Chip size="small" variant="outlined" label={`${form.interval}`} />
+          <Chip size="small" variant="outlined" label={isFullSystemMode ? (form.interval || 'auto') : (form.interval || '5m')} />
           <Chip size="small" variant="outlined" label={`SL: ${safeNum(form.sl_pct, null) !== null ? `${(safeNum(form.sl_pct, 0) * 100).toFixed(1)}%` : '—'}`} />
           <Chip size="small" variant="outlined" label={`TP: ${safeNum(form.tp_pct, null) !== null ? `${(safeNum(form.tp_pct, 0) * 100).toFixed(1)}%` : '—'}`} />
           <Chip
@@ -1390,7 +1390,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 <Chip size="small" variant="outlined" label={`Source: ${selectedRun.params.source || 'orders'}`} />
               )}
               <Chip size="small" variant="outlined" label={`Mode: ${selectedRun.params.trading_mode || '—'}`} />
-              <Chip size="small" variant="outlined" label={`Interval: ${selectedRun.params.interval || '—'}`} />
+              <Chip size="small" variant="outlined" label={`Interval: ${selectedRun.params.interval || selectedRun.result?.meta?.interval || 'auto'}`} />
               <Chip
                 size="small"
                 variant="outlined"

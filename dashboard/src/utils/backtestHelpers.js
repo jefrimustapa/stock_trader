@@ -51,8 +51,13 @@ export function buildBacktestPayload(form = {}) {
     return { payload: null, error: 'Trading mode must be ALL, DAY, or SWING.' };
   }
 
-  const interval = String(form.interval || (tradingMode === 'SWING' ? 'day' : '15m')).trim().toLowerCase();
-  if (!['1m', '5m', '15m', 'day'].includes(interval)) {
+  const rawInterval = String(form.interval ?? '').trim().toLowerCase();
+  const isFullSystemEarly = String(form.engine_mode || 'replay').trim().toLowerCase() === 'full_system';
+  const isAutoFullSystemDay = isFullSystemEarly && tradingMode !== 'SWING' && rawInterval === '';
+  const interval = isAutoFullSystemDay
+    ? null
+    : (rawInterval || (tradingMode === 'SWING' ? 'day' : (isFullSystemEarly ? null : '5m')));
+  if (interval !== null && !['1m', '5m', '15m', 'day'].includes(interval)) {
     return { payload: null, error: 'Interval must be 1m, 5m, 15m, or day.' };
   }
   if (tradingMode === 'DAY' && interval === 'day') {
@@ -416,10 +421,10 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
     }
   }
 
-  const defaultInterval = activeMode === 'SWING' ? 'day' : '15m';
+  const defaultInterval = activeMode === 'SWING' ? 'day' : '';
 
   const rawMinRvol = toFiniteNumber(screenerConfig?.min_rvol);
-  const liveMinRvol = rawMinRvol !== null && rawMinRvol > 0 ? String(rawMinRvol) : '';
+  const liveMinRvol = rawMinRvol !== null && rawMinRvol >= 0 ? String(rawMinRvol) : '';
 
   const rawMaxRvol = toFiniteNumber(screenerConfig?.max_rvol);
   const liveMaxRvol = rawMaxRvol !== null && rawMaxRvol >= 0.1 && rawMaxRvol <= 100 ? String(rawMaxRvol) : '';
@@ -445,7 +450,7 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
     : 0.04;
   const tpFraction = Number((slFraction * 2).toFixed(4));
 
-  const modeExitEnforcement = toBoolSetting(screenerConfig?.mode_exit_enforcement_enabled, false);
+  const modeExitEnforcement = toBoolSetting(screenerConfig?.mode_exit_enforcement_enabled, true);
   const allowScaleIn = toBoolSetting(screenerConfig?.allow_scale_in, true);
 
   const rawMaxBp = toFiniteNumber(screenerConfig?.max_buying_power);
