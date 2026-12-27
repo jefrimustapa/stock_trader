@@ -131,12 +131,14 @@ class BacktestKlineCache:
         cache_db_path: Path | str,
         fetcher: Optional[Callable[[str, str, str, str], Dict[str, Any]]] = None,
         quota_fn: Optional[Callable[[], Any]] = None,
-        max_new_fetches: int = 20,
+        max_new_fetches: Optional[int] = None,
         allow_fetch: bool = True,
         force_refresh: bool = False,
     ) -> None:
-        if isinstance(max_new_fetches, bool) or not isinstance(max_new_fetches, int) or max_new_fetches < 0:
-            raise ValueError(f"max_new_fetches must be a non-negative integer, got {max_new_fetches!r}")
+        if max_new_fetches is not None and (
+            isinstance(max_new_fetches, bool) or not isinstance(max_new_fetches, int) or max_new_fetches < 0
+        ):
+            raise ValueError(f"max_new_fetches must be None or a non-negative integer, got {max_new_fetches!r}")
         if not isinstance(force_refresh, bool):
             raise ValueError(f"force_refresh must be a boolean, got {force_refresh!r}")
         self.cache_db_path = Path(cache_db_path)
@@ -426,7 +428,7 @@ class BacktestKlineCache:
             self.cache_misses += 1
             return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
-        if self.new_fetches_used >= self.max_new_fetches:
+        if self.max_new_fetches is not None and self.new_fetches_used >= self.max_new_fetches:
             logger.warning(
                 "K-line fetch budget exhausted (%d/%d); skipping fetch for %s %s (%s..%s)",
                 self.new_fetches_used,

@@ -6,13 +6,12 @@ import logging
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..backtest_engine import BacktestConfig
 from ..backtest_store import (
     BacktestQueueFullError,
     BacktestStorageConfigError,
-    MAX_FETCH_LIMIT,
     get_backtest_store,
 )
 from ..security import authenticate_request
@@ -43,18 +42,66 @@ class BacktestRunRequest(BaseModel):
     entry_cutoff: Optional[str] = Field(None, description="Optional naive NY entry cutoff (HH:MM:SS)")
     eod_cutoff: str = Field("15:50:00", description="DAY EOD cutoff time (HH:MM:SS NY)")
     min_rvol: Optional[float] = Field(None, ge=0.0, description="Optional minimum rvol_15m filter")
+    max_rvol: Optional[float] = Field(None, ge=0.1, le=100.0, description="Optional maximum RVOL filter (0.1-100.0)")
+    min_price: Optional[float] = Field(None, ge=5.0, le=10_000.0, description="Optional minimum price filter ($5-$10000, Rule 4 floor)")
+    min_volume: Optional[float] = Field(None, ge=50_000.0, le=1_000_000_000.0, description="Optional minimum average daily volume filter (50k-1B)")
+    max_candidates_per_lane: Optional[int] = Field(None, ge=1, le=20, description="Optional dual-lane Stage 3 K-line cap per lane (1-20)")
     sl_pct: float = Field(0.02, gt=0.0, lt=1.0, description="Fallback stop-loss fraction (0 < x < 1)")
     tp_pct: float = Field(0.04, gt=0.0, lt=1.0, description="Fallback take-profit fraction (0 < x < 1)")
     slippage_bps: float = Field(0.0, ge=0.0, lt=10000.0, description="Conservative slippage in bps")
     default_quantity: int = Field(10, gt=0, description="Default shares for candidate replay")
     starting_equity: float = Field(10000.0, gt=0.0, description="Starting equity in USD")
+    mode_exit_enforcement_enabled: Optional[bool] = Field(
+        None,
+        description="Optional override for mode-specific exit rules (DAY 15:50 NY EOD close / SWING overnight hold)",
+    )
+    allow_scale_in: Optional[bool] = Field(
+        None,
+        description="Optional override allowing scale-in BUY signals on already held positions",
+    )
+    max_buying_power: Optional[float] = Field(
+        None,
+        ge=50.0,
+        le=100_000_000.0,
+        description="Optional effective capital ceiling override in USD ($50 - $100M)",
+    )
+    scan_interval_seconds: Optional[int] = Field(
+        None,
+        ge=60,
+        le=3600,
+        description="Optional intraday scan interval override in seconds (60-3600)",
+    )
     allow_fetch: bool = Field(False, description="Allow live OpenD K-line fetch on cache miss")
-    max_new_fetches: int = Field(20, ge=0, le=MAX_FETCH_LIMIT, description="Maximum new OpenD K-line fetches")
+    max_new_fetches: Optional[int] = Field(None, ge=0, description="Optional maximum new OpenD K-line fetches (None = unlimited)")
     engine_mode: Literal["replay", "full_system"] = Field("replay", description="Backtest engine mode: replay or full_system")
     data_provider: Literal["yahoo", "moomoo_subscribed"] = Field("yahoo", description="Full system K-line provider: yahoo or moomoo_subscribed")
     decision_engine: Literal["rule_based", "llm"] = Field("rule_based", description="Full system decision engine: rule_based or llm")
     include_news: bool = Field(False, description="Fetch point-in-time historical news (strict <= cutoff)")
     symbols: Optional[List[str]] = Field(None, max_length=20, description="Optional ticker list override (max 20)")
+
+    @field_validator(
+        "max_candidates_per_lane",
+        "max_new_fetches",
+        "scan_interval_seconds",
+        "max_buying_power",
+        "min_rvol",
+        "max_rvol",
+        "min_price",
+        "min_volume",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_nums(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            raise ValueError("Boolean values are not allowed for numeric fields")
+        return v
+
+    @field_validator("mode_exit_enforcement_enabled", "allow_scale_in", mode="before")
+    @classmethod
+    def _require_strict_bool(cls, v: Any) -> Any:
+        if v is not None and not isinstance(v, bool):
+            raise ValueError("Value must be a strict boolean (true/false) or null")
+        return v
 
 
 @router.post("/run", status_code=status.HTTP_202_ACCEPTED)
@@ -74,11 +121,19 @@ def start_backtest_run(
             entry_cutoff=req.entry_cutoff,
             eod_cutoff=req.eod_cutoff,
             min_rvol=req.min_rvol,
+            max_rvol=req.max_rvol,
+            min_price=req.min_price,
+            min_volume=req.min_volume,
+            max_candidates_per_lane=req.max_candidates_per_lane,
             sl_pct=req.sl_pct,
             tp_pct=req.tp_pct,
             slippage_bps=req.slippage_bps,
             default_quantity=req.default_quantity,
             starting_equity=req.starting_equity,
+            mode_exit_enforcement_enabled=req.mode_exit_enforcement_enabled,
+            allow_scale_in=req.allow_scale_in,
+            max_buying_power=req.max_buying_power,
+            scan_interval_seconds=req.scan_interval_seconds,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -88,6 +143,25 @@ def start_backtest_run(
 
     try:
         store = _get_store_safe()
+        # Cross-check effective min_rvol <= max_rvol only for full_system (replay ignores max_rvol).
+        if req.engine_mode == "full_system":
+            from ..backtest_simulator import load_active_screener_config
+            from ..config import BridgeConfig
+
+            sibling_screener = store.source_db_path.parent / "screener_config.sqlite"
+            scr_db_path = (
+                sibling_screener
+                if sibling_screener.exists()
+                else (BridgeConfig.SHARED_DATA_DIR / "screener_config.sqlite")
+            )
+            scr_cfg = load_active_screener_config(scr_db_path)
+            eff_min_rvol = float(req.min_rvol) if req.min_rvol is not None else float(scr_cfg.get("min_rvol") or 0.0)
+            eff_max_rvol = float(req.max_rvol) if req.max_rvol is not None else scr_cfg.get("max_rvol")
+            if eff_max_rvol is not None and eff_min_rvol > eff_max_rvol:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Effective min_rvol ({eff_min_rvol}) exceeds effective max_rvol ({eff_max_rvol})",
+                )
         return store.submit_run(
             config=cfg,
             allow_fetch=req.allow_fetch,

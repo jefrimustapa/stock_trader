@@ -42,8 +42,9 @@ logger = logging.getLogger(__name__)
 
 NY_TZ = ZoneInfo("America/New_York")
 
-MAX_FULL_SYSTEM_SYMBOLS = 20
+MAX_FULL_SYSTEM_SYMBOLS = 20  # Cap for explicit ticker overrides in resolve_universe()
 MAX_BROAD_POOL_SYMBOLS = 200
+MAX_OPEN_LOTS_PER_SYMBOL = 3
 
 DEFAULT_UNIVERSE = [
     "US.NVDA",
@@ -124,9 +125,11 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
         "min_rvol": 0.0,
         "max_rvol": None,
         "min_volume": 0.0,
+        "max_candidates_per_lane": 5,
         "max_buying_power": None,
         "scan_interval_seconds": 300,
-        "allow_scale_in": False,
+        "mode_exit_enforcement_enabled": False,
+        "allow_scale_in": True,
         "risk_per_trade_pct": 0.02,
     }
     path = Path(source_db_path)
@@ -162,22 +165,46 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
                     scan_interval = max(60, min(3600, int(float_scan))) if math.isfinite(float_scan) else 300
                 except (TypeError, ValueError, OverflowError):
                     scan_interval = 300
+            raw_mode_exit = d.get("mode_exit_enforcement_enabled")
+            if raw_mode_exit is None:
+                mode_exit_enforcement = False
+            elif isinstance(raw_mode_exit, bool):
+                mode_exit_enforcement = raw_mode_exit
+            elif isinstance(raw_mode_exit, (int, float)):
+                mode_exit_enforcement = math.isfinite(float(raw_mode_exit)) and float(raw_mode_exit) != 0.0
+            else:
+                mode_exit_enforcement = str(raw_mode_exit).strip().lower() in ("1", "1.0", "true", "yes")
             raw_scale = d.get("allow_scale_in")
-            if isinstance(raw_scale, bool):
+            if raw_scale is None:
+                allow_scale_in = True
+            elif isinstance(raw_scale, bool):
                 allow_scale_in = raw_scale
             elif isinstance(raw_scale, (int, float)):
-                allow_scale_in = math.isfinite(float(raw_scale)) and float(raw_scale) == 1.0
+                allow_scale_in = math.isfinite(float(raw_scale)) and float(raw_scale) != 0.0
             else:
-                allow_scale_in = str(raw_scale or "0").strip().lower() in ("1", "1.0", "true", "yes")
+                allow_scale_in = str(raw_scale).strip().lower() in ("1", "1.0", "true", "yes")
+            raw_lane = d.get("max_candidates_per_lane")
+            if raw_lane is None or isinstance(raw_lane, bool):
+                max_candidates_per_lane = 5
+            else:
+                try:
+                    float_lane = float(raw_lane)
+                    max_candidates_per_lane = (
+                        max(1, min(20, int(float_lane))) if math.isfinite(float_lane) else 5
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    max_candidates_per_lane = 5
             return {
                 "trading_mode": mode,
-                "min_price": max(1.0, min_price),
-                "max_price": max(min_price, max_price) if max_price > 0 else 500.0,
+                "min_price": max(5.0, min_price),
+                "max_price": max(max(5.0, min_price), max_price) if max_price > 0 else max(500.0, min_price),
                 "min_rvol": max(0.0, min_rvol),
                 "max_rvol": max_rvol,
                 "min_volume": max(0.0, min_volume),
+                "max_candidates_per_lane": max_candidates_per_lane,
                 "max_buying_power": max_buying_power,
                 "scan_interval_seconds": scan_interval,
+                "mode_exit_enforcement_enabled": mode_exit_enforcement,
                 "allow_scale_in": allow_scale_in,
                 "risk_per_trade_pct": 0.02,
             }
@@ -263,16 +290,33 @@ def screen_broad_universe_l0(
     min_price: float,
     max_price: float,
     min_rvol: float = 0.0,
+    max_rvol: Optional[float] = None,
     min_volume: float = 0.0,
-    top_n: int = MAX_FULL_SYSTEM_SYMBOLS,
+    max_candidates_per_lane: int = 5,
+    trading_mode: str = "DAY",
+    top_n: Optional[int] = None,
 ) -> Tuple[List[str], Dict[str, int]]:
     """
     Stage 1-3 broad L0 screen using ONLY daily bars strictly BEFORE `as_of_date`.
-    Returns (selected_symbols, funnel_counts) with zero future bar leakage.
+    Splits passing candidates into dual lanes (MOMENTUM + SETUP), taking up to
+    `max_candidates_per_lane` per lane and deduplicating in mode priority order.
     """
+    if max_rvol is not None and (isinstance(max_rvol, bool) or not _is_valid_num(max_rvol)):
+        raise ValueError(f"max_rvol must be None or a finite number, got {max_rvol!r}")
+    if (
+        isinstance(max_candidates_per_lane, bool)
+        or not isinstance(max_candidates_per_lane, int)
+        or max_candidates_per_lane < 1
+        or max_candidates_per_lane > 20
+    ):
+        raise ValueError(
+            f"max_candidates_per_lane must be an integer in [1, 20], got {max_candidates_per_lane!r}"
+        )
     pool_size = len(daily_by_symbol)
     quality_passed = 0
-    scored: List[Tuple[float, str]] = []
+    eff_min_p = max(5.0, float(min_price))
+    momentum_scored: List[Tuple[float, str]] = []
+    setup_scored: List[Tuple[float, str]] = []
 
     def _safe_pos_float(val: Any, fallback: float) -> float:
         try:
@@ -296,7 +340,7 @@ def screen_broad_universe_l0(
             price = float(last.get("close") or 0.0)
         except (TypeError, ValueError):
             continue
-        if not math.isfinite(price) or price < min_price or price > max_price:
+        if not math.isfinite(price) or price < eff_min_p or price > max_price:
             continue
         quality_passed += 1
         vols = [_safe_pos_float(b.get("volume"), 0.0) for b in pre]
@@ -308,6 +352,8 @@ def screen_broad_universe_l0(
         rvol = (last_vol / adv) if adv > 0 else 1.0
         if min_rvol > 0 and rvol < min_rvol:
             continue
+        if max_rvol is not None and rvol > max_rvol:
+            continue
         prev_close = _safe_pos_float(pre[-2].get("close"), price) if len(pre) >= 2 else price
         if prev_close <= 0:
             prev_close = price
@@ -316,15 +362,36 @@ def screen_broad_universe_l0(
         high_p = _safe_pos_float(last.get("high"), price) or price
         low_p = _safe_pos_float(last.get("low"), price) or price
         range_pct = ((high_p - low_p) / open_p) * 100.0 if open_p > 0 else 0.0
-        # Rank by RVOL + daily range + absolute momentum (mirrors Stage 3 Dual-Lane)
-        rank_score = (min(rvol, 5.0) * 1.5) + (min(range_pct, 20.0) * 0.4) + (min(chg_pct, 20.0) * 0.3)
-        scored.append((rank_score, sym))
+        mom_score = (min(rvol, 5.0) * 1.5) + (min(chg_pct, 20.0) * 0.5)
+        setup_score = (min(range_pct, 20.0) * 0.6) + (min(rvol, 5.0) * 1.0)
+        momentum_scored.append((mom_score, sym))
+        setup_scored.append((setup_score, sym))
 
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    selected = [sym for _, sym in scored[:max(1, top_n)]]
+    momentum_scored.sort(key=lambda item: (-item[0], item[1]))
+    setup_scored.sort(key=lambda item: (-item[0], item[1]))
+
+    lane_cap = max(1, min(20, int(max_candidates_per_lane)))
+    top_momentum = [sym for _, sym in momentum_scored[:lane_cap]]
+    top_setup = [sym for _, sym in setup_scored[:lane_cap]]
+
+    mode_upper = str(trading_mode or "DAY").strip().upper()
+    ordered_lanes = (top_setup, top_momentum) if mode_upper == "SWING" else (top_momentum, top_setup)
+
+    selected: List[str] = []
+    seen = set()
+    for bucket in ordered_lanes:
+        for sym in bucket:
+            if sym not in seen:
+                seen.add(sym)
+                selected.append(sym)
+    if top_n is not None:
+        selected = selected[:max(1, int(top_n))]
     return selected, {
         "pool_size": pool_size,
         "stage2_quality_passed": quality_passed,
+        "max_candidates_per_lane": lane_cap,
+        "momentum_lane_count": len(top_momentum),
+        "setup_lane_count": len(top_setup),
         "stage4_kline_selected": len(selected),
     }
 
@@ -604,12 +671,73 @@ def run_full_system_backtest(
     trade_dates = _iter_weekdays(config.from_date, config.to_date)
 
     eff_min_rvol = float(config.min_rvol) if config.min_rvol is not None else float(screener_cfg["min_rvol"])
-    eff_max_rvol = screener_cfg.get("max_rvol")
-    eff_min_volume = float(screener_cfg.get("min_volume") or 0.0)
-    eff_max_buying_power = screener_cfg.get("max_buying_power")
-    scan_interval_seconds = int(screener_cfg.get("scan_interval_seconds") or 300)
-    eff_min_price = max(5.0, float(screener_cfg["min_price"]))  # Rule 4 penny stock floor for BUY
-    eff_max_price = float(screener_cfg["max_price"])
+    eff_max_rvol = (
+        float(config.max_rvol)
+        if config.max_rvol is not None
+        else screener_cfg.get("max_rvol")
+    )
+    if eff_max_rvol is not None and eff_min_rvol > eff_max_rvol:
+        raise ValueError(
+            f"Effective min_rvol ({eff_min_rvol}) exceeds effective max_rvol ({eff_max_rvol})"
+        )
+    eff_min_volume = (
+        float(config.min_volume)
+        if config.min_volume is not None
+        else float(screener_cfg.get("min_volume") or 0.0)
+    )
+    eff_max_candidates_per_lane = (
+        int(config.max_candidates_per_lane)
+        if config.max_candidates_per_lane is not None
+        else int(screener_cfg.get("max_candidates_per_lane") or 5)
+    )
+    eff_max_buying_power = (
+        float(config.max_buying_power)
+        if config.max_buying_power is not None
+        else screener_cfg.get("max_buying_power")
+    )
+    scan_interval_seconds = (
+        int(config.scan_interval_seconds)
+        if config.scan_interval_seconds is not None
+        else int(screener_cfg.get("scan_interval_seconds") or 300)
+    )
+    eff_mode_exit_enforcement = (
+        bool(config.mode_exit_enforcement_enabled)
+        if config.mode_exit_enforcement_enabled is not None
+        else bool(screener_cfg.get("mode_exit_enforcement_enabled", False))
+    )
+    eff_allow_scale_in = (
+        bool(config.allow_scale_in)
+        if config.allow_scale_in is not None
+        else bool(screener_cfg.get("allow_scale_in", True))
+    )
+    eff_min_price = max(
+        5.0,
+        float(config.min_price) if config.min_price is not None else float(screener_cfg["min_price"]),
+    )  # Rule 4 penny stock floor for BUY
+    raw_max_price = float(screener_cfg["max_price"])
+    if eff_min_price > raw_max_price:
+        if config.min_price is not None:
+            eff_max_price = 10_000.0
+        else:
+            raise ValueError(
+                f"Effective min_price ({eff_min_price}) exceeds screener max_price ({raw_max_price})"
+            )
+    else:
+        eff_max_price = raw_max_price
+    screener_cfg_used = {
+        **screener_cfg,
+        "trading_mode": effective_mode,
+        "min_price": eff_min_price,
+        "max_price": eff_max_price,
+        "min_volume": eff_min_volume,
+        "min_rvol": eff_min_rvol,
+        "max_rvol": eff_max_rvol,
+        "max_candidates_per_lane": eff_max_candidates_per_lane,
+        "max_buying_power": eff_max_buying_power,
+        "scan_interval_seconds": scan_interval_seconds,
+        "mode_exit_enforcement_enabled": eff_mode_exit_enforcement,
+        "allow_scale_in": eff_allow_scale_in,
+    }
     win_start, win_cutoff = config.effective_window(effective_mode)
 
     # 2-Stage Broad L0 Funnel when user omits explicit tickers (both Yahoo and Moomoo)
@@ -639,8 +767,10 @@ def run_full_system_backtest(
             min_price=eff_min_price,
             max_price=eff_max_price,
             min_rvol=eff_min_rvol,
+            max_rvol=eff_max_rvol,
             min_volume=eff_min_volume,
-            top_n=MAX_FULL_SYSTEM_SYMBOLS,
+            max_candidates_per_lane=eff_max_candidates_per_lane,
+            trading_mode=effective_mode,
         )
         fallback_used = not bool(selected)
         universe = selected if selected else resolve_universe(None)
@@ -674,7 +804,7 @@ def run_full_system_backtest(
     max_dropped_news_by_day_sym: Dict[Tuple[str, str], int] = {}
     llm_calls_used = 0
     equity_state = float(config.starting_equity)
-    open_positions: Dict[str, Dict[str, Any]] = {}
+    open_positions: Dict[str, List[Dict[str, Any]]] = {}
     last_exit_dt: Dict[str, datetime] = {}
     last_seen_bar: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 
@@ -760,7 +890,11 @@ def run_full_system_backtest(
         return _score_rule_based(indicators, news_items, eff_min_rvol)
 
     def _free_cash() -> float:
-        allocated = sum(float(p["entry_fill"]) * int(p["qty"]) for p in open_positions.values())
+        allocated = sum(
+            float(p["entry_fill"]) * int(p["qty"])
+            for lots in open_positions.values()
+            for p in lots
+        )
         cap = min(equity_state, float(eff_max_buying_power)) if eff_max_buying_power is not None and eff_max_buying_power > 0 else equity_state
         return max(0.0, cap - allocated)
 
@@ -955,39 +1089,45 @@ def run_full_system_backtest(
                     if bar is None:
                         continue
                     last_seen_bar[sym] = (t, bar)
-                    pos = open_positions[sym]
                     bar_open = float(bar["open"])
                     bar_high = float(bar["high"])
                     bar_low = float(bar["low"])
-                    exit_tuple: Optional[Tuple[float, str]] = None
-                    if effective_mode == "DAY" and t_tod >= config.eod_cutoff:
-                        exit_tuple = (bar_open, "EOD_CUTOFF")
+                    remaining_lots: List[Dict[str, Any]] = []
+                    for pos in open_positions[sym]:
+                        exit_tuple: Optional[Tuple[float, str]] = None
+                        if eff_mode_exit_enforcement and effective_mode == "DAY" and t_tod >= config.eod_cutoff:
+                            exit_tuple = (bar_open, "EOD_CUTOFF")
+                        else:
+                            pos["mfe"] = max(float(pos["mfe"]), bar_high - float(pos["entry_fill"]))
+                            pos["mae"] = min(float(pos["mae"]), bar_low - float(pos["entry_fill"]))
+                            if bar_low <= float(pos["sl_price"]):
+                                exit_tuple = (min(bar_open, float(pos["sl_price"])), "STOP_LOSS")
+                            elif bar_high >= float(pos["tp_price"]):
+                                exit_tuple = (float(pos["tp_price"]), "TAKE_PROFIT")
+                        if exit_tuple is not None:
+                            raw_exit, exit_reason = exit_tuple
+                            trade, net_pnl = _close_sim_position(pos, raw_exit, t, exit_reason, config, effective_mode)
+                            equity_state = max(0.0, round(equity_state + net_pnl, 2))
+                            trades.append(trade)
+                            last_exit_dt[sym] = t
+                            decision_log.append({
+                                "ny_date": ny_date,
+                                "sim_time": t_iso,
+                                "symbol": sym,
+                                "stage": "EXIT",
+                                "decision": "SELL",
+                                "reason": f"Closed ({exit_reason})",
+                                "exit_reason": exit_reason,
+                                "net_pnl": net_pnl,
+                                "news_used": 0,
+                                "news_dropped_future": 0,
+                            })
+                        else:
+                            remaining_lots.append(pos)
+                    if remaining_lots:
+                        open_positions[sym] = remaining_lots
                     else:
-                        pos["mfe"] = max(float(pos["mfe"]), bar_high - float(pos["entry_fill"]))
-                        pos["mae"] = min(float(pos["mae"]), bar_low - float(pos["entry_fill"]))
-                        if bar_low <= float(pos["sl_price"]):
-                            exit_tuple = (min(bar_open, float(pos["sl_price"])), "STOP_LOSS")
-                        elif bar_high >= float(pos["tp_price"]):
-                            exit_tuple = (float(pos["tp_price"]), "TAKE_PROFIT")
-                    if exit_tuple is not None:
-                        raw_exit, exit_reason = exit_tuple
-                        trade, net_pnl = _close_sim_position(pos, raw_exit, t, exit_reason, config, effective_mode)
-                        equity_state = max(0.0, round(equity_state + net_pnl, 2))
-                        trades.append(trade)
                         del open_positions[sym]
-                        last_exit_dt[sym] = t
-                        decision_log.append({
-                            "ny_date": ny_date,
-                            "sim_time": t_iso,
-                            "symbol": sym,
-                            "stage": "EXIT",
-                            "decision": "SELL",
-                            "reason": f"Closed ({exit_reason})",
-                            "exit_reason": exit_reason,
-                            "net_pnl": net_pnl,
-                            "news_used": 0,
-                            "news_dropped_future": 0,
-                        })
 
                 # Step B: Entry scan within Rule 6 window, throttled by live scan_interval_seconds.
                 if t_tod < win_start or t_tod >= win_cutoff:
@@ -1011,7 +1151,8 @@ def run_full_system_backtest(
                     pre_bars = day_bars_by_sym[sym][: cursor_by_sym[sym]]
                     if not pre_bars:
                         continue
-                    if sym in open_positions:
+                    existing_lots = open_positions.get(sym, [])
+                    if existing_lots and (not eff_allow_scale_in or len(existing_lots) >= MAX_OPEN_LOTS_PER_SYMBOL):
                         continue
                     prev_exit = last_exit_dt.get(sym)
                     if prev_exit is not None and cooldown_minutes > 0:
@@ -1074,7 +1215,8 @@ def run_full_system_backtest(
                         )
                         continue
 
-                    open_positions[sym] = {
+                    is_scale_in = bool(existing_lots)
+                    new_lot = {
                         "ref_id": _make_unique_ref_id(ny_date, sym, t, used_refs),
                         "cycle_id": f"sim-{ny_date}",
                         "symbol": sym,
@@ -1087,43 +1229,49 @@ def run_full_system_backtest(
                         "mfe": 0.0,
                         "mae": 0.0,
                     }
+                    open_positions.setdefault(sym, []).append(new_lot)
+                    total_qty = sum(int(p["qty"]) for p in open_positions[sym])
                     decision_log.append({
                         "ny_date": ny_date,
                         "sim_time": t_iso,
                         "symbol": sym,
-                        "stage": "L0-L4",
+                        "stage": "SCALE_IN" if is_scale_in else "L0-L4",
                         "decision": "BUY",
                         "confidence": confidence,
-                        "reason": rationale,
+                        "reason": (
+                            f"Scale-in +{qty} shares (lot {len(open_positions[sym])}/{MAX_OPEN_LOTS_PER_SYMBOL}, total {total_qty}) — {rationale}"
+                            if is_scale_in
+                            else rationale
+                        ),
                         "news_used": len(news_items),
                         "news_dropped_future": dropped_future,
                     })
 
             # End-of-day close for DAY mode using each open symbol's last bar on ny_date.
-            if effective_mode == "DAY":
+            if eff_mode_exit_enforcement and effective_mode == "DAY":
                 for sym in list(open_positions.keys()):
                     d_bars = day_bars_by_sym.get(sym, [])
                     fallback = d_bars[-1] if d_bars else last_seen_bar.get(sym)
                     if fallback is None:
                         continue
                     exit_dt_ny, last_bar = fallback
-                    pos = open_positions.pop(sym)
-                    trade, net_pnl = _close_sim_position(pos, float(last_bar["close"]), exit_dt_ny, "EOD_LAST_BAR", config, effective_mode)
-                    equity_state = max(0.0, round(equity_state + net_pnl, 2))
-                    trades.append(trade)
-                    last_exit_dt[sym] = exit_dt_ny
-                    decision_log.append({
-                        "ny_date": ny_date,
-                        "sim_time": exit_dt_ny.isoformat(),
-                        "symbol": sym,
-                        "stage": "EXIT",
-                        "decision": "SELL",
-                        "reason": "Closed (EOD_LAST_BAR)",
-                        "exit_reason": "EOD_LAST_BAR",
-                        "net_pnl": net_pnl,
-                        "news_used": 0,
-                        "news_dropped_future": 0,
-                    })
+                    for pos in open_positions.pop(sym):
+                        trade, net_pnl = _close_sim_position(pos, float(last_bar["close"]), exit_dt_ny, "EOD_LAST_BAR", config, effective_mode)
+                        equity_state = max(0.0, round(equity_state + net_pnl, 2))
+                        trades.append(trade)
+                        last_exit_dt[sym] = exit_dt_ny
+                        decision_log.append({
+                            "ny_date": ny_date,
+                            "sim_time": exit_dt_ny.isoformat(),
+                            "symbol": sym,
+                            "stage": "EXIT",
+                            "decision": "SELL",
+                            "reason": "Closed (EOD_LAST_BAR)",
+                            "exit_reason": "EOD_LAST_BAR",
+                            "net_pnl": net_pnl,
+                            "news_used": 0,
+                            "news_dropped_future": 0,
+                        })
 
         # Close any carried SWING positions at the final available bar <= to_date.
         for sym in list(open_positions.keys()):
@@ -1131,22 +1279,22 @@ def run_full_system_backtest(
             if fallback is None:
                 continue
             exit_dt_ny, last_bar = fallback
-            pos = open_positions.pop(sym)
-            trade, net_pnl = _close_sim_position(pos, float(last_bar["close"]), exit_dt_ny, "MARK_TO_MARKET", config, effective_mode)
-            equity_state = max(0.0, round(equity_state + net_pnl, 2))
-            trades.append(trade)
-            decision_log.append({
-                "ny_date": exit_dt_ny.strftime("%Y-%m-%d"),
-                "sim_time": exit_dt_ny.isoformat(),
-                "symbol": sym,
-                "stage": "EXIT",
-                "decision": "SELL",
-                "reason": "Closed (MARK_TO_MARKET)",
-                "exit_reason": "MARK_TO_MARKET",
-                "net_pnl": net_pnl,
-                "news_used": 0,
-                "news_dropped_future": 0,
-            })
+            for pos in open_positions.pop(sym):
+                trade, net_pnl = _close_sim_position(pos, float(last_bar["close"]), exit_dt_ny, "MARK_TO_MARKET", config, effective_mode)
+                equity_state = max(0.0, round(equity_state + net_pnl, 2))
+                trades.append(trade)
+                decision_log.append({
+                    "ny_date": exit_dt_ny.strftime("%Y-%m-%d"),
+                    "sim_time": exit_dt_ny.isoformat(),
+                    "symbol": sym,
+                    "stage": "EXIT",
+                    "decision": "SELL",
+                    "reason": "Closed (MARK_TO_MARKET)",
+                    "exit_reason": "MARK_TO_MARKET",
+                    "net_pnl": net_pnl,
+                    "news_used": 0,
+                    "news_dropped_future": 0,
+                })
 
     total_used_news = len(seen_used_news)
     total_dropped_future_news = sum(max_dropped_news_by_day_sym.values())
@@ -1168,7 +1316,11 @@ def run_full_system_backtest(
             "symbols_scanned": universe,
             "l0_funnel": l0_funnel,
             "llm_calls_used": llm_calls_used,
-            "screener_config_used": screener_cfg,
+            "mode_exit_enforcement_enabled": eff_mode_exit_enforcement,
+            "allow_scale_in": eff_allow_scale_in,
+            "max_buying_power": eff_max_buying_power,
+            "scan_interval_seconds": scan_interval_seconds,
+            "screener_config_used": screener_cfg_used,
         },
         "summary": summary,
         "cache": cache.stats(),

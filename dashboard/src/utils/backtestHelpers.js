@@ -4,7 +4,6 @@
  */
 
 export const MAX_DATE_RANGE_DAYS = 90;
-export const MAX_FETCH_LIMIT = 50;
 
 function toFiniteNumber(value) {
   if (typeof value !== 'number' && typeof value !== 'string') return null;
@@ -75,8 +74,10 @@ export function buildBacktestPayload(form = {}) {
     return { payload: null, error: 'Slippage (bps) must be in [0, 10000).' };
   }
 
+  const isBlank = (v) => v === '' || v === null || v === undefined || (typeof v === 'string' && !v.trim());
+
   let minRvol = null;
-  if (form.min_rvol !== '' && form.min_rvol !== null && form.min_rvol !== undefined) {
+  if (!isBlank(form.min_rvol)) {
     const parsedRvol = toFiniteNumber(form.min_rvol);
     if (parsedRvol === null || parsedRvol < 0) {
       return { payload: null, error: 'Min RVOL must be a non-negative number.' };
@@ -84,14 +85,67 @@ export function buildBacktestPayload(form = {}) {
     minRvol = parsedRvol;
   }
 
-  const maxNewFetchesRaw = toFiniteNumber(form.max_new_fetches ?? 20);
-  if (
-    maxNewFetchesRaw === null ||
-    !Number.isInteger(maxNewFetchesRaw) ||
-    maxNewFetchesRaw < 0 ||
-    maxNewFetchesRaw > MAX_FETCH_LIMIT
-  ) {
-    return { payload: null, error: `Max fetches must be an integer in [0, ${MAX_FETCH_LIMIT}].` };
+  let maxRvol = null;
+  if (!isBlank(form.max_rvol)) {
+    if (typeof form.max_rvol === 'boolean') {
+      return { payload: null, error: 'Max RVOL must be a number.' };
+    }
+    const parsedMaxRvol = toFiniteNumber(form.max_rvol);
+    if (parsedMaxRvol === null || parsedMaxRvol < 0.1 || parsedMaxRvol > 100) {
+      return { payload: null, error: 'Max RVOL must be between 0.1 and 100.' };
+    }
+    maxRvol = parsedMaxRvol;
+  }
+  if (minRvol !== null && maxRvol !== null && minRvol > maxRvol) {
+    return { payload: null, error: 'Min RVOL must be less than or equal to Max RVOL.' };
+  }
+
+  let minPrice = null;
+  if (!isBlank(form.min_price)) {
+    if (typeof form.min_price === 'boolean') {
+      return { payload: null, error: 'Min price must be a number.' };
+    }
+    const parsedMinPrice = toFiniteNumber(form.min_price);
+    if (parsedMinPrice === null || parsedMinPrice < 5 || parsedMinPrice > 10000) {
+      return { payload: null, error: 'Min price must be between $5.00 and $10,000.00 (Rule 4 floor).' };
+    }
+    minPrice = parsedMinPrice;
+  }
+
+  let minVolume = null;
+  if (!isBlank(form.min_volume)) {
+    if (typeof form.min_volume === 'boolean') {
+      return { payload: null, error: 'Min volume must be a number.' };
+    }
+    const parsedMinVol = toFiniteNumber(form.min_volume);
+    if (parsedMinVol === null || parsedMinVol < 50000 || parsedMinVol > 1000000000) {
+      return { payload: null, error: 'Min volume must be between 50,000 and 1,000,000,000.' };
+    }
+    minVolume = parsedMinVol;
+  }
+
+  let maxCandidatesPerLane = null;
+  if (!isBlank(form.max_candidates_per_lane)) {
+    if (typeof form.max_candidates_per_lane === 'boolean') {
+      return { payload: null, error: 'Max candidates per lane must be an integer.' };
+    }
+    const parsedLane = toFiniteNumber(form.max_candidates_per_lane);
+    if (parsedLane === null || !Number.isInteger(parsedLane) || parsedLane < 1 || parsedLane > 20) {
+      return { payload: null, error: 'Max candidates per lane must be an integer between 1 and 20.' };
+    }
+    maxCandidatesPerLane = parsedLane;
+  }
+
+  let maxNewFetches = null;
+  if (!isBlank(form.max_new_fetches)) {
+    if (typeof form.max_new_fetches === 'boolean') {
+      return { payload: null, error: 'Max fetches must be an integer.' };
+    }
+    const maxNewFetchesRaw = toFiniteNumber(form.max_new_fetches);
+    if (maxNewFetchesRaw === null || !Number.isInteger(maxNewFetchesRaw) || maxNewFetchesRaw < 0) {
+      return { payload: null, error: 'Max fetches must be a non-negative integer.' };
+    }
+    maxNewFetches = maxNewFetchesRaw;
   }
 
   const defaultQtyRaw = toFiniteNumber(form.default_quantity ?? 10);
@@ -102,6 +156,46 @@ export function buildBacktestPayload(form = {}) {
   const startingEquity = toFiniteNumber(form.starting_equity ?? 10000);
   if (startingEquity === null || startingEquity <= 0) {
     return { payload: null, error: 'Starting equity must be positive.' };
+  }
+
+  let modeExitEnforcement = null;
+  if (form.mode_exit_enforcement_enabled !== null && form.mode_exit_enforcement_enabled !== undefined) {
+    if (typeof form.mode_exit_enforcement_enabled !== 'boolean') {
+      return { payload: null, error: 'Mode-specific exit rules must be a boolean.' };
+    }
+    modeExitEnforcement = form.mode_exit_enforcement_enabled;
+  }
+
+  let allowScaleIn = null;
+  if (form.allow_scale_in !== null && form.allow_scale_in !== undefined) {
+    if (typeof form.allow_scale_in !== 'boolean') {
+      return { payload: null, error: 'Allow scale-in must be a boolean.' };
+    }
+    allowScaleIn = form.allow_scale_in;
+  }
+
+  let maxBuyingPower = null;
+  if (!isBlank(form.max_buying_power)) {
+    if (typeof form.max_buying_power === 'boolean') {
+      return { payload: null, error: 'Maximum capital ceiling must be a number.' };
+    }
+    const parsedBp = toFiniteNumber(form.max_buying_power);
+    if (parsedBp === null || parsedBp < 50 || parsedBp > 100000000) {
+      return { payload: null, error: 'Maximum capital ceiling must be between $50 and $100,000,000.' };
+    }
+    maxBuyingPower = parsedBp;
+  }
+
+  let scanIntervalSeconds = null;
+  if (!isBlank(form.scan_interval_seconds)) {
+    if (typeof form.scan_interval_seconds === 'boolean') {
+      return { payload: null, error: 'Scan interval must be an integer.' };
+    }
+    const parsedScan = toFiniteNumber(form.scan_interval_seconds);
+    if (parsedScan === null || !Number.isInteger(parsedScan) || parsedScan < 60 || parsedScan > 3600) {
+      return { payload: null, error: 'Scan interval must be an integer between 60 and 3600 seconds.' };
+    }
+    scanIntervalSeconds = parsedScan;
   }
 
   const engineMode = String(form.engine_mode || 'replay').trim().toLowerCase();
@@ -152,13 +246,21 @@ export function buildBacktestPayload(form = {}) {
       interval,
       eod_cutoff: String(form.eod_cutoff || '15:50:00').trim() || '15:50:00',
       min_rvol: minRvol,
+      max_rvol: maxRvol,
+      min_price: minPrice,
+      min_volume: minVolume,
+      max_candidates_per_lane: maxCandidatesPerLane,
       sl_pct: slPct,
       tp_pct: tpPct,
       slippage_bps: slippageBps,
       default_quantity: defaultQtyRaw,
       starting_equity: startingEquity,
+      mode_exit_enforcement_enabled: modeExitEnforcement,
+      allow_scale_in: allowScaleIn,
+      max_buying_power: maxBuyingPower,
+      scan_interval_seconds: scanIntervalSeconds,
       allow_fetch: engineMode === 'full_system' && dataProvider === 'yahoo' ? true : Boolean(form.allow_fetch),
-      max_new_fetches: maxNewFetchesRaw,
+      max_new_fetches: maxNewFetches,
     },
   };
 }
@@ -248,11 +350,46 @@ const OVERRIDE_KEYS = [
   'sl_pct',
   'tp_pct',
   'min_rvol',
+  'max_rvol',
+  'min_price',
+  'min_volume',
+  'max_candidates_per_lane',
   'slippage_bps',
   'default_quantity',
   'starting_equity',
-  'max_new_fetches',
+  'mode_exit_enforcement_enabled',
+  'allow_scale_in',
+  'max_buying_power',
+  'scan_interval_seconds',
 ];
+
+const BOOL_OVERRIDE_KEYS = new Set(['mode_exit_enforcement_enabled', 'allow_scale_in']);
+const NUMERIC_OVERRIDE_KEYS = new Set([
+  'sl_pct',
+  'tp_pct',
+  'min_rvol',
+  'max_rvol',
+  'min_price',
+  'min_volume',
+  'max_candidates_per_lane',
+  'starting_equity',
+  'max_buying_power',
+  'scan_interval_seconds',
+]);
+
+function toBoolSetting(value, fallback) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return fallback;
+    return value !== 0;
+  }
+  if (typeof value === 'string') {
+    const norm = value.trim().toLowerCase();
+    if (['1', '1.0', 'true', 'yes'].includes(norm)) return true;
+    if (['0', '0.0', 'false', 'no'].includes(norm)) return false;
+  }
+  return fallback;
+}
 
 /**
  * Resolves default Backtest Replay parameters from the active system context.
@@ -284,11 +421,42 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
   const rawMinRvol = toFiniteNumber(screenerConfig?.min_rvol);
   const liveMinRvol = rawMinRvol !== null && rawMinRvol > 0 ? String(rawMinRvol) : '';
 
+  const rawMaxRvol = toFiniteNumber(screenerConfig?.max_rvol);
+  const liveMaxRvol = rawMaxRvol !== null && rawMaxRvol >= 0.1 && rawMaxRvol <= 100 ? String(rawMaxRvol) : '';
+
+  const rawMinPrice = toFiniteNumber(screenerConfig?.min_price);
+  const liveMinPrice = rawMinPrice !== null && rawMinPrice > 0
+    ? String(Math.min(10000, Math.max(5, rawMinPrice)))
+    : '10';
+
+  const rawMinVolume = toFiniteNumber(screenerConfig?.min_volume);
+  const liveMinVolume = rawMinVolume !== null && rawMinVolume >= 50000 && rawMinVolume <= 1000000000
+    ? String(Math.round(rawMinVolume))
+    : '1000000';
+
+  const rawMaxLane = toFiniteNumber(screenerConfig?.max_candidates_per_lane);
+  const liveMaxLane = rawMaxLane !== null && rawMaxLane >= 1 && rawMaxLane <= 20
+    ? String(Math.round(rawMaxLane))
+    : '5';
+
   const rawSlPct = toFiniteNumber(statusData?.bridge?.day_mode_max_sl_pct);
   const slFraction = rawSlPct !== null && rawSlPct > 0 && rawSlPct <= 20
     ? Number((rawSlPct / 100).toFixed(4))
     : 0.04;
   const tpFraction = Number((slFraction * 2).toFixed(4));
+
+  const modeExitEnforcement = toBoolSetting(screenerConfig?.mode_exit_enforcement_enabled, false);
+  const allowScaleIn = toBoolSetting(screenerConfig?.allow_scale_in, true);
+
+  const rawMaxBp = toFiniteNumber(screenerConfig?.max_buying_power);
+  const liveMaxBp = rawMaxBp !== null && rawMaxBp >= 50 && rawMaxBp <= 100000000
+    ? String(rawMaxBp)
+    : '100000';
+
+  const rawScan = toFiniteNumber(screenerConfig?.scan_interval_seconds);
+  const liveScan = rawScan !== null && rawScan >= 60 && rawScan <= 3600
+    ? String(Math.round(rawScan))
+    : '300';
 
   return {
     active_mode: activeMode,
@@ -299,25 +467,38 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
     sl_pct: String(slFraction),
     tp_pct: String(tpFraction),
     min_rvol: liveMinRvol,
+    max_rvol: liveMaxRvol,
+    min_price: liveMinPrice,
+    min_volume: liveMinVolume,
+    max_candidates_per_lane: liveMaxLane,
     slippage_bps: '0',
     default_quantity: '10',
     starting_equity: liveEquity !== null ? liveEquity.toFixed(2) : '10000.00',
-    max_new_fetches: '20',
+    mode_exit_enforcement_enabled: modeExitEnforcement,
+    allow_scale_in: allowScaleIn,
+    max_buying_power: liveMaxBp,
+    scan_interval_seconds: liveScan,
   };
 }
 
 /**
- * Returns true when any of the 10 override fields differs from system defaults.
+ * Returns true when any override field differs from system defaults.
  */
 export function hasStrategyOverrides(form, defaults) {
   if (!form || !defaults) return false;
   return OVERRIDE_KEYS.some((key) => {
+    if (BOOL_OVERRIDE_KEYS.has(key)) {
+      return Boolean(form[key]) !== Boolean(defaults[key]);
+    }
     const a = String(form[key] ?? '').trim();
     const b = String(defaults[key] ?? '').trim();
-    if (key === 'starting_equity') {
+    if (NUMERIC_OVERRIDE_KEYS.has(key)) {
       const nA = toFiniteNumber(a);
       const nB = toFiniteNumber(b);
-      if (nA !== null && nB !== null) return nA.toFixed(2) !== nB.toFixed(2);
+      if (nA !== null && nB !== null) {
+        if (key === 'starting_equity') return nA.toFixed(2) !== nB.toFixed(2);
+        return nA !== nB;
+      }
     }
     return a !== b;
   });

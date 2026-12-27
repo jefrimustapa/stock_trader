@@ -1018,6 +1018,7 @@ def test_continuous_loop_late_setup_reentry_cooldown_and_unique_refs(tmp_path: P
         sl_pct=0.02,
         tp_pct=0.04,
         starting_equity=10000.0,
+        mode_exit_enforcement_enabled=True,
     )
     out = run_full_system_backtest(source_db, cache, cfg, data_provider="yahoo", decision_engine="rule_based", symbols=["US.NVDA"])
     trades = out["trades"]
@@ -1244,7 +1245,7 @@ def test_live_parity_max_bp_max_rvol_min_volume_and_legacy_defaults(tmp_path: Pa
     assert lcfg["max_rvol"] is None
     assert lcfg["max_buying_power"] is None
     assert lcfg["min_volume"] == 0.0
-    assert lcfg["allow_scale_in"] is False
+    assert lcfg["allow_scale_in"] is True
 
     # 2. min_volume ADV20 filter in screen_broad_universe_l0
     daily_map = {
@@ -1455,3 +1456,229 @@ def test_smarter_rule_based_sentiment_antichase_and_wick():
     assert ind_daily["vwap"] is None and ind_daily["above_vwap"] is None
     ind_nan_vwap = _compute_pre_cutoff_indicators([(t0, b0_nan), (t1, b1)], b1, is_daily=False)
     assert ind_nan_vwap["vwap"] is not None and ind_nan_vwap["above_vwap"] is True
+
+    # 9. Live settings overrides: mode_exit_enforcement_enabled, allow_scale_in, max_buying_power, scan_interval_seconds
+def test_live_settings_overrides_and_scale_in(tmp_path: Path):
+    from bridge.src.backtest_simulator import load_active_screener_config
+
+    src_db = tmp_path / "src.sqlite"
+    scr_db = tmp_path / "screener_config.sqlite"
+    cache_db = tmp_path / "cache.sqlite"
+    sqlite3.connect(src_db).close()
+    sconn = sqlite3.connect(scr_db)
+    sconn.execute(
+        """
+        CREATE TABLE screener_config (
+            id INTEGER PRIMARY KEY, trading_mode TEXT, min_price REAL, max_price REAL,
+            min_rvol REAL, max_rvol REAL, min_volume REAL, max_buying_power REAL,
+            scan_interval_seconds INTEGER, allow_scale_in INTEGER, mode_exit_enforcement_enabled INTEGER
+        )
+        """
+    )
+    sconn.execute(
+        "INSERT INTO screener_config VALUES (1, 'DAY', 5.0, 500.0, 0.0, NULL, 0.0, 200000.0, 600, 0, 1)"
+    )
+    sconn.commit()
+    sconn.close()
+
+    loaded = load_active_screener_config(scr_db)
+    assert loaded["mode_exit_enforcement_enabled"] is True
+    assert loaded["allow_scale_in"] is False
+    assert loaded["max_buying_power"] == 200000.0
+    assert loaded["scan_interval_seconds"] == 600
+
+    # Build 15m intraday bars with strong uptrend + volume across two days
+    # Entry fires early on day 1; day 1 never hits SL/TP; day 2 hits TP
+    bars = [
+        {"time": "2026-12-22 09:45:00", "open": 100.0, "high": 101.0, "low": 99.8, "close": 100.8, "volume": 1000},
+        {"time": "2026-12-22 10:00:00", "open": 100.8, "high": 101.5, "low": 100.5, "close": 101.4, "volume": 2000},
+        {"time": "2026-12-22 10:15:00", "open": 101.4, "high": 102.0, "low": 101.2, "close": 101.9, "volume": 2500},
+        {"time": "2026-12-22 15:50:00", "open": 101.5, "high": 102.0, "low": 101.0, "close": 101.5, "volume": 1000},
+        {"time": "2026-12-23 10:00:00", "open": 102.0, "high": 115.0, "low": 101.5, "close": 114.0, "volume": 3000},
+    ]
+    sim_cache = BacktestKlineCache(
+        cache_db,
+        fetcher=lambda s, i, st, en: {"status": "OK", "is_complete": True, "candles": bars},
+        allow_fetch=True,
+        max_new_fetches=5,
+    )
+
+    # Override mode_exit_enforcement_enabled=False -> holds overnight to TP
+    # Override allow_scale_in=True -> scales in on second BUY signal
+    # Override max_buying_power=5000.0 and scan_interval_seconds=900
+    cfg_override = BacktestConfig(
+        from_date="2026-12-22",
+        to_date="2026-12-23",
+        trading_mode="DAY",
+        interval="15m",
+        sl_pct=0.05,
+        tp_pct=0.10,
+        starting_equity=100000.0,
+        mode_exit_enforcement_enabled=False,
+        allow_scale_in=True,
+        max_buying_power=5000.0,
+        scan_interval_seconds=900,
+    )
+    res = run_full_system_backtest(
+        src_db,
+        sim_cache,
+        cfg_override,
+        screener_db_path=scr_db,
+        symbols=["US.NVDA"],
+        decision_engine="llm",
+        llm_caller=lambda **kw: {"action": "BUY", "confidence": 0.9, "rationale": "test buy"},
+    )
+    assert res["meta"]["mode_exit_enforcement_enabled"] is False
+    assert res["meta"]["allow_scale_in"] is True
+    assert res["meta"]["max_buying_power"] == 5000.0
+    assert res["meta"]["scan_interval_seconds"] == 900
+    assert res["meta"]["screener_config_used"]["scan_interval_seconds"] == 900
+    assert any(d.get("stage") == "SCALE_IN" for d in res["decision_log"])
+    assert len(res["trades"]) >= 2
+    assert all(t["exit_reason"] == "TAKE_PROFIT" for t in res["trades"])
+    # Each lot preserves its own entry price, fee, interest, and MFE/MAE; total notional stays capped by $5,000
+    assert sum(t["quantity"] * t["entry_price"] for t in res["trades"]) <= 5500.0
+    assert len({t["ref_id"] for t in res["trades"]}) == len(res["trades"])
+
+    # Missing DB fallback aligns with live defaults: allow_scale_in=True, mode_exit_enforcement_enabled=False
+    missing_defaults = load_active_screener_config(tmp_path / "does_not_exist.sqlite")
+    assert missing_defaults["allow_scale_in"] is True
+    assert missing_defaults["mode_exit_enforcement_enabled"] is False
+    assert missing_defaults["max_candidates_per_lane"] == 5
+
+
+def test_dual_lane_l0_max_candidates_per_lane_and_max_rvol(tmp_path: Path):
+    from bridge.src.backtest_simulator import load_active_screener_config, screen_broad_universe_l0
+
+    def _make_bars(close, vol_prev, vol_last, high_mult=1.02, low_mult=0.98, prev_close=None):
+        pc = prev_close if prev_close is not None else close
+        bars = [
+            {"date": f"2026-12-{d:02d}", "open": pc, "high": pc * 1.01, "low": pc * 0.99, "close": pc, "volume": vol_prev}
+            for d in range(1, 21)
+        ]
+        bars.append(
+            {
+                "date": "2026-12-21",
+                "open": close,
+                "high": close * high_mult,
+                "low": close * low_mult,
+                "close": close,
+                "volume": vol_last,
+            }
+        )
+        return bars
+
+    # Construct symbols covering Rule 4 floor, max_rvol exclusion, and dual-lane diversity
+    daily = {
+        "US.PENNY": _make_bars(3.5, 500_000, 1_000_000),  # excluded by Rule 4 ($5 floor even if min_price=1.0)
+        "US.SPIKE": _make_bars(50.0, 500_000, 10_000_000),  # rvol = 20.0 -> excluded when max_rvol=10.0
+    }
+    # 12 momentum-strong symbols + 12 wide-range setup symbols
+    for i in range(12):
+        daily[f"US.MOM{i:02d}"] = _make_bars(50.0, 500_000, 2_000_000 + i * 50_000, high_mult=1.01, low_mult=0.99, prev_close=40.0)
+        daily[f"US.SET{i:02d}"] = _make_bars(50.0, 500_000, 800_000, high_mult=1.12 + i * 0.005, low_mult=0.90, prev_close=49.8)
+
+    sel_cap1, cnt1 = screen_broad_universe_l0(
+        daily, as_of_date="2026-12-22", min_price=1.0, max_price=500.0, max_rvol=10.0, max_candidates_per_lane=1, trading_mode="DAY"
+    )
+    assert "US.PENNY" not in sel_cap1
+    assert "US.SPIKE" not in sel_cap1
+    assert len(sel_cap1) == len(set(sel_cap1))
+    assert 1 <= len(sel_cap1) <= 2
+    assert cnt1["max_candidates_per_lane"] == 1
+
+    sel_cap10, cnt10 = screen_broad_universe_l0(
+        daily, as_of_date="2026-12-22", min_price=5.0, max_price=500.0, max_rvol=10.0, max_candidates_per_lane=10, trading_mode="DAY"
+    )
+    assert "US.PENNY" not in sel_cap10
+    assert "US.SPIKE" not in sel_cap10
+    assert len(sel_cap10) == len(set(sel_cap10))
+    assert 10 < len(sel_cap10) <= 20
+    assert cnt10["momentum_lane_count"] == 10
+    assert cnt10["setup_lane_count"] == 10
+
+    # Dynamic override precedence inside run_full_system_backtest
+    scr_db = tmp_path / "scr_lane.sqlite"
+    conn = sqlite3.connect(str(scr_db))
+    conn.execute(
+        """
+        CREATE TABLE screener_config (
+            id INTEGER PRIMARY KEY, trading_mode TEXT, min_price REAL, max_price REAL,
+            min_rvol REAL, max_rvol REAL, min_volume REAL, max_candidates_per_lane INTEGER
+        )
+        """
+    )
+    conn.execute("INSERT INTO screener_config VALUES (1, 'DAY', 2.0, 500.0, 0.5, 20.0, 100000.0, 5)")
+    conn.commit()
+    conn.close()
+    assert load_active_screener_config(scr_db)["min_price"] == 5.0  # Rule 4 floor clamp
+
+    cache = BacktestKlineCache(tmp_path / "lane_cache.sqlite", fetcher=lambda *a: {"status": "OK", "is_complete": True, "candles": []}, allow_fetch=True, max_new_fetches=None)
+    cfg = BacktestConfig(
+        from_date="2026-12-22",
+        to_date="2026-12-22",
+        trading_mode="DAY",
+        interval="15m",
+        min_price=12.5,
+        min_volume=500_000.0,
+        max_rvol=10.0,
+        max_candidates_per_lane=7,
+    )
+    out = run_full_system_backtest(
+        scr_db,
+        cache,
+        cfg,
+        screener_db_path=scr_db,
+        broad_pool_fetcher=lambda: list(daily.keys()),
+        spark_fetcher=lambda pool: daily,
+    )
+    used = out["meta"]["screener_config_used"]
+    assert used["min_price"] == 12.5
+    assert used["min_volume"] == 500_000.0
+    assert used["max_rvol"] == 10.0
+    assert used["max_candidates_per_lane"] == 7
+    assert "US.SPIKE" not in out["meta"]["symbols_scanned"]
+    assert "US.PENNY" not in out["meta"]["symbols_scanned"]
+
+    # Partial override conflict: live min_rvol=0.5, override max_rvol=0.3 -> ValueError
+    cfg_conflict = BacktestConfig(
+        from_date="2026-12-22",
+        to_date="2026-12-22",
+        trading_mode="DAY",
+        interval="15m",
+        max_rvol=0.3,
+    )
+    try:
+        run_full_system_backtest(
+            scr_db,
+            cache,
+            cfg_conflict,
+            screener_db_path=scr_db,
+            broad_pool_fetcher=lambda: list(daily.keys()),
+            spark_fetcher=lambda pool: daily,
+        )
+        raise AssertionError("Expected ValueError for eff_min_rvol > eff_max_rvol")
+    except ValueError as exc:
+        assert "max_rvol" in str(exc)
+
+    # Direct call validation: bool/NaN rejected in screen_broad_universe_l0
+    for bad_kw in (
+        {"max_rvol": True},
+        {"max_rvol": float("nan")},
+        {"max_candidates_per_lane": True},
+        {"max_candidates_per_lane": 0},
+        {"max_candidates_per_lane": 21},
+    ):
+        try:
+            screen_broad_universe_l0(daily, as_of_date="2026-12-22", min_price=5.0, max_price=500.0, **bad_kw)
+            raise AssertionError(f"Expected ValueError for {bad_kw}")
+        except ValueError:
+            pass
+
+    # Widened max_price is persisted inside screener_config_used
+    cfg_high_px = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", trading_mode="DAY", interval="15m", min_price=600.0)
+    out_high_px = run_full_system_backtest(
+        scr_db, cache, cfg_high_px, screener_db_path=scr_db,
+        broad_pool_fetcher=lambda: list(daily.keys()), spark_fetcher=lambda pool: daily,
+    )
+    assert out_high_px["meta"]["screener_config_used"]["max_price"] == 10_000.0

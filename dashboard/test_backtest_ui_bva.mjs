@@ -53,7 +53,8 @@ const badCases = [
   { from_date: '2026-12-20', to_date: '2026-12-20', slippage_bps: -1 },
   { from_date: '2026-12-20', to_date: '2026-12-20', slippage_bps: 10000 },
   { from_date: '2026-12-20', to_date: '2026-12-20', min_rvol: -0.1 },
-  { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: 51 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: -1 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: true },
   { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: 2.5 },
   { from_date: '2026-12-20', to_date: '2026-12-20', default_quantity: 0 },
   { from_date: '2026-12-20', to_date: '2026-12-20', starting_equity: 0 },
@@ -363,6 +364,168 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   assert.equal(onlyActive.canCompare, false);
   assert.equal(onlyActive.canDelete, false);
   assert.equal(onlyActive.activeIds.length, 2);
+}
+
+// 9. Live settings & Active Setup defaults, BVA validation, and override detection
+{
+  const defaults = resolveSystemStrategyDefaults({
+    statusData: {
+      trading_mode: 'DAY',
+      bridge: { total_equity: 1001433.78, day_mode_max_sl_pct: 4.0 },
+    },
+    screenerConfig: {
+      min_rvol: 0.5,
+      scan_interval_seconds: 600,
+      mode_exit_enforcement_enabled: true,
+      allow_scale_in: false,
+      max_buying_power: 250000,
+    },
+  });
+  assert.equal(defaults.mode_exit_enforcement_enabled, true);
+  assert.equal(defaults.allow_scale_in, false);
+  assert.equal(defaults.max_buying_power, '250000');
+  assert.equal(defaults.scan_interval_seconds, '600');
+  assert.equal(defaults.starting_equity, '1001433.78');
+  assert.equal(defaults.sl_pct, '0.04');
+  assert.equal(defaults.tp_pct, '0.08');
+  assert.equal(defaults.min_rvol, '0.5');
+
+  // Missing screener config falls back safely matching live defaults ($100,000 cap)
+  const fallback = resolveSystemStrategyDefaults({});
+  assert.equal(fallback.mode_exit_enforcement_enabled, false);
+  assert.equal(fallback.allow_scale_in, true);
+  assert.equal(fallback.max_buying_power, '100000');
+  assert.equal(fallback.scan_interval_seconds, '300');
+
+  // Strict bool coercion for SQLite ints & strings
+  const coerced = resolveSystemStrategyDefaults({
+    screenerConfig: { mode_exit_enforcement_enabled: 'false', allow_scale_in: 0 },
+  });
+  assert.equal(coerced.mode_exit_enforcement_enabled, false);
+  assert.equal(coerced.allow_scale_in, false);
+
+  // Override detection catches each new setting individually
+  assert.equal(hasStrategyOverrides({ ...defaults }, defaults), false);
+  assert.equal(hasStrategyOverrides({ ...defaults, mode_exit_enforcement_enabled: false }, defaults), true);
+  assert.equal(hasStrategyOverrides({ ...defaults, allow_scale_in: true }, defaults), true);
+  assert.equal(hasStrategyOverrides({ ...defaults, max_buying_power: '50000' }, defaults), true);
+  assert.equal(hasStrategyOverrides({ ...defaults, scan_interval_seconds: '300' }, defaults), true);
+  assert.equal(hasStrategyOverrides({ ...defaults, max_buying_power: '250000.00' }, defaults), false);
+
+  // Payload validation for new fields
+  const valid = buildBacktestPayload({
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    trading_mode: 'DAY',
+    interval: '15m',
+    sl_pct: '0.04',
+    tp_pct: '0.08',
+    mode_exit_enforcement_enabled: true,
+    allow_scale_in: false,
+    max_buying_power: '50000',
+    scan_interval_seconds: '600',
+  });
+  assert.equal(valid.error, null);
+  assert.equal(valid.payload.mode_exit_enforcement_enabled, true);
+  assert.equal(valid.payload.allow_scale_in, false);
+  assert.equal(valid.payload.max_buying_power, 50000);
+  assert.equal(valid.payload.scan_interval_seconds, 600);
+
+  const badNewFields = [
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_buying_power: '49.99' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_buying_power: '100000001' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_buying_power: true },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', scan_interval_seconds: '59' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', scan_interval_seconds: '3601' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', scan_interval_seconds: '120.5' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', scan_interval_seconds: false },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', mode_exit_enforcement_enabled: 'yes' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', allow_scale_in: 1 },
+  ];
+  for (const tc of badNewFields) {
+    const res = buildBacktestPayload(tc);
+    assert.equal(res.payload, null, `expected rejection for ${JSON.stringify(tc)}`);
+    assert.ok(res.error && res.error.length > 0);
+  }
+}
+
+// 11. Live-parity screener overrides & unlimited max_new_fetches BVA
+{
+  const liveParity = resolveSystemStrategyDefaults({
+    screenerConfig: {
+      min_price: 2.0, // clamped to Rule 4 $5.00 floor
+      min_volume: 250000,
+      max_rvol: 15.5,
+      max_candidates_per_lane: 10,
+    },
+  });
+  assert.equal(liveParity.min_price, '5');
+  assert.equal(liveParity.min_volume, '250000');
+  assert.equal(liveParity.max_rvol, '15.5');
+  assert.equal(liveParity.max_candidates_per_lane, '10');
+  assert.equal(hasStrategyOverrides({ ...liveParity }, liveParity), false);
+  assert.equal(hasStrategyOverrides({ ...liveParity, max_candidates_per_lane: '7' }, liveParity), true);
+  assert.equal(hasStrategyOverrides({ ...liveParity, min_price: '12.5' }, liveParity), true);
+  assert.equal(hasStrategyOverrides({ ...liveParity, min_volume: '500000' }, liveParity), true);
+  assert.equal(hasStrategyOverrides({ ...liveParity, max_rvol: '20' }, liveParity), true);
+
+  const okUnlimited = buildBacktestPayload({
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    sl_pct: '0.04',
+    tp_pct: '0.08',
+    min_rvol: '0.5',
+    max_rvol: '15.5',
+    min_price: '5',
+    min_volume: '50000',
+    max_candidates_per_lane: '20',
+    max_new_fetches: '',
+  });
+  assert.equal(okUnlimited.error, null);
+  assert.equal(okUnlimited.payload.max_new_fetches, null);
+  assert.equal(okUnlimited.payload.max_candidates_per_lane, 20);
+  assert.equal(okUnlimited.payload.min_price, 5);
+  assert.equal(okUnlimited.payload.min_volume, 50000);
+  assert.equal(okUnlimited.payload.max_rvol, 15.5);
+
+  const okWhitespace = buildBacktestPayload({
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    sl_pct: '0.04',
+    tp_pct: '0.08',
+    min_rvol: '   ',
+    max_rvol: '   ',
+    min_price: '   ',
+    min_volume: '   ',
+    max_candidates_per_lane: '   ',
+    max_new_fetches: '   ',
+  });
+  assert.equal(okWhitespace.error, null);
+  assert.equal(okWhitespace.payload.min_rvol, null);
+  assert.equal(okWhitespace.payload.max_rvol, null);
+  assert.equal(okWhitespace.payload.min_price, null);
+  assert.equal(okWhitespace.payload.min_volume, null);
+  assert.equal(okWhitespace.payload.max_candidates_per_lane, null);
+  assert.equal(okWhitespace.payload.max_new_fetches, null);
+
+  const badScreener = [
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_candidates_per_lane: '0' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_candidates_per_lane: '21' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_candidates_per_lane: '5.5' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_candidates_per_lane: true },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', min_price: '4.99' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', min_price: '10001' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', min_volume: '49999' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', min_volume: '1000000001' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', min_rvol: '5', max_rvol: '4' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_rvol: '0.05' },
+    { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.04', tp_pct: '0.08', max_rvol: '101' },
+  ];
+  for (const tc of badScreener) {
+    const res = buildBacktestPayload(tc);
+    assert.equal(res.payload, null, `expected rejection for ${JSON.stringify(tc)}`);
+    assert.ok(res.error && res.error.length > 0);
+  }
 }
 
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');

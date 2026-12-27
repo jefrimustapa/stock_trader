@@ -32,6 +32,8 @@ import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import FilterListOffIcon from '@mui/icons-material/FilterListOff';
+import RestartAltIcon from '@mui/icons-material/RestartAlt';
+import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import { createChart, AreaSeries, ColorType, CrosshairMode } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens } from '../theme';
@@ -45,6 +47,7 @@ import {
   formatPercent,
   formatProfitFactor,
   resolveSystemStrategyDefaults,
+  hasStrategyOverrides,
   isRunActive,
   dedupeRunsById,
   summarizeRuns,
@@ -203,44 +206,89 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     sl_pct: systemDefaults.sl_pct,
     tp_pct: systemDefaults.tp_pct,
     min_rvol: systemDefaults.min_rvol,
+    max_rvol: systemDefaults.max_rvol,
+    min_price: systemDefaults.min_price,
+    min_volume: systemDefaults.min_volume,
+    max_candidates_per_lane: systemDefaults.max_candidates_per_lane,
     slippage_bps: systemDefaults.slippage_bps,
     default_quantity: systemDefaults.default_quantity,
     starting_equity: systemDefaults.starting_equity,
+    mode_exit_enforcement_enabled: systemDefaults.mode_exit_enforcement_enabled,
+    allow_scale_in: systemDefaults.allow_scale_in,
+    max_buying_power: systemDefaults.max_buying_power,
+    scan_interval_seconds: systemDefaults.scan_interval_seconds,
     allow_fetch: false,
-    max_new_fetches: systemDefaults.max_new_fetches,
   });
 
-  const modeTouchedRef = useRef(false);
-  const minRvolTouchedRef = useRef(false);
+  const [slPctInput, setSlPctInput] = useState(() => {
+    const n = safeNum(systemDefaults.sl_pct, null);
+    return n !== null ? String(Number((n * 100).toFixed(2))) : '4';
+  });
+  const [tpPctInput, setTpPctInput] = useState(() => {
+    const n = safeNum(systemDefaults.tp_pct, null);
+    return n !== null ? String(Number((n * 100).toFixed(2))) : '8';
+  });
+
+  const touchedFieldsRef = useRef(new Set());
   const [detailTab, setDetailTab] = useState('chart');
   const [logDecisionFilter, setLogDecisionFilter] = useState('ALL');
   const [logSearch, setLogSearch] = useState('');
 
-  // Mirror live system defaults without overwriting manual edits to Trading Mode or Min RVOL.
+  // Mirror live system defaults without overwriting fields manually edited by the user.
   useEffect(() => {
+    const touched = touchedFieldsRef.current;
     setForm((prev) => {
-      const nextMode = modeTouchedRef.current ? prev.trading_mode : systemDefaults.trading_mode;
-      const nextInterval = modeTouchedRef.current
-        ? (nextMode === 'SWING' ? 'day' : '15m')
-        : systemDefaults.interval;
-      const nextMinRvol = minRvolTouchedRef.current ? prev.min_rvol : systemDefaults.min_rvol;
+      const nextMode = touched.has('trading_mode') ? prev.trading_mode : systemDefaults.trading_mode;
+      const nextInterval = touched.has('interval')
+        ? prev.interval
+        : (touched.has('trading_mode') ? (nextMode === 'SWING' ? 'day' : '15m') : systemDefaults.interval);
       return {
         ...prev,
         trading_mode: nextMode,
         interval: nextInterval,
-        sl_pct: systemDefaults.sl_pct,
-        tp_pct: systemDefaults.tp_pct,
-        min_rvol: nextMinRvol,
-        starting_equity: systemDefaults.starting_equity,
+        sl_pct: touched.has('sl_pct') ? prev.sl_pct : systemDefaults.sl_pct,
+        tp_pct: touched.has('tp_pct') ? prev.tp_pct : systemDefaults.tp_pct,
+        min_rvol: touched.has('min_rvol') ? prev.min_rvol : systemDefaults.min_rvol,
+        max_rvol: touched.has('max_rvol') ? prev.max_rvol : systemDefaults.max_rvol,
+        min_price: touched.has('min_price') ? prev.min_price : systemDefaults.min_price,
+        min_volume: touched.has('min_volume') ? prev.min_volume : systemDefaults.min_volume,
+        max_candidates_per_lane: touched.has('max_candidates_per_lane')
+          ? prev.max_candidates_per_lane
+          : systemDefaults.max_candidates_per_lane,
+        starting_equity: touched.has('starting_equity') ? prev.starting_equity : systemDefaults.starting_equity,
+        mode_exit_enforcement_enabled: touched.has('mode_exit_enforcement_enabled')
+          ? prev.mode_exit_enforcement_enabled
+          : systemDefaults.mode_exit_enforcement_enabled,
+        allow_scale_in: touched.has('allow_scale_in') ? prev.allow_scale_in : systemDefaults.allow_scale_in,
+        max_buying_power: touched.has('max_buying_power') ? prev.max_buying_power : systemDefaults.max_buying_power,
+        scan_interval_seconds: touched.has('scan_interval_seconds')
+          ? prev.scan_interval_seconds
+          : systemDefaults.scan_interval_seconds,
       };
     });
+    if (!touched.has('sl_pct')) {
+      const n = safeNum(systemDefaults.sl_pct, null);
+      setSlPctInput(n !== null ? String(Number((n * 100).toFixed(2))) : '4');
+    }
+    if (!touched.has('tp_pct')) {
+      const n = safeNum(systemDefaults.tp_pct, null);
+      setTpPctInput(n !== null ? String(Number((n * 100).toFixed(2))) : '8');
+    }
   }, [
     systemDefaults.starting_equity,
     systemDefaults.trading_mode,
     systemDefaults.interval,
     systemDefaults.min_rvol,
+    systemDefaults.max_rvol,
+    systemDefaults.min_price,
+    systemDefaults.min_volume,
+    systemDefaults.max_candidates_per_lane,
     systemDefaults.sl_pct,
     systemDefaults.tp_pct,
+    systemDefaults.mode_exit_enforcement_enabled,
+    systemDefaults.allow_scale_in,
+    systemDefaults.max_buying_power,
+    systemDefaults.scan_interval_seconds,
   ]);
 
   const [runs, setRuns] = useState([]);
@@ -436,14 +484,58 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
   const handleField = (key) => (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-    if (key === 'trading_mode') modeTouchedRef.current = true;
-    if (key === 'min_rvol') minRvolTouchedRef.current = true;
+    touchedFieldsRef.current.add(key);
     setForm((prev) => {
       if (key === 'trading_mode') {
-        return { ...prev, trading_mode: val, interval: val === 'SWING' ? 'day' : '15m' };
+        const nextInterval = touchedFieldsRef.current.has('interval')
+          ? (val === 'DAY' && prev.interval === 'day' ? '15m' : prev.interval)
+          : (val === 'SWING' ? 'day' : '15m');
+        return { ...prev, trading_mode: val, interval: nextInterval };
       }
       return { ...prev, [key]: val };
     });
+  };
+
+  const handlePercentField = (key, setInput) => (e) => {
+    const raw = e.target.value;
+    setInput(raw);
+    touchedFieldsRef.current.add(key);
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) {
+      setForm((prev) => ({ ...prev, [key]: '' }));
+      return;
+    }
+    const pct = Number(trimmed);
+    const frac = Number.isFinite(pct) ? String(Number((pct / 100).toFixed(6))) : '';
+    setForm((prev) => ({ ...prev, [key]: frac }));
+  };
+
+  const handleResetToLive = () => {
+    touchedFieldsRef.current.clear();
+    setForm((prev) => ({
+      ...prev,
+      source: systemDefaults.source,
+      trading_mode: systemDefaults.trading_mode,
+      interval: systemDefaults.interval,
+      sl_pct: systemDefaults.sl_pct,
+      tp_pct: systemDefaults.tp_pct,
+      min_rvol: systemDefaults.min_rvol,
+      max_rvol: systemDefaults.max_rvol,
+      min_price: systemDefaults.min_price,
+      min_volume: systemDefaults.min_volume,
+      max_candidates_per_lane: systemDefaults.max_candidates_per_lane,
+      slippage_bps: systemDefaults.slippage_bps,
+      default_quantity: systemDefaults.default_quantity,
+      starting_equity: systemDefaults.starting_equity,
+      mode_exit_enforcement_enabled: systemDefaults.mode_exit_enforcement_enabled,
+      allow_scale_in: systemDefaults.allow_scale_in,
+      max_buying_power: systemDefaults.max_buying_power,
+      scan_interval_seconds: systemDefaults.scan_interval_seconds,
+    }));
+    const slN = safeNum(systemDefaults.sl_pct, null);
+    const tpN = safeNum(systemDefaults.tp_pct, null);
+    setSlPctInput(slN !== null ? String(Number((slN * 100).toFixed(2))) : '4');
+    setTpPctInput(tpN !== null ? String(Number((tpN * 100).toFixed(2))) : '8');
   };
 
   const handleSubmit = async (e) => {
@@ -699,6 +791,16 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     : [];
 
   const isFullSystemMode = form.engine_mode === 'full_system';
+  const hasOverrides = useMemo(
+    () => hasStrategyOverrides(form, systemDefaults),
+    [form, systemDefaults]
+  );
+  const equityLabelSuffix = useMemo(() => {
+    const cur = safeNum(form.starting_equity, null);
+    const def = safeNum(systemDefaults.starting_equity, null);
+    if (cur !== null && def !== null && cur.toFixed(2) !== def.toFixed(2)) return 'custom';
+    return systemDefaults.equity_source;
+  }, [form.starting_equity, systemDefaults.starting_equity, systemDefaults.equity_source]);
   const decisionLogRows = Array.isArray(selectedRun?.result?.decision_log) ? selectedRun.result.decision_log : [];
   const filteredDecisionLog = useMemo(() => {
     const q = logSearch.trim().toUpperCase();
@@ -837,7 +939,12 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
             </TextField>
           ) : (
-            <TextField size="small" label="Min RVOL" value={form.min_rvol} onChange={handleField('min_rvol')} placeholder="0" />
+            <TextField size="small" select label="Interval" value={form.interval} onChange={handleField('interval')}>
+              <MenuItem value="1m">1m</MenuItem>
+              <MenuItem value="5m">5m</MenuItem>
+              <MenuItem value="15m">15m</MenuItem>
+              <MenuItem value="day" disabled={form.trading_mode === 'DAY'}>day (SWING only)</MenuItem>
+            </TextField>
           )}
           {form.engine_mode === 'full_system' && (
             <>
@@ -884,7 +991,315 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           </Box>
         )}
 
-        {/* Read-only Current System Strategy Summary (compact single-row) */}
+        {/* Configurable Strategy & Risk Settings (Default = Live Settings) */}
+        <Box
+          id="backtest-strategy-settings"
+          sx={{
+            p: 1.5,
+            borderRadius: 2,
+            border: `1px solid ${hasOverrides ? theme.palette.warning.main : theme.palette.divider}`,
+            bgcolor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(15,23,42,0.02)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1.5,
+          }}
+        >
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                Strategy &amp; Risk Settings
+              </Typography>
+              <Chip
+                size="small"
+                color={hasOverrides ? 'warning' : 'success'}
+                variant="outlined"
+                label={hasOverrides ? 'Custom Override' : 'Live Default'}
+                sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }}
+              />
+            </Box>
+            <Button
+              id="btn-backtest-reset-live"
+              size="small"
+              variant="text"
+              startIcon={<RestartAltIcon fontSize="small" />}
+              disabled={!hasOverrides}
+              onClick={handleResetToLive}
+              sx={{ textTransform: 'none' }}
+            >
+              Reset to Live Settings
+            </Button>
+          </Box>
+
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: isFullSystemMode ? 'repeat(5, 1fr)' : 'repeat(6, 1fr)' },
+              gap: 1.25,
+            }}
+          >
+            {!isFullSystemMode && (
+              <TextField
+                id="backtest-input-interval"
+                size="small"
+                select
+                label="Interval"
+                value={form.interval}
+                onChange={handleField('interval')}
+              >
+                <MenuItem value="1m">1m</MenuItem>
+                <MenuItem value="5m">5m</MenuItem>
+                <MenuItem value="15m">15m</MenuItem>
+                <MenuItem value="day" disabled={form.trading_mode === 'DAY'}>day (SWING only)</MenuItem>
+              </TextField>
+            )}
+            <TextField
+              id="backtest-input-sl-pct"
+              size="small"
+              type="number"
+              label="SL (%)"
+              value={slPctInput}
+              onChange={handlePercentField('sl_pct', setSlPctInput)}
+              InputProps={{
+                endAdornment: <InputAdornment position="end">%</InputAdornment>,
+                inputProps: { min: 0.1, max: 99.9, step: 0.1 },
+              }}
+            />
+            <TextField
+              id="backtest-input-tp-pct"
+              size="small"
+              type="number"
+              label="TP (%)"
+              value={tpPctInput}
+              onChange={handlePercentField('tp_pct', setTpPctInput)}
+              InputProps={{
+                endAdornment: <InputAdornment position="end">%</InputAdornment>,
+                inputProps: { min: 0.1, max: 99.9, step: 0.1 },
+              }}
+            />
+            <TextField
+              id="backtest-input-starting-equity"
+              size="small"
+              type="number"
+              label="Starting Equity ($)"
+              value={form.starting_equity}
+              onChange={handleField('starting_equity')}
+              InputProps={{
+                startAdornment: <InputAdornment position="start">$</InputAdornment>,
+                inputProps: { min: 0.01, step: 'any' },
+              }}
+            />
+            <TextField
+              id="backtest-input-min-rvol"
+              size="small"
+              type="number"
+              label="Min RVOL"
+              value={form.min_rvol}
+              onChange={handleField('min_rvol')}
+              placeholder="off"
+              InputProps={{ inputProps: { min: 0, step: 'any' } }}
+            />
+            <TextField
+              id="backtest-input-max-rvol"
+              size="small"
+              type="number"
+              label="Max RVOL"
+              value={form.max_rvol}
+              onChange={handleField('max_rvol')}
+              placeholder="off"
+              helperText={isFullSystemMode ? '0.1 – 100.0' : 'Full System only'}
+              InputProps={{ inputProps: { min: 0.1, max: 100, step: 'any' } }}
+            />
+            <TextField
+              id="backtest-input-min-price"
+              size="small"
+              type="number"
+              label="Min Price ($)"
+              value={form.min_price}
+              onChange={handleField('min_price')}
+              helperText={isFullSystemMode ? '$5 – $10,000 (Rule 4)' : 'Full System only'}
+              InputProps={{
+                startAdornment: <InputAdornment position="start">$</InputAdornment>,
+                inputProps: { min: 5, max: 10000, step: 'any' },
+              }}
+            />
+            <TextField
+              id="backtest-input-min-volume"
+              size="small"
+              type="number"
+              label="Min ADV20 Volume"
+              value={form.min_volume}
+              onChange={handleField('min_volume')}
+              helperText={isFullSystemMode ? '50,000 – 1B (L0)' : 'Full System only'}
+              InputProps={{ inputProps: { min: 50000, max: 1000000000, step: 'any' } }}
+            />
+            <TextField
+              id="backtest-input-max-candidates-per-lane"
+              size="small"
+              type="number"
+              label="Max Candidates / Lane"
+              value={form.max_candidates_per_lane}
+              onChange={handleField('max_candidates_per_lane')}
+              helperText={isFullSystemMode ? '1 – 20 per lane (dual-lane L0)' : 'Full System only'}
+              InputProps={{ inputProps: { min: 1, max: 20, step: 1 } }}
+            />
+            <TextField
+              id="backtest-input-scan-interval"
+              size="small"
+              type="number"
+              label="Scan Interval (s)"
+              value={form.scan_interval_seconds}
+              onChange={handleField('scan_interval_seconds')}
+              helperText={isFullSystemMode ? '60 – 3600s' : 'Full System only'}
+              InputProps={{
+                endAdornment: <InputAdornment position="end">s</InputAdornment>,
+                inputProps: { min: 60, max: 3600, step: 30 },
+              }}
+            />
+          </Box>
+
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+            <Box>
+              <FormControlLabel
+                control={
+                  <Switch
+                    id="backtest-switch-mode-exit-enforcement"
+                    size="small"
+                    checked={Boolean(form.mode_exit_enforcement_enabled)}
+                    onChange={handleField('mode_exit_enforcement_enabled')}
+                    color="primary"
+                  />
+                }
+                label={
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    Enforce Mode-Specific Exit Rules (DAY / SWING)
+                  </Typography>
+                }
+              />
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pl: 5 }}>
+                {form.mode_exit_enforcement_enabled
+                  ? 'Enabled: DAY 15:50 NY EOD close; SWING overnight hold.'
+                  : 'Disabled: Legacy mode-agnostic exit behavior (no 15:50 NY time-exit).'}
+              </Typography>
+            </Box>
+
+            <Box>
+              <FormControlLabel
+                control={
+                  <Switch
+                    id="backtest-switch-allow-scale-in"
+                    size="small"
+                    checked={form.allow_scale_in !== false}
+                    onChange={handleField('allow_scale_in')}
+                    color="primary"
+                  />
+                }
+                label={
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    Allow Scale-In on Held Positions
+                  </Typography>
+                }
+              />
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pl: 5 }}>
+                {form.allow_scale_in !== false
+                  ? 'Enabled: Pipeline may add shares to an already held position.'
+                  : 'Disabled: Blocks scale-in BUY signals for held symbols.'}
+              </Typography>
+            </Box>
+          </Box>
+
+          <Box
+            sx={{
+              p: 1.25,
+              borderRadius: 1.5,
+              border: `1px solid ${theme.palette.divider}`,
+              bgcolor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.7)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 1,
+            }}
+          >
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <Box
+                  sx={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: '8px',
+                    bgcolor: 'rgba(16,185,129,0.14)',
+                    color: tokens.success.main,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <AccountBalanceWalletIcon sx={{ fontSize: 18 }} />
+                </Box>
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    Maximum Capital Ceiling (Limit Buying Power)
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    Effective capital cap for simulation sizing &amp; risk audit (Full System mode)
+                  </Typography>
+                </Box>
+              </Box>
+              <Chip
+                size="small"
+                label={String(form.max_buying_power ?? '').trim()
+                  ? formatCurrency(form.max_buying_power)
+                  : `Live (${formatCurrency(systemDefaults.max_buying_power)})`}
+                sx={{ fontWeight: 700, height: 22, fontSize: '0.72rem' }}
+              />
+            </Box>
+
+            <TextField
+              id="backtest-input-max-buying-power"
+              size="small"
+              fullWidth
+              type="number"
+              value={form.max_buying_power}
+              onChange={handleField('max_buying_power')}
+              helperText="Range: $50.00 – $100M. Does not modify live trading settings."
+              InputProps={{
+                startAdornment: <InputAdornment position="start">$</InputAdornment>,
+                endAdornment: <InputAdornment position="end">USD</InputAdornment>,
+                inputProps: { min: 50, max: 100000000, step: 50 },
+              }}
+            />
+
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.75 }}>
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                Presets:
+              </Typography>
+              {[
+                { label: '$10,000', val: '10000' },
+                { label: '$25,000 (PDT)', val: '25000' },
+                { label: '$50,000', val: '50000' },
+                { label: '$100,000 (Default)', val: '100000' },
+                { label: '$500,000', val: '500000' },
+              ].map((p) => {
+                const active = Number(form.max_buying_power) === Number(p.val);
+                return (
+                  <Chip
+                    key={p.label}
+                    size="small"
+                    label={p.label}
+                    clickable
+                    variant={active ? 'filled' : 'outlined'}
+                    color={active ? 'primary' : 'default'}
+                    onClick={() => {
+                      touchedFieldsRef.current.add('max_buying_power');
+                      setForm((prev) => ({ ...prev, max_buying_power: p.val }));
+                    }}
+                  />
+                );
+              })}
+            </Box>
+          </Box>
+        </Box>
+
+        {/* Read-only Active Setup Summary (reflects current form including overrides) */}
         <Box
           id="backtest-system-strategy-summary"
           sx={{
@@ -912,12 +1327,36 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           <Chip
             size="small"
             variant="outlined"
-            label={`Eq: ${formatCurrency(form.starting_equity)} (${systemDefaults.equity_source})`}
+            label={`Eq: ${formatCurrency(form.starting_equity)} (${equityLabelSuffix})`}
           />
-          <Chip size="small" variant="outlined" label={`RVOL: ${String(form.min_rvol ?? '').trim() || 'off'}`} />
-          {isFullSystemMode && (
-            <Chip size="small" variant="outlined" label={`Scan: ${safeNum(screenerConfig?.scan_interval_seconds, 300)}s`} />
-          )}
+          <Chip
+            size="small"
+            variant="outlined"
+            label={`RVOL: ${String(form.min_rvol ?? '').trim() && String(form.max_rvol ?? '').trim() ? `${String(form.min_rvol).trim()}–${String(form.max_rvol).trim()}` : String(form.min_rvol ?? '').trim() ? `>= ${String(form.min_rvol).trim()}` : String(form.max_rvol ?? '').trim() ? `<= ${String(form.max_rvol).trim()}` : 'off'}`}
+          />
+          <Chip size="small" variant="outlined" label={`MinPx: $${safeNum(form.min_price, 10)}`} />
+          <Chip size="small" variant="outlined" label={`MinVol: ${safeNum(form.min_volume, 1000000).toLocaleString('en-US')}`} />
+          <Chip size="small" variant="outlined" label={`Lane: ${safeNum(form.max_candidates_per_lane, 5)}/lane`} />
+          <Chip size="small" variant="outlined" label={`Scan: ${safeNum(form.scan_interval_seconds, 300)}s`} />
+          <Chip
+            size="small"
+            variant="outlined"
+            color={form.mode_exit_enforcement_enabled ? 'primary' : 'default'}
+            label={`Exit Rules: ${form.mode_exit_enforcement_enabled ? 'ON' : 'OFF'}`}
+          />
+          <Chip
+            size="small"
+            variant="outlined"
+            color={form.allow_scale_in !== false ? 'primary' : 'default'}
+            label={`Scale-In: ${form.allow_scale_in !== false ? 'ON' : 'OFF'}`}
+          />
+          <Chip
+            size="small"
+            variant="outlined"
+            label={`Cap: ${String(form.max_buying_power ?? '').trim()
+              ? formatCurrency(form.max_buying_power)
+              : `Live (${formatCurrency(systemDefaults.max_buying_power)})`}`}
+          />
         </Box>
 
           {/* Actions */}
@@ -1071,8 +1510,22 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               <Chip
                 size="small"
                 variant="outlined"
-                label={`RVOL: ${safeNum(selectedRun.params.min_rvol, null) !== null ? `>= ${safeNum(selectedRun.params.min_rvol, 0)}` : 'off'}`}
+                label={`RVOL: ${safeNum(selectedRun.params.min_rvol, null) !== null ? `>= ${safeNum(selectedRun.params.min_rvol, 0)}` : 'off'}${safeNum(selectedRun.params.max_rvol, null) !== null ? ` <= ${safeNum(selectedRun.params.max_rvol, 0)}` : ''}`}
               />
+              {safeNum(selectedRun.params.min_price, null) !== null && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`MinPx: $${safeNum(selectedRun.params.min_price, 5)}`}
+                />
+              )}
+              {safeNum(selectedRun.params.min_volume, null) !== null && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`MinVol: ${safeNum(selectedRun.params.min_volume, 0).toLocaleString('en-US')}`}
+                />
+              )}
               <Chip
                 size="small"
                 variant="outlined"
@@ -1081,13 +1534,49 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               <Chip
                 size="small"
                 variant="outlined"
-                label={`Max Fetch: ${safeNum(selectedRun.params.max_new_fetches, null) !== null ? safeNum(selectedRun.params.max_new_fetches, 0) : '—'}`}
-              />
-              <Chip
-                size="small"
-                variant="outlined"
                 label={`Fetch: ${selectedRun.params.force_refresh ? 'fresh' : (selectedRun.params.allow_fetch ? 'on' : 'off')}`}
               />
+              {safeNum(selectedRun.params.max_candidates_per_lane, null) !== null && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`Lane: ${safeNum(selectedRun.params.max_candidates_per_lane, 5)}/lane`}
+                />
+              )}
+              {selectedRun.params.mode_exit_enforcement_enabled !== null && selectedRun.params.mode_exit_enforcement_enabled !== undefined && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`Exit Rules: ${selectedRun.params.mode_exit_enforcement_enabled ? 'ON' : 'OFF'}`}
+                />
+              )}
+              {selectedRun.params.allow_scale_in !== null && selectedRun.params.allow_scale_in !== undefined && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`Scale-In: ${selectedRun.params.allow_scale_in ? 'ON' : 'OFF'}`}
+                />
+              )}
+              {(() => {
+                const effCap = safeNum(
+                  selectedRun.params.max_buying_power ?? selectedRun?.result?.meta?.screener_config_used?.max_buying_power,
+                  null
+                );
+                return effCap !== null ? (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={`Cap: ${formatCurrency(effCap)}`}
+                  />
+                ) : null;
+              })()}
+              {safeNum(selectedRun.params.scan_interval_seconds, null) !== null && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`Scan: ${safeNum(selectedRun.params.scan_interval_seconds, 300)}s`}
+                />
+              )}
               {selectedRun.params.engine_mode === 'full_system' && (
                 <>
                   <Chip
@@ -1095,7 +1584,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                     variant="outlined"
                     label={`News: ${selectedRun.params.include_news ? 'on' : 'off'}`}
                   />
-                  {selectedRun?.result?.meta?.screener_config_used?.scan_interval_seconds != null && (
+                  {safeNum(selectedRun.params.scan_interval_seconds, null) === null &&
+                    selectedRun?.result?.meta?.screener_config_used?.scan_interval_seconds != null && (
                     <Chip
                       size="small"
                       variant="outlined"

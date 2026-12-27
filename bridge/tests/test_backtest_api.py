@@ -424,6 +424,105 @@ class TestBacktestStoreAndApi(unittest.TestCase):
                         api.post("/api/v1/backtest/run", json={"from_date": "2026-12-22", "to_date": "2026-12-22"}).status_code,
                         429,
                     )
+
+                    # 10. New live settings override validation & persistence
+                    conn_clear = sqlite3.connect(str(runs))
+                    conn_clear.execute("DELETE FROM backtest_runs")
+                    conn_clear.commit()
+                    conn_clear.close()
+                    self.assertEqual(
+                        api.post("/api/v1/backtest/run", json={"from_date": "2026-12-22", "to_date": "2026-12-22", "max_buying_power": 10}).status_code,
+                        422,
+                    )
+                    self.assertEqual(
+                        api.post("/api/v1/backtest/run", json={"from_date": "2026-12-22", "to_date": "2026-12-22", "scan_interval_seconds": 30}).status_code,
+                        422,
+                    )
+                    r_ovr = api.post(
+                        "/api/v1/backtest/run",
+                        json={
+                            "from_date": "2026-12-22",
+                            "to_date": "2026-12-22",
+                            "mode_exit_enforcement_enabled": True,
+                            "allow_scale_in": False,
+                            "max_buying_power": 50000.0,
+                            "scan_interval_seconds": 600,
+                        },
+                    )
+                    self.assertEqual(r_ovr.status_code, 202)
+                    ovr_params = r_ovr.json()["params"]
+                    self.assertIs(ovr_params["mode_exit_enforcement_enabled"], True)
+                    self.assertIs(ovr_params["allow_scale_in"], False)
+                    self.assertEqual(ovr_params["max_buying_power"], 50000.0)
+                    self.assertEqual(ovr_params["scan_interval_seconds"], 600)
+
+                    # 11. Unlimited max_new_fetches=None & live screener overrides BVA
+                    conn_clear = sqlite3.connect(str(runs))
+                    conn_clear.execute("DELETE FROM backtest_runs")
+                    conn_clear.commit()
+                    conn_clear.close()
+                    for bad_payload in [
+                        {"max_candidates_per_lane": 0},
+                        {"max_candidates_per_lane": 21},
+                        {"max_candidates_per_lane": True},
+                        {"max_candidates_per_lane": 5.5},
+                        {"min_price": 4.99},
+                        {"min_price": 10000.01},
+                        {"min_volume": 49999},
+                        {"min_volume": 1000000001},
+                        {"max_rvol": 0.05},
+                        {"max_rvol": 100.1},
+                        {"max_rvol": True},
+                        {"min_rvol": True},
+                        {"min_price": True},
+                        {"min_volume": True},
+                        {"min_rvol": 5.0, "max_rvol": 4.0},
+                        {"max_new_fetches": -1},
+                        {"max_new_fetches": True},
+                    ]:
+                        body = {"from_date": "2026-12-22", "to_date": "2026-12-22", **bad_payload}
+                        self.assertEqual(
+                            api.post("/api/v1/backtest/run", json=body).status_code,
+                            422,
+                            f"Expected 422 for {bad_payload}",
+                        )
+                    r_scr = api.post(
+                        "/api/v1/backtest/run",
+                        json={
+                            "from_date": "2026-12-22",
+                            "to_date": "2026-12-22",
+                            "max_new_fetches": None,
+                            "max_candidates_per_lane": 10,
+                            "min_price": 12.5,
+                            "min_volume": 500000,
+                            "min_rvol": 1.0,
+                            "max_rvol": 15.0,
+                        },
+                    )
+                    self.assertEqual(r_scr.status_code, 202)
+                    scr_params = r_scr.json()["params"]
+                    self.assertIsNone(scr_params["max_new_fetches"])
+                    self.assertEqual(scr_params["max_candidates_per_lane"], 10)
+                    self.assertEqual(scr_params["min_price"], 12.5)
+                    self.assertEqual(scr_params["min_volume"], 500000.0)
+                    self.assertEqual(scr_params["max_rvol"], 15.0)
+
+                    # 12. Partial max_rvol override < live screener_config.min_rvol -> 422 (not 202)
+                    scr_db = Path(tmp) / "screener_config.sqlite"
+                    sconn = sqlite3.connect(str(scr_db))
+                    sconn.execute(
+                        "CREATE TABLE screener_config (id INTEGER PRIMARY KEY, trading_mode TEXT, min_price REAL, max_price REAL, min_rvol REAL, max_rvol REAL, min_volume REAL, max_candidates_per_lane INTEGER)"
+                    )
+                    sconn.execute("INSERT INTO screener_config VALUES (1, 'DAY', 10.0, 500.0, 1.5, 20.0, 100000.0, 5)")
+                    sconn.commit()
+                    sconn.close()
+                    self.assertEqual(
+                        api.post(
+                            "/api/v1/backtest/run",
+                            json={"from_date": "2026-12-22", "to_date": "2026-12-22", "engine_mode": "full_system", "max_rvol": 1.0},
+                        ).status_code,
+                        422,
+                    )
             finally:
                 store.shutdown()
 
