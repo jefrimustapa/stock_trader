@@ -177,7 +177,7 @@ All Backtest Lab strategy and risk controls default to the current live settings
 | Parameter | API Field | Default | Bounds / Notes |
 | :--- | :--- | :--- | :--- |
 | **Trading Mode** | `trading_mode` | Live `trading_mode` (`DAY`/`SWING`) | `ALL`, `DAY`, `SWING` |
-| **Interval** | `interval` | `day` (SWING) / `15m` (DAY) | `1m`, `5m`, `15m`, `day` (auto-derived from `trading_mode`; not editable in Backtest UI form) |
+| **Interval** | `interval` | Auto (`1m` ≤7d, `5m` ≤60d for `full_system` DAY; `day` for SWING) | Omit/`null` in `full_system` DAY for live-like resolution (`meta.interval_fallback_reason` records Yahoo range fallbacks). Legacy `replay` accepts `1m`, `5m`, `15m`, `day`. |
 | **Stop Loss (%)** | `sl_pct` | Live `day_mode_max_sl_pct` (fraction) | `0 < x < 1` (read-only live default; not editable in Backtest UI form) |
 | **Take Profit (%)** | `tp_pct` | `2 ×` live SL% (fraction) | `0 < x < 1` (read-only live default; not editable in Backtest UI form) |
 | **Starting Equity** | `starting_equity` | Live account equity (fallback `$10,000`) | `> 0` USD (read-only live default; not editable in Backtest UI form) |
@@ -187,9 +187,17 @@ All Backtest Lab strategy and risk controls default to the current live settings
 | **Min ADV20 Volume** | `min_volume` | Live `screener_config.min_volume` (`1,000,000`) | `50,000–1,000,000,000` |
 | **Max Candidates / Lane** | `max_candidates_per_lane` | Live `screener_config.max_candidates_per_lane` (`5`) | Integer `1–20` per lane (`MOMENTUM` + `SETUP` dual-lane L0, up to `2×` unique symbols) |
 | **Max New Fetches** | `max_new_fetches` | `null` (unlimited) | No artificial per-run fetch cap (Moomoo OpenD account quota still applies when `allow_fetch=true`) |
-| **Scan Interval (s)** | `scan_interval_seconds` | Live `screener_config.scan_interval_seconds` (`300`) | Integer `60–3600` (Full System intraday cadence) |
-| **Enforce Mode-Specific Exit Rules** | `mode_exit_enforcement_enabled` | Live `screener_config.mode_exit_enforcement_enabled` (`false`) | `true`: DAY 15:50 NY EOD close; `false`: no forced time-exit (omitting in Replay API preserves legacy `true`) |
+| **Scan Interval (s)** | `scan_interval_seconds` | Live `screener_config.scan_interval_seconds` (`300`) | Integer `60–3600` (Full System intraday entry-scan cadence; Exit Sentinel checks every fine base bar) |
+| **Enforce Mode-Specific Exit Rules** | `mode_exit_enforcement_enabled` | Live `screener_config.mode_exit_enforcement_enabled` (`false`) | Full System `DAY` positions always flatten at session EOD (`15:50 ET` full-day / `12:50 ET` half-day) regardless of this flag. |
 | **Allow Scale-In on Held Positions** | `allow_scale_in` | Live `screener_config.allow_scale_in` (`true`) | `true`: opens independent scale-in lots (max 3 lots/symbol) in Full System mode |
 | **Maximum Capital Ceiling** | `max_buying_power` | Live `screener_config.max_buying_power` (`$100,000`) | `$50 – $100,000,000` (matches live; blank uses live default; Full System sizing & risk audit cap) |
 
 Use **Reset to Live Settings** in Backtest Lab to clear manual overrides and re-sync with live values.
+
+### Full System Live Parity Rules
+- **Base bars & cadence:** `full_system` DAY auto-selects `1m` (≤7d or `moomoo_subscribed`) or `5m` (≤60d Yahoo fallback) instead of hardcoded `15m`, honoring `scan_interval_seconds` for entry scans and checking exits on every base bar. Dates >60d ago for `DAY` + Yahoo fail closed with HTTP 422.
+- **NYSE Calendar:** Skips observed NYSE holidays and applies half-day early-close windows (`11:50 ET` DAY entry cutoff, `12:50 ET` EOD flatten on Christmas Eve, Black Friday, July 3).
+- **Hard Rules & Gates:** Enforces Rule 1 (`1%` risk budget on full effective equity via `MAX_SINGLE_TRADE_RISK_PCT`, rejects `qty_by_risk == 0`), Rule 2 (5% daily drawdown circuit breaker), Rule 3 (PDT 3 day trades/5 business days for effective equity `< $25k`), Rule 4 (`$5` floor), Rule 5 (`qty <= 1%` daily ADV20 when available), `resolve_position_limits()` (max concurrent positions & single-counter `%`), and `MoomooFeeModel.evaluate_fee_drag_gate()`.
+- **Exit Sentinel:** ATR-based SL (clamped `<= DAY_MODE_MAX_SL_PCT` `4%` in DAY), Mode A TP1 50% partial exit (`qty >= 2`, fee drag `<= 30%`) + ceilinged SELL-fee-verified runner breakeven SL + Chandelier trailing stop (`hwm - 2.0 * ATR`), followed by SWING volatility surge (`> 2.5 * ATR`).
+- **L0 / L1–L3:** Computes `rs_spy` (benchmarking `US.SPY` without forcing it into candidate lanes), fixes VCP contraction `SETUP` lane scoring, hard-blocks `rsi_14 > DAY_MAX_RSI_14` (`75.0`) in DAY, treats buyout keywords as hard veto (no positive bonus for `"acquisition"`), gates LLM `BUY` confidence `< 0.65`, separates `POST_EXIT_COOLDOWN_MINUTES=60` from watchlist cooldown (`30m`), and counts deduplicated `SKIP`/`NO_DATA` rows from `decision_log` in `summary` (`meta.skip_counts_by_reason` records raw per-tick skip counts).
+- **Provider note:** Yahoo spark daily bars do not include market cap or 52-week high proximity, and Yahoo `1m` is capped at ~7 days.

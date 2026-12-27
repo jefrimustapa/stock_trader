@@ -17,7 +17,7 @@ import os
 import sqlite3
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -131,7 +131,7 @@ class BacktestConfig:
     to_date: str
     source: str = "orders"
     trading_mode: str = "ALL"
-    interval: str = "5m"
+    interval: Optional[str] = "5m"
     entry_start: Optional[time] = None
     entry_cutoff: Optional[time] = None
     eod_cutoff: time = DEFAULT_DAY_EOD_CUTOFF
@@ -164,7 +164,10 @@ class BacktestConfig:
         if self.trading_mode not in ALLOWED_MODES:
             raise ValueError(f"Unsupported trading_mode '{self.trading_mode}'. Allowed: {ALLOWED_MODES}")
 
-        self.interval = _normalize_interval(self.interval)
+        if self.interval is None or not str(self.interval).strip():
+            self.interval = None
+        else:
+            self.interval = _normalize_interval(self.interval)
         if self.trading_mode == "DAY" and self.interval == "day":
             raise ValueError(
                 "interval='day' cannot be used with trading_mode='DAY' (no intraday post-entry bars)"
@@ -799,7 +802,11 @@ def _simulate_single_trade(
     return base
 
 
-def _compute_summary(trades: List[Dict[str, Any]], starting_equity: float) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+def _compute_summary(
+    trades: List[Dict[str, Any]],
+    starting_equity: float,
+    decision_log: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     executed = [
         t
         for t in trades
@@ -807,8 +814,12 @@ def _compute_summary(trades: List[Dict[str, Any]], starting_equity: float) -> Tu
         and not str(t["exit_reason"]).startswith("FILTERED_OUT")
         and t["exit_reason"] != "NO_DATA"
     ]
-    filtered_count = sum(1 for t in trades if str(t.get("exit_reason") or "").startswith("FILTERED_OUT"))
-    no_data_count = sum(1 for t in trades if t.get("exit_reason") == "NO_DATA")
+    if decision_log is not None:
+        filtered_count = sum(1 for d in decision_log if str(d.get("decision") or "").upper() == "SKIP")
+        no_data_count = sum(1 for d in decision_log if str(d.get("decision") or "").upper() == "NO_DATA")
+    else:
+        filtered_count = sum(1 for t in trades if str(t.get("exit_reason") or "").startswith("FILTERED_OUT"))
+        no_data_count = sum(1 for t in trades if t.get("exit_reason") == "NO_DATA")
 
     gross_pnl = round(sum(float(t["gross_pnl"]) for t in executed), 2)
     est_fees = round(sum(float(t["est_fees"]) for t in executed), 2)
@@ -894,16 +905,18 @@ def run_backtest(
     records, loader_meta = _load_records(db_path, config)
     bars_by_symbol: Dict[str, List[Dict[str, Any]]] = {}
 
+    eff_interval = config.interval or ("day" if config.trading_mode == "SWING" else "5m")
+    sim_config = replace(config, interval=eff_interval) if config.interval is None else config
     for rec in records:
-        skip_reason, _ = _check_entry_eligibility(rec, config)
+        skip_reason, _ = _check_entry_eligibility(rec, sim_config)
         if skip_reason is not None:
             continue
         sym = rec["symbol"]
         if sym in bars_by_symbol:
             continue
-        bars_by_symbol[sym] = cache.get_bars(sym, config.interval, config.from_date, config.to_date)
+        bars_by_symbol[sym] = cache.get_bars(sym, eff_interval, sim_config.from_date, sim_config.to_date)
 
-    trades = [_simulate_single_trade(rec, bars_by_symbol.get(rec["symbol"], []), config) for rec in records]
+    trades = [_simulate_single_trade(rec, bars_by_symbol.get(rec["symbol"], []), sim_config) for rec in records]
     summary, equity_curve = _compute_summary(trades, config.starting_equity)
 
     bias_note = (
@@ -918,7 +931,7 @@ def run_backtest(
             "to_date": config.to_date,
             "source": config.source,
             "trading_mode": config.trading_mode,
-            "interval": config.interval,
+            "interval": eff_interval,
             "sl_pct": config.sl_pct,
             "tp_pct": config.tp_pct,
             "min_rvol": config.min_rvol,

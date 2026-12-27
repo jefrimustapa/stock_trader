@@ -363,6 +363,12 @@ def build_yahoo_fetcher(
         except ValueError as exc:
             return {"status": "ERROR", "candles": [], "is_complete": False, "error": f"Invalid date range: {exc}"}
 
+        age_days = (datetime.now(NY_TZ).date() - start_d.date()).days
+        if yahoo_interval == "1m" and age_days > 7:
+            logger.warning("Yahoo 1m range limit (~7d) exceeded for %s start=%s (age=%dd)", symbol, start_date, age_days)
+        elif yahoo_interval in ("5m", "15m") and age_days > 60:
+            logger.warning("Yahoo %s range limit (~60d) exceeded for %s start=%s (age=%dd)", yahoo_interval, symbol, start_date, age_days)
+
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote_plus(ticker)}"
         params = {
             "period1": str(p1),
