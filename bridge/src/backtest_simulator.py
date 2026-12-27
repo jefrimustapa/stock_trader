@@ -9,6 +9,7 @@ pessimistic SL-first bar-by-bar exit simulation.
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -25,6 +26,8 @@ from .backtest_engine import (
 from .backtest_providers import (
     clean_us_ticker,
     fetch_point_in_time_news,
+    fetch_yahoo_screener_symbols,
+    fetch_yahoo_spark_daily_batch,
     get_active_llm_backend,
     normalize_us_symbol,
     call_stateless_llm,
@@ -36,6 +39,7 @@ logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
 
 MAX_FULL_SYSTEM_SYMBOLS = 20
+MAX_BROAD_POOL_SYMBOLS = 200
 MAX_LLM_CALLS_PER_RUN = 20
 MAX_PAPERCLIP_LLM_CALLS_PER_RUN = 5
 
@@ -107,6 +111,127 @@ def resolve_universe(symbols: Optional[List[str]]) -> List[str]:
         if len(out) >= MAX_FULL_SYSTEM_SYMBOLS:
             break
     return out
+
+
+def load_historical_db_symbols(source_db_path: Path | str, limit: int = 100) -> List[str]:
+    """Read distinct historical US symbols from paper_orders / pipeline_candidates (read-only)."""
+    path = Path(source_db_path)
+    if not path.exists():
+        return []
+    found: List[str] = []
+    seen = set()
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            for table in ("paper_orders", "pipeline_candidates"):
+                try:
+                    rows = conn.execute(
+                        f"SELECT DISTINCT symbol FROM {table} WHERE symbol IS NOT NULL AND symbol != '' LIMIT ?",
+                        (limit,),
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    continue
+                for (raw_sym,) in rows:
+                    norm = normalize_us_symbol(raw_sym)
+                    if norm and norm not in seen:
+                        seen.add(norm)
+                        found.append(norm)
+                        if len(found) >= limit:
+                            return found
+        finally:
+            conn.close()
+    except Exception as exc:
+        logger.warning("Could not load historical DB symbols: %s", type(exc).__name__)
+    return found
+
+
+def _resolve_spark_range(from_date: str) -> str:
+    """Pick a Yahoo spark lookback range covering from_date relative to today."""
+    try:
+        target = datetime.strptime(from_date, "%Y-%m-%d").date()
+        age_days = max(0, (datetime.now(NY_TZ).date() - target).days)
+    except ValueError:
+        return "1mo"
+    if age_days <= 20:
+        return "1mo"
+    if age_days <= 75:
+        return "3mo"
+    if age_days <= 165:
+        return "6mo"
+    if age_days <= 350:
+        return "1y"
+    if age_days <= 700:
+        return "2y"
+    return "5y"
+
+
+def screen_broad_universe_l0(
+    daily_by_symbol: Dict[str, List[Dict[str, Any]]],
+    *,
+    as_of_date: str,
+    min_price: float,
+    max_price: float,
+    min_rvol: float = 0.0,
+    top_n: int = MAX_FULL_SYSTEM_SYMBOLS,
+) -> Tuple[List[str], Dict[str, int]]:
+    """
+    Stage 1-3 broad L0 screen using ONLY daily bars strictly BEFORE `as_of_date`.
+    Returns (selected_symbols, funnel_counts) with zero future bar leakage.
+    """
+    pool_size = len(daily_by_symbol)
+    quality_passed = 0
+    scored: List[Tuple[float, str]] = []
+
+    def _safe_pos_float(val: Any, fallback: float) -> float:
+        try:
+            f = float(val)
+            return f if math.isfinite(f) and f >= 0 else fallback
+        except (TypeError, ValueError):
+            return fallback
+
+    for sym, bars in daily_by_symbol.items():
+        pre = sorted(
+            [
+                b for b in bars
+                if isinstance(b, dict) and str(b.get("date") or "").strip() and str(b.get("date")).strip() < as_of_date
+            ],
+            key=lambda b: str(b.get("date")).strip(),
+        )
+        if not pre:
+            continue
+        last = pre[-1]
+        try:
+            price = float(last.get("close") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(price) or price < min_price or price > max_price:
+            continue
+        quality_passed += 1
+        vols = [_safe_pos_float(b.get("volume"), 0.0) for b in pre]
+        adv = sum(vols[:-1]) / max(1, len(vols) - 1) if len(vols) > 1 else (vols[-1] if vols else 0.0)
+        last_vol = vols[-1] if vols else 0.0
+        rvol = (last_vol / adv) if adv > 0 else 1.0
+        if min_rvol > 0 and rvol < min_rvol:
+            continue
+        prev_close = _safe_pos_float(pre[-2].get("close"), price) if len(pre) >= 2 else price
+        if prev_close <= 0:
+            prev_close = price
+        chg_pct = abs((price - prev_close) / prev_close) * 100.0 if prev_close > 0 else 0.0
+        open_p = _safe_pos_float(last.get("open"), price) or price
+        high_p = _safe_pos_float(last.get("high"), price) or price
+        low_p = _safe_pos_float(last.get("low"), price) or price
+        range_pct = ((high_p - low_p) / open_p) * 100.0 if open_p > 0 else 0.0
+        # Rank by RVOL + daily range + absolute momentum (mirrors Stage 3 Dual-Lane)
+        rank_score = (min(rvol, 5.0) * 1.5) + (min(range_pct, 20.0) * 0.4) + (min(chg_pct, 20.0) * 0.3)
+        scored.append((rank_score, sym))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    selected = [sym for _, sym in scored[:max(1, top_n)]]
+    return selected, {
+        "pool_size": pool_size,
+        "stage2_quality_passed": quality_passed,
+        "stage4_kline_selected": len(selected),
+    }
 
 
 def _iter_weekdays(from_date: str, to_date: str) -> List[str]:
@@ -202,17 +327,65 @@ def run_full_system_backtest(
     symbols: Optional[List[str]] = None,
     news_fetcher: Optional[Callable[[str, str, str, datetime], Tuple[List[Dict[str, Any]], int]]] = None,
     llm_caller: Optional[Callable[..., Dict[str, Any]]] = None,
+    broad_pool_fetcher: Optional[Callable[[], List[str]]] = None,
+    spark_fetcher: Optional[Callable[[List[str]], Dict[str, List[Dict[str, Any]]]]] = None,
 ) -> Dict[str, Any]:
     """Run a point-in-time L0 -> L4 full system simulation over [from_date, to_date]."""
     screener_cfg = load_active_screener_config(source_db_path)
     effective_mode = screener_cfg["trading_mode"] if config.trading_mode == "ALL" else config.trading_mode
-    universe = resolve_universe(symbols)
     trade_dates = _iter_weekdays(config.from_date, config.to_date)
 
     eff_min_rvol = float(config.min_rvol) if config.min_rvol is not None else float(screener_cfg["min_rvol"])
     eff_min_price = max(5.0, float(screener_cfg["min_price"]))  # Rule 4 penny stock floor for BUY
     eff_max_price = float(screener_cfg["max_price"])
     win_start, win_cutoff = config.effective_window(effective_mode)
+
+    # 2-Stage Broad L0 Funnel when user omits explicit tickers on Yahoo provider
+    l0_funnel: Optional[Dict[str, Any]] = None
+    if symbols:
+        universe = resolve_universe(symbols)
+    elif data_provider == "yahoo":
+        db_syms = load_historical_db_symbols(source_db_path, limit=100)
+        scr_syms = broad_pool_fetcher() if broad_pool_fetcher is not None else fetch_yahoo_screener_symbols(count_per_screener=100)
+        pool: List[str] = []
+        seen_pool = set()
+        for src_list in (db_syms, scr_syms, DEFAULT_UNIVERSE):
+            for s in src_list:
+                norm = normalize_us_symbol(s)
+                if norm and norm not in seen_pool:
+                    seen_pool.add(norm)
+                    pool.append(norm)
+                    if len(pool) >= MAX_BROAD_POOL_SYMBOLS:
+                        break
+            if len(pool) >= MAX_BROAD_POOL_SYMBOLS:
+                break
+        spark_range = _resolve_spark_range(config.from_date)
+        daily_map = spark_fetcher(pool) if spark_fetcher is not None else fetch_yahoo_spark_daily_batch(pool, range_str=spark_range)
+        selected, counts = screen_broad_universe_l0(
+            daily_map,
+            as_of_date=config.from_date,
+            min_price=eff_min_price,
+            max_price=eff_max_price,
+            min_rvol=eff_min_rvol,
+            top_n=MAX_FULL_SYSTEM_SYMBOLS,
+        )
+        fallback_used = not bool(selected)
+        universe = selected if selected else resolve_universe(None)
+        l0_funnel = {
+            **counts,
+            "pool_size": len(pool),
+            "spark_returned": len(daily_map),
+            "stage4_kline_selected": len(universe),
+            "fallback_used": fallback_used,
+            "spark_range": spark_range,
+            "sources": {
+                "db_history": len(db_syms),
+                "yahoo_screener": len(scr_syms),
+                "seed_defaults": len(DEFAULT_UNIVERSE),
+            },
+        }
+    else:
+        universe = resolve_universe(None)
 
     news_fn = news_fetcher or fetch_point_in_time_news
     llm_fn = llm_caller or call_stateless_llm
@@ -509,6 +682,7 @@ def run_full_system_backtest(
             "to_date": config.to_date,
             "interval": config.interval,
             "symbols_scanned": universe,
+            "l0_funnel": l0_funnel,
             "llm_calls_used": llm_calls_used,
             "screener_config_used": screener_cfg,
         },

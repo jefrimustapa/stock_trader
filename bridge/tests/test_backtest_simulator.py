@@ -572,3 +572,161 @@ def test_paperclip_backend_meta_and_cap_enforced(tmp_path: Path):
         )
     assert result["meta"]["llm_backend"] == "paperclip"
     assert result["meta"]["llm_calls_used"] == 5
+
+
+def test_yahoo_spark_parser_and_broad_l0_funnel():
+    from bridge.src.backtest_providers import parse_yahoo_spark_payload
+    from bridge.src.backtest_simulator import screen_broad_universe_l0
+
+    spark_payload = {
+        "spark": {
+            "result": [
+                {
+                    "symbol": "NVDA",
+                    "response": [
+                        {
+                            "timestamp": [1734705000, 1734964200],  # 2024-12-20, 2024-12-23
+                            "indicators": {
+                                "quote": [
+                                    {
+                                        "open": [130.0, 132.0],
+                                        "high": [135.0, 140.0],
+                                        "low": [129.0, 131.0],
+                                        "close": [134.0, 139.0],
+                                        "volume": [1000, 3000],
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                },
+                {
+                    "symbol": "BAD",
+                    "response": [
+                        {
+                            "timestamp": [1734964200],
+                            "indicators": {"quote": [{"close": [float("nan")], "volume": [100]}]},
+                        }
+                    ],
+                },
+            ]
+        }
+    }
+    parsed = parse_yahoo_spark_payload(spark_payload)
+    assert "US.NVDA" in parsed
+    assert len(parsed["US.NVDA"]) == 2
+    assert "US.BAD" not in parsed
+
+    # Strict < as_of_date anti-leak test: future bar on 2024-12-25 MUST be ignored
+    daily = {
+        "US.PENNY": [{"date": "2024-12-23", "open": 2.0, "high": 2.5, "low": 1.9, "close": 2.2, "volume": 50000}],
+        "US.QUIET": [
+            {"date": "2024-12-22", "open": 50.0, "high": 50.5, "low": 49.5, "close": 50.0, "volume": 1000},
+            {"date": "2024-12-23", "open": 50.0, "high": 50.2, "low": 49.8, "close": 50.1, "volume": 1000},
+        ],
+        "US.ACTIVE": [
+            {"date": "2024-12-22", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000},
+            {"date": "2024-12-23", "open": 100.0, "high": 110.0, "low": 99.0, "close": 108.0, "volume": 5000},
+        ],
+        "US.FUTUREONLY": [
+            {"date": "2024-12-25", "open": 100.0, "high": 150.0, "low": 99.0, "close": 145.0, "volume": 99999},
+        ],
+    }
+    selected, counts = screen_broad_universe_l0(
+        daily,
+        as_of_date="2024-12-24",
+        min_price=5.0,
+        max_price=500.0,
+        min_rvol=0.0,
+        top_n=2,
+    )
+    assert counts["pool_size"] == 4
+    assert counts["stage2_quality_passed"] == 2  # PENNY & FUTUREONLY excluded
+    assert selected == ["US.ACTIVE", "US.QUIET"]
+    assert "US.FUTUREONLY" not in selected
+
+    # Dynamic spark range selection & NaN close / unsorted bar handling
+    from bridge.src.backtest_simulator import _resolve_spark_range
+    from datetime import timedelta
+    today = datetime.now(timezone.utc).date()
+    assert _resolve_spark_range((today - timedelta(days=5)).strftime("%Y-%m-%d")) == "1mo"
+    assert _resolve_spark_range((today - timedelta(days=45)).strftime("%Y-%m-%d")) == "3mo"
+    assert _resolve_spark_range((today - timedelta(days=120)).strftime("%Y-%m-%d")) == "6mo"
+    assert _resolve_spark_range((today - timedelta(days=240)).strftime("%Y-%m-%d")) == "1y"
+
+    unsorted_nan = {
+        "US.NANCLOSE": [{"date": "2024-12-23", "open": 10.0, "high": 11.0, "low": 9.0, "close": float("nan"), "volume": 1000}],
+        "US.EMPTYDATE": [{"date": "", "open": 20.0, "high": 21.0, "low": 19.0, "close": 20.5, "volume": 1000}],
+        "US.UNSORTED": [
+            {"date": "2024-12-23", "open": 100.0, "high": 105.0, "low": 99.0, "close": 104.0, "volume": float("nan")},
+            {"date": "2024-12-22", "open": 95.0, "high": 99.0, "low": 94.0, "close": 98.0, "volume": 1000},
+        ],
+    }
+    unsorted_sel, nan_counts = screen_broad_universe_l0(unsorted_nan, as_of_date="2024-12-24", min_price=5.0, max_price=500.0)
+    assert nan_counts["stage2_quality_passed"] == 1
+    assert unsorted_sel == ["US.UNSORTED"]
+
+
+def test_yahoo_screener_spark_429_and_db_symbols(tmp_path: Path):
+    from bridge.src.backtest_providers import fetch_yahoo_screener_symbols, fetch_yahoo_spark_daily_batch
+    from bridge.src.backtest_simulator import load_historical_db_symbols
+
+    # 1. fetch_yahoo_screener_symbols filters out non-alpha tickers & stops on 429
+    calls = []
+
+    class FakeResp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class ScreenerClient:
+        def get(self, url, headers=None, timeout=None):
+            calls.append(url)
+            if "most_actives" in url:
+                return FakeResp(200, {"finance": {"result": [{"quotes": [{"symbol": "NVDA"}, {"symbol": "BRK-B"}, {"symbol": "^GSPC"}, {"symbol": "AMD"}]}]}})
+            return FakeResp(429, {})
+
+    scr = fetch_yahoo_screener_symbols(count_per_screener=10, http_client=ScreenerClient())
+    assert scr == ["US.NVDA", "US.AMD"]
+
+    # 2. fetch_yahoo_spark_daily_batch stops immediately on 429
+    spark_calls = []
+
+    class Spark429Client:
+        def get(self, url, headers=None, timeout=None):
+            spark_calls.append(url)
+            return FakeResp(429, {})
+
+    res = fetch_yahoo_spark_daily_batch([f"S{i}" for i in range(45)], batch_size=20, delay_seconds=0.0, http_client=Spark429Client())
+    assert res == {}
+    assert len(spark_calls) == 1
+
+    # 3. load_historical_db_symbols reads safely even if only one table exists
+    db = tmp_path / "hist.sqlite"
+    conn = sqlite3.connect(str(db))
+    conn.execute("CREATE TABLE paper_orders (symbol TEXT)")
+    conn.execute("INSERT INTO paper_orders VALUES ('US.PLTR'), ('nvda'), ('')")
+    conn.commit()
+    conn.close()
+    assert load_historical_db_symbols(db) == ["US.PLTR", "US.NVDA"]
+
+    # 4. End-to-end meta.l0_funnel fallback flag & pool_size == len(pool)
+    cache_db = tmp_path / "cache.sqlite"
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=lambda *a: {"status": "OK", "candles": [], "is_complete": False}, max_new_fetches=0, allow_fetch=False)
+    cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="orders", trading_mode="DAY", interval="5m")
+    out = run_full_system_backtest(
+        db,
+        cache,
+        cfg,
+        data_provider="yahoo",
+        broad_pool_fetcher=lambda: ["US.AMD", "US.TSLA"],
+        spark_fetcher=lambda pool: {},
+    )
+    funnel = out["meta"]["l0_funnel"]
+    assert funnel["fallback_used"] is True
+    assert funnel["spark_returned"] == 0
+    assert funnel["pool_size"] >= 4
+    assert funnel["stage4_kline_selected"] == len(out["meta"]["symbols_scanned"])

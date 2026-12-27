@@ -961,6 +961,14 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>
                   Funnel:
                 </Typography>
+                {selectedRun?.result?.meta?.l0_funnel && (
+                  <>
+                    <Chip size="small" variant="outlined" label={`${selectedRun.result.meta.l0_funnel.pool_size ?? 0} Pool`} />
+                    <Typography variant="caption" color="text.secondary">→</Typography>
+                    <Chip size="small" variant="outlined" label={`${selectedRun.result.meta.l0_funnel.stage2_quality_passed ?? 0} L0 Quality`} />
+                    <Typography variant="caption" color="text.secondary">→</Typography>
+                  </>
+                )}
                 <Chip size="small" variant="outlined" label={`${funnelStats.scanned} Scanned`} />
                 <Typography variant="caption" color="text.secondary">→</Typography>
                 <Chip size="small" variant="outlined" label={`${funnelStats.l0Passed} L0 Passed`} />
