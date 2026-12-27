@@ -8,6 +8,13 @@ import {
   formatProfitFactor,
   resolveSystemStrategyDefaults,
   hasStrategyOverrides,
+  isRunActive,
+  dedupeRunsById,
+  summarizeRuns,
+  filterAndSortRuns,
+  computeRunDuration,
+  formatRelativeTime,
+  getBulkSelectionSummary,
 } from './src/utils/backtestHelpers.js';
 
 // 1. buildBacktestPayload valid baseline
@@ -243,6 +250,119 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   });
   assert.equal(moomooOn.error, null);
   assert.equal(moomooOn.payload.allow_fetch, true);
+}
+
+// 9. Run History helpers BVA & branch coverage
+{
+  // Empty / malformed safety
+  assert.deepEqual(summarizeRuns(null), { total: 0, completed: 0, active: 0, failed: 0, profitable: 0, bestNetPnl: null });
+  assert.deepEqual(filterAndSortRuns(undefined, { status: 'COMPLETED' }), []);
+  assert.deepEqual(dedupeRunsById([{ run_id: 'r1' }, null], [{ run_id: 'r1' }, { run_id: 'r2' }, { run_id: '' }]), [{ run_id: 'r1' }, { run_id: 'r2' }]);
+  assert.equal(isRunActive('PENDING'), true);
+  assert.equal(isRunActive('running'), true);
+  assert.equal(isRunActive('COMPLETED'), false);
+  assert.equal(isRunActive('FAILED'), false);
+
+  const sampleRuns = [
+    {
+      run_id: 'bt_001',
+      status: 'COMPLETED',
+      created_at: '2026-12-27T08:00:00Z',
+      started_at: '2026-12-27T08:00:01Z',
+      finished_at: '2026-12-27T08:02:15Z',
+      params: { engine_mode: 'full_system', data_provider: 'moomoo_subscribed', decision_engine: 'llm', from_date: '2026-12-20', to_date: '2026-12-24', symbols: ['AAPL', 'NVDA'] },
+      summary: { executed_trades: 5, win_rate_pct: 60, net_pnl: 120.5 },
+    },
+    {
+      run_id: 'bt_002',
+      status: 'RUNNING',
+      created_at: '2026-12-27T08:10:00Z',
+      params: { engine_mode: 'replay', source: 'orders', trading_mode: 'DAY', from_date: '2026-12-21', to_date: '2026-12-25' },
+      summary: null,
+    },
+    {
+      run_id: 'bt_003',
+      status: 'FAILED',
+      created_at: '2026-12-27T07:50:00Z',
+      params: { engine_mode: 'replay', source: 'candidates', trading_mode: 'SWING', from_date: '2026-12-10', to_date: '2026-12-15' },
+      summary: null,
+    },
+    {
+      run_id: 'bt_004',
+      status: 'COMPLETED',
+      created_at: '2026-12-27T08:05:00Z',
+      params: { engine_mode: 'full_system', data_provider: 'yahoo', decision_engine: 'rule_based', from_date: '2026-12-18', to_date: '2026-12-22' },
+      summary: { executed_trades: 2, win_rate_pct: Number.NaN, net_pnl: -30.25 },
+    },
+    {
+      run_id: 'bt_005',
+      status: 'PENDING',
+      created_at: '2026-12-27T08:12:00Z',
+      params: { engine_mode: 'replay' },
+      summary: null,
+    },
+  ];
+
+  // summarizeRuns
+  const sum = summarizeRuns(sampleRuns);
+  assert.deepEqual(sum, { total: 5, completed: 2, active: 2, failed: 1, profitable: 1, bestNetPnl: 120.5 });
+
+  // status filter (ACTIVE includes PENDING + RUNNING)
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { status: 'ACTIVE' }).map((r) => r.run_id), ['bt_005', 'bt_002']);
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { status: 'FAILED' }).map((r) => r.run_id), ['bt_003']);
+
+  // mode filter + search (symbols, provider, case-insensitive)
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { engineMode: 'full_system' }).map((r) => r.run_id), ['bt_004', 'bt_001']);
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { search: 'nvda' }).map((r) => r.run_id), ['bt_001']);
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { search: 'moomoo' }).map((r) => r.run_id), ['bt_001']);
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { search: 'yahoo' }).map((r) => r.run_id), ['bt_004']);
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { search: 'rule' }).map((r) => r.run_id), ['bt_004']);
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { search: 'no-match-xyz' }), []);
+
+  // sort with null/NaN pushed last
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { sortBy: 'pnl_desc' }).slice(0, 2).map((r) => r.run_id), ['bt_001', 'bt_004']);
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { sortBy: 'pnl_asc' }).slice(0, 2).map((r) => r.run_id), ['bt_004', 'bt_001']);
+  assert.deepEqual(filterAndSortRuns(sampleRuns, { sortBy: 'trades_desc' }).slice(0, 2).map((r) => r.run_id), ['bt_001', 'bt_004']);
+  assert.equal(filterAndSortRuns(sampleRuns, { sortBy: 'win_rate_desc' })[0].run_id, 'bt_001');
+  assert.equal(filterAndSortRuns(sampleRuns, { sortBy: 'oldest' })[0].run_id, 'bt_003');
+
+  // computeRunDuration BVA
+  assert.equal(computeRunDuration(null, '2026-12-27T08:02:15Z'), '—');
+  assert.equal(computeRunDuration('invalid', '2026-12-27T08:02:15Z'), '—');
+  assert.equal(computeRunDuration('2026-12-27T08:02:15Z', '2026-12-27T08:00:00Z'), '—');
+  assert.equal(computeRunDuration('2026-12-27T08:00:00Z', '2026-12-27T08:00:45Z'), '45s');
+  assert.equal(computeRunDuration('2026-12-27T08:00:00Z', '2026-12-27T08:02:05Z'), '2m 05s');
+  assert.equal(computeRunDuration('2026-12-27T08:00:00Z', '2026-12-27T09:05:00Z'), '1h 05m');
+
+  // formatRelativeTime BVA (including future clock skew)
+  const nowMs = Date.parse('2026-12-27T08:15:00Z');
+  assert.equal(formatRelativeTime(null, nowMs), '—');
+  assert.equal(formatRelativeTime('invalid', nowMs), '—');
+  assert.equal(formatRelativeTime('2026-12-27T08:20:00Z', nowMs), 'just now');
+  assert.equal(formatRelativeTime('2026-12-27T08:14:30Z', nowMs), '30s ago');
+  assert.equal(formatRelativeTime('2026-12-27T08:05:00Z', nowMs), '10m ago');
+  assert.equal(formatRelativeTime('2026-12-27T05:15:00Z', nowMs), '3h ago');
+  assert.equal(formatRelativeTime('2026-12-25T08:15:00Z', nowMs), '2d ago');
+  assert.equal(formatRelativeTime('2026-10-01T08:15:00Z', nowMs), '2026-10-01');
+
+  // getBulkSelectionSummary BVA (mixed statuses + stale IDs)
+  assert.equal(getBulkSelectionSummary(sampleRuns, []).canCompare, false);
+  const twoCompleted = getBulkSelectionSummary(sampleRuns, ['bt_001', 'bt_004', 'stale_id']);
+  assert.equal(twoCompleted.selectedCount, 2);
+  assert.equal(twoCompleted.canCompare, true);
+  assert.equal(twoCompleted.canDelete, true);
+  assert.deepEqual(twoCompleted.activeIds, []);
+
+  const threeMixed = getBulkSelectionSummary(sampleRuns, ['bt_001', 'bt_004', 'bt_002']);
+  assert.equal(threeMixed.selectedCount, 3);
+  assert.equal(threeMixed.canCompare, false);
+  assert.deepEqual(threeMixed.deletableIds, ['bt_001', 'bt_004']);
+  assert.deepEqual(threeMixed.activeIds, ['bt_002']);
+
+  const onlyActive = getBulkSelectionSummary(sampleRuns, ['bt_002', 'bt_005']);
+  assert.equal(onlyActive.canCompare, false);
+  assert.equal(onlyActive.canDelete, false);
+  assert.equal(onlyActive.activeIds.length, 2);
 }
 
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');
