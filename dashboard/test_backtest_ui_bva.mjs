@@ -101,34 +101,63 @@ assert.equal(formatProfitFactor(1.456), '1.46');
 {
   const defFallback = resolveSystemStrategyDefaults({});
   assert.equal(defFallback.active_mode, 'DAY');
+  assert.equal(defFallback.interval, '15m');
+  assert.equal(defFallback.min_rvol, '');
+  assert.equal(defFallback.sl_pct, '0.04');
+  assert.equal(defFallback.tp_pct, '0.08');
   assert.equal(defFallback.equity_source, 'fallback');
   assert.equal(defFallback.starting_equity, '10000.00');
 
   const defZeroSkip = resolveSystemStrategyDefaults({
-    statusData: { trading_mode: 'SWING', bridge: { total_equity: 0, account_info: { total_equity: '' } } },
+    statusData: { trading_mode: 'SWING', bridge: { total_equity: 0, day_mode_max_sl_pct: 3, account_info: { total_equity: '' } } },
+    screenerConfig: { min_rvol: 1.5 },
     portfolioData: { summary: { net_asset_value: 1482.75 } },
   });
   assert.equal(defZeroSkip.active_mode, 'SWING');
   assert.equal(defZeroSkip.trading_mode, 'SWING');
+  assert.equal(defZeroSkip.interval, 'day');
+  assert.equal(defZeroSkip.min_rvol, '1.5');
+  assert.equal(defZeroSkip.sl_pct, '0.03');
+  assert.equal(defZeroSkip.tp_pct, '0.06');
   assert.equal(defZeroSkip.source, 'orders');
   assert.equal(defZeroSkip.equity_source, 'live');
   assert.equal(defZeroSkip.starting_equity, '1482.75');
 
   const defNeg = resolveSystemStrategyDefaults({
-    statusData: { trading_mode: '   ', bridge: { total_equity: -50 } },
-    screenerConfig: { trading_mode: 'SWING' },
+    statusData: { trading_mode: '   ', bridge: { total_equity: -50, day_mode_max_sl_pct: 25 } },
+    screenerConfig: { trading_mode: 'SWING', min_rvol: -1 },
     portfolioData: { summary: { net_asset_value: NaN } },
   });
   assert.equal(defNeg.active_mode, 'SWING');
+  assert.equal(defNeg.interval, 'day');
+  assert.equal(defNeg.min_rvol, '');
+  assert.equal(defNeg.sl_pct, '0.04');
+  assert.equal(defNeg.tp_pct, '0.08');
   assert.equal(defNeg.equity_source, 'fallback');
   assert.equal(defNeg.starting_equity, '10000.00');
+
+  const upperSl = resolveSystemStrategyDefaults({ statusData: { bridge: { day_mode_max_sl_pct: 20 } } });
+  assert.equal(upperSl.sl_pct, '0.2');
+  assert.equal(upperSl.tp_pct, '0.4');
+
+  for (const badSl of [0, -2, 25, Number.NaN, true, null, '']) {
+    const r = resolveSystemStrategyDefaults({ statusData: { bridge: { day_mode_max_sl_pct: badSl } } });
+    assert.equal(r.sl_pct, '0.04');
+    assert.equal(r.tp_pct, '0.08');
+  }
+  for (const badRvol of [0, -0.5, Number.NaN, true, null, '']) {
+    const r = resolveSystemStrategyDefaults({ screenerConfig: { min_rvol: badRvol } });
+    assert.equal(r.min_rvol, '');
+  }
 
   assert.equal(hasStrategyOverrides(defZeroSkip, defZeroSkip), false);
   assert.equal(hasStrategyOverrides({ ...defZeroSkip, starting_equity: '1482.750' }, defZeroSkip), false);
   assert.equal(hasStrategyOverrides({ ...defZeroSkip, source: 'candidates' }, defZeroSkip), true);
   assert.equal(hasStrategyOverrides({ ...defZeroSkip, trading_mode: 'ALL' }, defZeroSkip), true);
-  assert.equal(hasStrategyOverrides({ ...defZeroSkip, sl_pct: '0.03' }, defZeroSkip), true);
-  assert.equal(hasStrategyOverrides({ ...defZeroSkip, min_rvol: '1.5' }, defZeroSkip), true);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, interval: '5m' }, defZeroSkip), true);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, sl_pct: '0.05' }, defZeroSkip), true);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, tp_pct: '0.09' }, defZeroSkip), true);
+  assert.equal(hasStrategyOverrides({ ...defZeroSkip, min_rvol: '2.0' }, defZeroSkip), true);
 }
 
 // 7. Full System mode payload & validation
