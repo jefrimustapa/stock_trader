@@ -381,7 +381,7 @@ function toBoolSetting(value, fallback) {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return fallback;
-    return Math.trunc(value) !== 0;
+    return value !== 0;
   }
   if (typeof value === 'string') {
     const norm = value.trim().toLowerCase();

@@ -96,6 +96,13 @@ class BacktestRunRequest(BaseModel):
             raise ValueError("Boolean values are not allowed for numeric fields")
         return v
 
+    @field_validator("mode_exit_enforcement_enabled", "allow_scale_in", mode="before")
+    @classmethod
+    def _require_strict_bool(cls, v: Any) -> Any:
+        if v is not None and not isinstance(v, bool):
+            raise ValueError("Value must be a strict boolean (true/false) or null")
+        return v
+
 
 @router.post("/run", status_code=status.HTTP_202_ACCEPTED)
 def start_backtest_run(
@@ -136,6 +143,7 @@ def start_backtest_run(
 
     try:
         store = _get_store_safe()
+        # Cross-check effective min_rvol <= max_rvol only for full_system (replay ignores max_rvol).
         if req.engine_mode == "full_system":
             from ..backtest_simulator import load_active_screener_config
             from ..config import BridgeConfig

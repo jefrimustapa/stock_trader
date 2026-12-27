@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 NY_TZ = ZoneInfo("America/New_York")
 
-MAX_FULL_SYSTEM_SYMBOLS = 20
+MAX_FULL_SYSTEM_SYMBOLS = 20  # Cap for explicit ticker overrides in resolve_universe()
 MAX_BROAD_POOL_SYMBOLS = 200
 MAX_OPEN_LOTS_PER_SYMBOL = 3
 
@@ -171,7 +171,7 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
             elif isinstance(raw_mode_exit, bool):
                 mode_exit_enforcement = raw_mode_exit
             elif isinstance(raw_mode_exit, (int, float)):
-                mode_exit_enforcement = math.isfinite(float(raw_mode_exit)) and int(float(raw_mode_exit)) != 0
+                mode_exit_enforcement = math.isfinite(float(raw_mode_exit)) and float(raw_mode_exit) != 0.0
             else:
                 mode_exit_enforcement = str(raw_mode_exit).strip().lower() in ("1", "1.0", "true", "yes")
             raw_scale = d.get("allow_scale_in")
@@ -180,7 +180,7 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
             elif isinstance(raw_scale, bool):
                 allow_scale_in = raw_scale
             elif isinstance(raw_scale, (int, float)):
-                allow_scale_in = math.isfinite(float(raw_scale)) and int(float(raw_scale)) != 0
+                allow_scale_in = math.isfinite(float(raw_scale)) and float(raw_scale) != 0.0
             else:
                 allow_scale_in = str(raw_scale).strip().lower() in ("1", "1.0", "true", "yes")
             raw_lane = d.get("max_candidates_per_lane")
@@ -197,7 +197,7 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
             return {
                 "trading_mode": mode,
                 "min_price": max(5.0, min_price),
-                "max_price": max(max(5.0, min_price), max_price) if max_price > 0 else 500.0,
+                "max_price": max(max(5.0, min_price), max_price) if max_price > 0 else max(500.0, min_price),
                 "min_rvol": max(0.0, min_rvol),
                 "max_rvol": max_rvol,
                 "min_volume": max(0.0, min_volume),
