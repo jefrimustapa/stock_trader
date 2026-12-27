@@ -644,3 +644,18 @@ def test_yahoo_spark_parser_and_broad_l0_funnel():
     assert counts["stage2_quality_passed"] == 2  # PENNY & FUTUREONLY excluded
     assert selected == ["US.ACTIVE", "US.QUIET"]
     assert "US.FUTUREONLY" not in selected
+
+    # Dynamic spark range selection & NaN close / unsorted bar handling
+    from bridge.src.backtest_simulator import _resolve_spark_range
+    from datetime import timedelta
+    today = datetime.now(timezone.utc).date()
+    assert _resolve_spark_range((today - timedelta(days=5)).strftime("%Y-%m-%d")) == "1mo"
+    assert _resolve_spark_range((today - timedelta(days=45)).strftime("%Y-%m-%d")) == "3mo"
+    assert _resolve_spark_range((today - timedelta(days=120)).strftime("%Y-%m-%d")) == "6mo"
+    assert _resolve_spark_range((today - timedelta(days=240)).strftime("%Y-%m-%d")) == "1y"
+
+    unsorted_nan = {
+        "US.NANCLOSE": [{"date": "2024-12-23", "open": 10.0, "high": 11.0, "low": 9.0, "close": float("nan"), "volume": 1000}],
+    }
+    _, nan_counts = screen_broad_universe_l0(unsorted_nan, as_of_date="2024-12-24", min_price=5.0, max_price=500.0)
+    assert nan_counts["stage2_quality_passed"] == 0

@@ -272,7 +272,8 @@ def parse_yahoo_spark_payload(payload: Any) -> Dict[str, List[Dict[str, Any]]]:
                 l = float(lows[idx]) if idx < len(lows) and lows[idx] is not None else c
                 v_raw = vols[idx] if idx < len(vols) else 0
                 v = int(v_raw) if v_raw is not None and not isinstance(v_raw, bool) else 0
-            except (TypeError, ValueError):
+                dt_ny = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(NY_TZ)
+            except (TypeError, ValueError, OverflowError, OSError):
                 continue
             if c is None or o is None or h is None or l is None:
                 continue
@@ -280,7 +281,6 @@ def parse_yahoo_spark_payload(payload: Any) -> Dict[str, List[Dict[str, Any]]]:
                 continue
             if o <= 0 or h <= 0 or l <= 0 or c <= 0 or v < 0:
                 continue
-            dt_ny = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(NY_TZ)
             bars.append({
                 "date": dt_ny.strftime("%Y-%m-%d"),
                 "open": round(o, 4),
@@ -327,8 +327,8 @@ def fetch_yahoo_spark_daily_batch(
                 break
             if resp.status_code >= 400:
                 logger.warning("Yahoo spark batch HTTP %s", resp.status_code)
-                continue
-            merged.update(parse_yahoo_spark_payload(resp.json()))
+            else:
+                merged.update(parse_yahoo_spark_payload(resp.json()))
         except Exception as exc:
             logger.warning("Yahoo spark batch failed: %s", type(exc).__name__)
         if delay_seconds > 0 and (i + eff_batch) < len(deduped):

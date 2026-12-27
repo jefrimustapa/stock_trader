@@ -9,6 +9,7 @@ pessimistic SL-first bar-by-bar exit simulation.
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -144,6 +145,26 @@ def load_historical_db_symbols(source_db_path: Path | str, limit: int = 100) -> 
     return found
 
 
+def _resolve_spark_range(from_date: str) -> str:
+    """Pick a Yahoo spark lookback range covering from_date relative to today."""
+    try:
+        target = datetime.strptime(from_date, "%Y-%m-%d").date()
+        age_days = max(0, (datetime.now(NY_TZ).date() - target).days)
+    except ValueError:
+        return "1mo"
+    if age_days <= 20:
+        return "1mo"
+    if age_days <= 75:
+        return "3mo"
+    if age_days <= 165:
+        return "6mo"
+    if age_days <= 350:
+        return "1y"
+    if age_days <= 700:
+        return "2y"
+    return "5y"
+
+
 def screen_broad_universe_l0(
     daily_by_symbol: Dict[str, List[Dict[str, Any]]],
     *,
@@ -162,12 +183,18 @@ def screen_broad_universe_l0(
     scored: List[Tuple[float, str]] = []
 
     for sym, bars in daily_by_symbol.items():
-        pre = [b for b in bars if str(b.get("date") or "") < as_of_date]
+        pre = sorted(
+            [b for b in bars if str(b.get("date") or "") < as_of_date],
+            key=lambda b: str(b.get("date") or ""),
+        )
         if not pre:
             continue
         last = pre[-1]
-        price = float(last.get("close") or 0.0)
-        if price < min_price or price > max_price:
+        try:
+            price = float(last.get("close") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(price) or price < min_price or price > max_price:
             continue
         quality_passed += 1
         vols = [float(b.get("volume") or 0.0) for b in pre]
@@ -320,7 +347,8 @@ def run_full_system_backtest(
                         break
             if len(pool) >= MAX_BROAD_POOL_SYMBOLS:
                 break
-        daily_map = spark_fetcher(pool) if spark_fetcher is not None else fetch_yahoo_spark_daily_batch(pool, range_str="1mo")
+        spark_range = _resolve_spark_range(config.from_date)
+        daily_map = spark_fetcher(pool) if spark_fetcher is not None else fetch_yahoo_spark_daily_batch(pool, range_str=spark_range)
         selected, counts = screen_broad_universe_l0(
             daily_map,
             as_of_date=config.from_date,
@@ -329,9 +357,13 @@ def run_full_system_backtest(
             min_rvol=eff_min_rvol,
             top_n=MAX_FULL_SYSTEM_SYMBOLS,
         )
+        fallback_used = not bool(selected)
         universe = selected if selected else resolve_universe(None)
         l0_funnel = {
             **counts,
+            "stage4_kline_selected": len(universe),
+            "fallback_used": fallback_used,
+            "spark_range": spark_range,
             "sources": {
                 "db_history": len(db_syms),
                 "yahoo_screener": len(scr_syms),
