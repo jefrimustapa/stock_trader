@@ -35,11 +35,17 @@ from .backtest_providers import (
     normalize_us_symbol,
     call_stateless_llm,
 )
-from .agent_pipeline import calculate_composite_score
 from .config import BridgeConfig, resolve_position_limits
 from .fee_model import MoomooFeeModel
 from .hard_rules import get_rolling_business_day_start, resolve_effective_equity
 from .retrospective import compute_trade_interest_fee
+from .trading_engine import (
+    evaluate_composite_gate,
+    evaluate_exit_decision,
+    is_nyse_early_close,
+    is_nyse_holiday,
+    resolve_session_window,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +56,6 @@ MAX_BROAD_POOL_SYMBOLS = 200
 MAX_OPEN_LOTS_PER_SYMBOL = 3
 POST_EXIT_COOLDOWN_MINUTES = 60
 LLM_MIN_BUY_CONFIDENCE = 0.65
-HALF_DAY_CLOSE = time(13, 0, 0)
-HALF_DAY_EOD_CUTOFF = time(12, 50, 0)
-HALF_DAY_DAY_BUY_CUTOFF = time(11, 50, 0)
-FULL_DAY_CLOSE = time(16, 0, 0)
 RULE2_MAX_DAILY_DRAWDOWN_PCT = 5.0
 RULE3_PDT_EQUITY_THRESHOLD = 25_000.0
 RULE3_PDT_MAX_DAY_TRADES = 3
@@ -87,92 +89,14 @@ _POS_NEWS_RE = re.compile(
 )
 
 
-def _observed_date(d: date) -> date:
-    if d.weekday() == 5:
-        return d - timedelta(days=1)
-    if d.weekday() == 6:
-        return d + timedelta(days=1)
-    return d
-
-
-def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
-    first = date(year, month, 1)
-    offset = (weekday - first.weekday()) % 7
-    return first + timedelta(days=offset + 7 * (n - 1))
-
-
-def _last_weekday(year: int, month: int, weekday: int) -> date:
-    nxt = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
-    last = nxt - timedelta(days=1)
-    return last - timedelta(days=(last.weekday() - weekday) % 7)
-
-
-def _good_friday(year: int) -> date:
-    a = year % 19
-    b, c = divmod(year, 100)
-    d, e = divmod(b, 4)
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = divmod(c, 4)
-    l = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * l) // 451
-    month, day = divmod(h + l - 7 * m + 114, 31)
-    return date(year, month, day + 1) - timedelta(days=2)
-
-
-def is_nyse_holiday(d: date) -> bool:
-    """Mirror screener/src/main.py:127 observed NYSE market holiday check."""
-    y = d.year
-    holidays = {
-        _observed_date(date(y, 1, 1)),
-        _nth_weekday(y, 1, 0, 3),
-        _nth_weekday(y, 2, 0, 3),
-        _good_friday(y),
-        _last_weekday(y, 5, 0),
-        _observed_date(date(y, 7, 4)),
-        _nth_weekday(y, 9, 0, 1),
-        _nth_weekday(y, 11, 3, 4),
-        _observed_date(date(y, 12, 25)),
-    }
-    if y >= 2021:
-        holidays.add(_observed_date(date(y, 6, 19)))
-    if _observed_date(date(y + 1, 1, 1)) == d:
-        holidays.add(d)
-    return d in holidays
-
-
-def is_nyse_early_close(d: date) -> bool:
-    """Return True for NYSE 13:00 ET early-close sessions (Christmas Eve, Black Friday, July 3)."""
-    if d.weekday() >= 5 or is_nyse_holiday(d):
-        return False
-    thanksgiving = _nth_weekday(d.year, 11, 3, 4)
-    if d == thanksgiving + timedelta(days=1):
-        return True
-    if d.month == 12 and d.day == 24:
-        return True
-    if d.month == 7 and d.day == 3 and not is_nyse_holiday(d):
-        return True
-    return False
-
-
 def resolve_sim_session_window(
     d: date,
     trading_mode: str,
     config: BacktestConfig,
 ) -> Tuple[time, time, time]:
-    """Return (win_start, win_cutoff, eod_cutoff) honoring NYSE early-close half-days."""
+    """Thin wrapper delegating to shared pure trading_engine.resolve_session_window."""
     base_start, base_cutoff = config.effective_window(trading_mode)
-    mode = str(trading_mode or "DAY").strip().upper()
-    if is_nyse_early_close(d):
-        if mode == "DAY":
-            return (
-                base_start,
-                min(base_cutoff, HALF_DAY_DAY_BUY_CUTOFF),
-                HALF_DAY_EOD_CUTOFF,
-            )
-        return (base_start, min(base_cutoff, HALF_DAY_CLOSE), HALF_DAY_CLOSE)
-    return (base_start, base_cutoff, config.eod_cutoff)
+    return resolve_session_window(d, trading_mode, base_start, base_cutoff, config.eod_cutoff)
 
 
 def resolve_effective_base_interval(
@@ -837,15 +761,12 @@ def _score_rule_based(
     s_sent_norm = 80.0 if pos_hit else 50.0
     if pos_hit:
         reasons.append("pos_news")
-    s_total = calculate_composite_score(s_tech, s_sent_norm, trading_mode=mode_upper)
+    gate = evaluate_composite_gate(s_tech, s_sent_norm, trading_mode=mode_upper)
+    s_total = gate["s_total"]
     conf = round(max(0.0, min(1.0, s_total / 100.0)), 2)
-    mode_rules = BridgeConfig.get_mode_scoring_rules(mode_upper)
-    min_total = float(mode_rules.get("min_s_total", 65.0))
-    min_tech = float(mode_rules.get("min_s_tech", 60.0))
-    sent_min = float(mode_rules.get("min_s_sent_norm", 80.0 if mode_upper == "SWING" else 50.0))
-    if s_total >= min_total and s_tech >= min_tech and s_sent_norm >= sent_min:
+    if gate["passed"]:
         return "BUY", conf, f"Composite pass {s_total:.1f} (tech {s_tech:.1f}, sent {s_sent_norm:.0f}; {', '.join(reasons)})"
-    return "SKIP", conf, f"Composite {s_total:.1f} < {min_total:.0f} (tech {s_tech:.1f}, sent {s_sent_norm:.0f}; {', '.join(reasons) or 'weak setup'})"
+    return "SKIP", conf, f"Composite {s_total:.1f} < {gate['min_s_total']:.0f} (tech {s_tech:.1f}, sent {s_sent_norm:.0f}; {', '.join(reasons) or 'weak setup'})"
 
 
 def _compute_rule1_qty(
@@ -1579,98 +1500,76 @@ def run_full_system_backtest(
                     bar_low = float(bar["low"])
                     remaining_lots: List[Dict[str, Any]] = []
                     for pos in open_positions[sym]:
-                        exit_tuple: Optional[Tuple[float, str]] = None
-                        if effective_mode == "DAY" and t_tod >= d_eod_cutoff:
-                            exit_tuple = (bar_open, "EOD_CUTOFF")
-                        else:
-                            entry_p = float(pos["entry_fill"])
+                        entry_p = float(pos["entry_fill"])
+                        tp1_p = float(pos["tp_price"])
+                        cur_qty = int(pos["qty"])
+                        exit_dec = evaluate_exit_decision(
+                            entry_price=entry_p,
+                            current_price=float(bar["close"]),
+                            bar_high=bar_high,
+                            bar_low=bar_low,
+                            bar_open=bar_open,
+                            sl_price=float(pos["sl_price"]),
+                            tp1_price=tp1_p,
+                            qty=cur_qty,
+                            trading_mode=effective_mode,
+                            now_tod=t_tod,
+                            eod_cutoff=d_eod_cutoff,
+                            tp1_hit=bool(pos.get("tp1_hit")),
+                            hwm=float(pos.get("hwm", entry_p)),
+                            atr=float(pos.get("atr_14") or 0.0),
+                            enforce_mode_exit=eff_mode_exit_enforcement,
+                            is_short=False,
+                            tp1_fill_price=_apply_slippage(tp1_p, config.slippage_bps, is_buy=False),
+                        )
+                        if exit_dec["reason"] != "EOD_CUTOFF":
                             pos["mfe"] = max(float(pos["mfe"]), bar_high - entry_p)
                             pos["mae"] = min(float(pos["mae"]), bar_low - entry_p)
                             pos["hwm"] = max(float(pos.get("hwm", entry_p)), bar_high)
-                            if bar_low <= float(pos["sl_price"]):
-                                sl_reason = "TRAILING_STOP" if pos.get("tp1_hit") else "STOP_LOSS"
-                                exit_tuple = (min(bar_open, float(pos["sl_price"])), sl_reason)
-                            elif bar_high >= float(pos["tp_price"]) and not pos.get("tp1_hit"):
-                                tp1_p = float(pos["tp_price"])
-                                tp1_fill_est = _apply_slippage(tp1_p, config.slippage_bps, is_buy=False)
-                                cur_qty = int(pos["qty"])
-                                partial_qty = cur_qty // 2 if cur_qty >= 2 else 0
-                                can_mode_a = False
-                                if partial_qty >= 1:
-                                    pa_fee = _compute_roundtrip_fees(entry_p, tp1_fill_est, partial_qty, "LONG")
-                                    pa_gross = (tp1_fill_est - entry_p) * partial_qty
-                                    # Mirror live _evaluate_tp1_fee_eligibility: TP1_MAX_FEE_DRAG_RATIO = 0.30.
-                                    can_mode_a = pa_gross > 0 and (pa_fee / pa_gross) <= 0.30
-                                if can_mode_a:
-                                    # Mode A: 50% partial exit + fee-aware breakeven SL + Chandelier trailing stop.
-                                    # Conserve opening BUY order fee: charge it once on TP1_PARTIAL, $0 on runner leg.
-                                    orig_buy_fee = float(
-                                        MoomooFeeModel.calculate_order_fee(price=entry_p, quantity=cur_qty, side="BUY")["total_fee"]
-                                    )
-                                    partial_pos = {
-                                        **pos,
-                                        "ref_id": _make_unique_ref_id(ny_date, sym, t, used_refs),
-                                        "qty": partial_qty,
-                                        "buy_fee_override": orig_buy_fee,
-                                    }
-                                    p_trade, p_net = _close_sim_position(partial_pos, tp1_p, t, "TP1_PARTIAL", config, effective_mode)
-                                    equity_state = max(0.0, round(equity_state + p_net, 2))
-                                    trades.append(p_trade)
-                                    if effective_mode == "DAY" and pos.get("ny_date") == ny_date and not pos.get("pdt_counted"):
-                                        day_trades_history.append(ny_date)
-                                        pos["pdt_counted"] = True
-                                    decision_log.append({
-                                        "ny_date": ny_date,
-                                        "sim_time": t_iso,
-                                        "symbol": sym,
-                                        "stage": "EXIT",
-                                        "decision": "SELL",
-                                        "reason": f"TP1 partial exit ({partial_qty} sh) + BE/trailing",
-                                        "exit_reason": "TP1_PARTIAL",
-                                        "net_pnl": p_net,
-                                        "news_used": 0,
-                                        "news_dropped_future": 0,
-                                    })
-                                    pos["qty"] = cur_qty - partial_qty
-                                    pos["buy_fee_override"] = 0.0
-                                    pos["tp1_hit"] = True
-                                    # Opening BUY fee already allocated to TP1_PARTIAL; ceil runner SELL-only BE to cent.
-                                    runner_sell_fee = float(
-                                        MoomooFeeModel.calculate_order_fee(price=entry_p, quantity=pos["qty"], side="SELL")["total_fee"]
-                                    )
-                                    be_est = round(entry_p + (math.ceil((runner_sell_fee / max(1, pos["qty"])) * 100.0) / 100.0), 2)
-                                    while True:
-                                        chk_fee = float(MoomooFeeModel.calculate_order_fee(price=be_est, quantity=pos["qty"], side="SELL")["total_fee"])
-                                        if round(((be_est - entry_p) * pos["qty"]) - chk_fee, 2) >= 0.0:
-                                            break
-                                        be_est = round(be_est + 0.01, 2)
-                                    pos["sl_price"] = max(float(pos["sl_price"]), be_est)
-                                    atr_val = float(pos.get("atr_14") or 0.0)
-                                    if atr_val > 0:
-                                        pos["sl_price"] = max(float(pos["sl_price"]), round(pos["hwm"] - (2.0 * atr_val), 4))
-                                    remaining_lots.append(pos)
-                                    continue
-                                full_fee = _compute_roundtrip_fees(entry_p, tp1_fill_est, cur_qty, "LONG")
-                                full_gross = (tp1_fill_est - entry_p) * cur_qty
-                                if full_gross > full_fee:
-                                    exit_tuple = (tp1_p, "TAKE_PROFIT")
-                                else:
-                                    remaining_lots.append(pos)
-                                    continue
-                            elif pos.get("tp1_hit"):
-                                atr_val = float(pos.get("atr_14") or 0.0)
-                                if atr_val > 0:
-                                    trail_sl = round(pos["hwm"] - (2.0 * atr_val), 4)
-                                    pos["sl_price"] = max(float(pos["sl_price"]), trail_sl)
-                            if (
-                                exit_tuple is None
-                                and eff_mode_exit_enforcement
-                                and effective_mode == "SWING"
-                                and float(pos.get("atr_14") or 0.0) > 0
-                                and abs(float(bar["close"]) - entry_p) > (2.5 * float(pos["atr_14"]))
-                            ):
-                                # Rule #4 SWING volatility surge runs AFTER TP1 check (matches agent_pipeline.py:6861).
-                                exit_tuple = (float(bar["close"]), "EXIT_SENTINEL_SWING_VOLATILITY_SURGE")
+                        act = exit_dec["action"]
+                        if act == "HOLD":
+                            remaining_lots.append(pos)
+                            continue
+                        if act == "UPDATE_TRAIL_SL":
+                            pos["sl_price"] = float(exit_dec["new_sl_price"])
+                            remaining_lots.append(pos)
+                            continue
+                        if act == "EXIT_TP1_PARTIAL":
+                            partial_qty = int(exit_dec["qty"])
+                            orig_buy_fee = float(
+                                MoomooFeeModel.calculate_order_fee(price=entry_p, quantity=cur_qty, side="BUY")["total_fee"]
+                            )
+                            partial_pos = {
+                                **pos,
+                                "ref_id": _make_unique_ref_id(ny_date, sym, t, used_refs),
+                                "qty": partial_qty,
+                                "buy_fee_override": orig_buy_fee,
+                            }
+                            p_trade, p_net = _close_sim_position(partial_pos, float(exit_dec["exit_price"]), t, "TP1_PARTIAL", config, effective_mode)
+                            equity_state = max(0.0, round(equity_state + p_net, 2))
+                            trades.append(p_trade)
+                            if effective_mode == "DAY" and pos.get("ny_date") == ny_date and not pos.get("pdt_counted"):
+                                day_trades_history.append(ny_date)
+                                pos["pdt_counted"] = True
+                            decision_log.append({
+                                "ny_date": ny_date,
+                                "sim_time": t_iso,
+                                "symbol": sym,
+                                "stage": "EXIT",
+                                "decision": "SELL",
+                                "reason": f"TP1 partial exit ({partial_qty} sh) + BE/trailing",
+                                "exit_reason": "TP1_PARTIAL",
+                                "net_pnl": p_net,
+                                "news_used": 0,
+                                "news_dropped_future": 0,
+                            })
+                            pos["qty"] = cur_qty - partial_qty
+                            pos["buy_fee_override"] = 0.0
+                            pos["tp1_hit"] = True
+                            pos["sl_price"] = float(exit_dec["new_sl_price"])
+                            remaining_lots.append(pos)
+                            continue
+                        exit_tuple = (float(exit_dec["exit_price"]), str(exit_dec["reason"]))
                         if exit_tuple is not None:
                             raw_exit, exit_reason = exit_tuple
                             trade, net_pnl = _close_sim_position(pos, raw_exit, t, exit_reason, config, effective_mode)

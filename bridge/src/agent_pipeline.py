@@ -29,6 +29,11 @@ from zoneinfo import ZoneInfo
 
 from .config import BridgeConfig, resolve_position_limits
 from .fee_model import MoomooFeeModel
+from .trading_engine import (
+    calculate_composite_score,
+    calculate_fee_aware_breakeven_sl as _shared_calculate_fee_aware_breakeven_sl,
+    evaluate_tp1_fee_eligibility as _shared_evaluate_tp1_fee_eligibility,
+)
 from .retrospective import (
     build_session_retrospective,
     compute_entry_slippage,
@@ -326,26 +331,7 @@ def _classify_haziq_rejection_reason(
     return "REJECTED_HAZIQ_COMPOSITE_THRESHOLD"
 
 
-def calculate_composite_score(
-    tech_score: float,
-    sent_norm: float,
-    trading_mode: str = "DAY"
-) -> float:
-    """
-    Haziq's mode-aware weighted composite score:
-    - DAY:   S_total = (0.80 * S_tech) + (0.20 * S_sent_norm)
-    - SWING: S_total = (0.65 * S_tech) + (0.35 * S_sent_norm)
-    """
-    if isinstance(tech_score, bool) or isinstance(sent_norm, bool):
-        raise ValueError("Composite score inputs must be numeric, not bool.")
-    t_val = float(tech_score)
-    s_val = float(sent_norm)
-    if not (math.isfinite(t_val) and math.isfinite(s_val)):
-        raise ValueError("Composite score inputs must be finite numbers.")
-    rules = BridgeConfig.get_mode_scoring_rules(trading_mode)
-    w_tech = float(rules["w_tech"])
-    w_sent = float(rules["w_sent"])
-    return round((w_tech * t_val) + (w_sent * s_val), 2)
+# calculate_composite_score is re-exported from .trading_engine (single source of truth).
 
 
 def _compute_ema(values: List[float], period: int) -> Optional[float]:
@@ -507,44 +493,13 @@ class AgentPipeline:
         target_price: float,
         total_qty: int
     ) -> Dict[str, Any]:
-        """
-        Determines whether a position is eligible for partial TP1 exit (Mode A)
-        or must skip partial TP1 and use full-target / trailing management (Mode B).
-        """
-        abs_qty = abs(int(total_qty))
-        tp_qty = abs_qty // 2
-        if abs_qty < 2 or tp_qty < 1 or entry_price <= 0:
-            return {
-                "eligible": False,
-                "mode": "MODE_B_FULL_TARGET",
-                "tp_qty": tp_qty,
-                "roundtrip_fee": 0.0,
-                "nominal_gross_gain": 0.0,
-                "fee_drag_ratio": float("inf"),
-                "reason": "qty_lt_2"
-            }
-
-        rt_fee = MoomooFeeModel.calculate_roundtrip_fee(
+        """Delegate to shared pure trading_engine.evaluate_tp1_fee_eligibility."""
+        return _shared_evaluate_tp1_fee_eligibility(
             entry_price=entry_price,
-            quantity=tp_qty,
-            exit_price=target_price
-        )["total_fee"]
-        nominal_gross_gain = abs(target_price - entry_price) * tp_qty
-        if nominal_gross_gain <= 0:
-            fee_drag_ratio = float("inf")
-        else:
-            fee_drag_ratio = rt_fee / nominal_gross_gain
-
-        eligible = fee_drag_ratio <= cls.TP1_MAX_FEE_DRAG_RATIO
-        return {
-            "eligible": eligible,
-            "mode": "MODE_A_FEE_AWARE_TP1" if eligible else "MODE_B_FULL_TARGET",
-            "tp_qty": tp_qty,
-            "roundtrip_fee": rt_fee,
-            "nominal_gross_gain": round(nominal_gross_gain, 4),
-            "fee_drag_ratio": round(fee_drag_ratio, 4) if fee_drag_ratio != float("inf") else fee_drag_ratio,
-            "reason": "eligible" if eligible else "high_fee_drag"
-        }
+            target_price=target_price,
+            total_qty=total_qty,
+            max_fee_drag_ratio=cls.TP1_MAX_FEE_DRAG_RATIO,
+        )
 
     @staticmethod
     def _calculate_fee_aware_breakeven_sl(
@@ -552,42 +507,12 @@ class AgentPipeline:
         quantity: int,
         is_short: bool = False
     ) -> float:
-        """
-        Calculates fee-aware break-even Stop Loss for remaining shares after TP1.
-        Uses MoomooFeeModel.calculate_breakeven_sl for LONG and symmetric fee-covered
-        break-even for SHORT.
-        """
-        if quantity <= 0 or entry_price <= 0:
-            return entry_price
-        if not is_short:
-            return MoomooFeeModel.calculate_breakeven_sl(
-                entry_price=entry_price,
-                quantity=quantity
-            )
-
-        rt_fee = MoomooFeeModel.calculate_roundtrip_fee(
+        """Delegate to shared pure trading_engine.calculate_fee_aware_breakeven_sl."""
+        return _shared_calculate_fee_aware_breakeven_sl(
             entry_price=entry_price,
             quantity=quantity,
-            exit_price=entry_price
-        )["total_fee"]
-        buffer_per_share = math.ceil((rt_fee / quantity) * 100.0) / 100.0
-        sl_be = round(max(0.01, entry_price - buffer_per_share), 2)
-        sell_fee = MoomooFeeModel.calculate_order_fee(
-            price=entry_price,
-            quantity=quantity,
-            side="SELL"
-        )["total_fee"]
-        while sl_be > 0.01:
-            buy_fee = MoomooFeeModel.calculate_order_fee(
-                price=sl_be,
-                quantity=quantity,
-                side="BUY"
-            )["total_fee"]
-            gross_pl = (entry_price - sl_be) * quantity
-            if round(gross_pl - (sell_fee + buy_fee), 2) >= 0.0:
-                break
-            sl_be = round(max(0.01, sl_be - 0.01), 2)
-        return sl_be
+            is_short=is_short,
+        )
 
     def __init__(
         self,
