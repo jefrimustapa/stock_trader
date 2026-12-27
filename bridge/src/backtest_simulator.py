@@ -28,8 +28,6 @@ from .backtest_providers import (
     clean_us_ticker,
     fetch_point_in_time_news,
     fetch_raw_news_range,
-    fetch_yahoo_screener_symbols,
-    fetch_yahoo_spark_daily_batch,
     filter_news_point_in_time,
     get_active_llm_backend,
     normalize_us_symbol,
@@ -351,6 +349,32 @@ def resolve_universe(symbols: Optional[List[str]]) -> List[str]:
         if len(out) >= MAX_FULL_SYSTEM_SYMBOLS:
             break
     return out
+
+
+def load_live_watchlist_symbols(watchlist_path: Path | str, limit: int = 100) -> List[str]:
+    """Read current Moomoo OpenD L0 candidates from shared watchlist.json (zero Yahoo calls)."""
+    import json
+
+    path = Path(watchlist_path)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        items = data.get("candidates") or data.get("watchlist") or data.get("items") or []
+        out: List[str] = []
+        seen = set()
+        for item in items:
+            raw_sym = item.get("symbol") or item.get("code") if isinstance(item, dict) else item
+            norm = normalize_us_symbol(raw_sym)
+            if norm and norm not in seen:
+                seen.add(norm)
+                out.append(norm)
+                if len(out) >= limit:
+                    break
+        return out
+    except Exception as exc:
+        logger.warning("Could not read live watchlist.json from %s: %s", path, exc)
+        return []
 
 
 def load_historical_db_symbols(source_db_path: Path | str, limit: int = 100) -> List[str]:
@@ -878,7 +902,7 @@ def run_full_system_backtest(
     config: BacktestConfig,
     *,
     screener_db_path: Optional[Path | str] = None,
-    data_provider: str = "yahoo",
+    data_provider: str = "moomoo_subscribed",
     decision_engine: str = "rule_based",
     include_news: bool = False,
     symbols: Optional[List[str]] = None,
@@ -983,12 +1007,6 @@ def run_full_system_backtest(
         universe = resolve_universe(symbols)
         if spark_fetcher is not None:
             daily_map_exp = spark_fetcher(list(universe))
-        elif eff_interval != "day" and data_provider == "yahoo":
-            try:
-                daily_map_exp = fetch_yahoo_spark_daily_batch(list(universe), range_str=_resolve_spark_range(config.from_date))
-            except Exception as exc:
-                logger.warning("Yahoo spark ADV20 fetch failed for explicit symbols: %s", exc)
-                daily_map_exp = {}
         else:
             daily_map_exp = {}
         for s_sym, s_bars in daily_map_exp.items():
@@ -1015,22 +1033,18 @@ def run_full_system_backtest(
             )
     else:
         db_syms = load_historical_db_symbols(source_db_path, limit=100)
+        wl_syms: List[str] = []
         if broad_pool_fetcher is not None:
             scr_syms = broad_pool_fetcher()
             l0_data_source = "injected_broad_pool"
         else:
-            if data_provider == "moomoo_subscribed":
-                logger.warning(
-                    "L0 broad-pool discovery uses Yahoo screener/chart fallback when data_provider='moomoo_subscribed' "
-                    "(Moomoo OpenD intraday quota does not cover 200 historical symbols)."
-                )
-                l0_data_source = "yahoo_l0_fallback_for_moomoo"
-            else:
-                l0_data_source = "yahoo_v8_chart_ohlcv"
-            scr_syms = fetch_yahoo_screener_symbols(count_per_screener=100)
+            wl_path = Path(source_db_path).parent / "watchlist.json"
+            wl_syms = load_live_watchlist_symbols(wl_path, limit=100)
+            scr_syms = wl_syms
+            l0_data_source = "moomoo_live_watchlist_and_db"
         pool: List[str] = []
         seen_pool = set()
-        for src_list in (db_syms, scr_syms, DEFAULT_UNIVERSE):
+        for src_list in (wl_syms, db_syms, scr_syms, DEFAULT_UNIVERSE):
             for s in src_list:
                 norm = normalize_us_symbol(s)
                 if norm and norm not in seen_pool:
@@ -1043,7 +1057,28 @@ def run_full_system_backtest(
         spark_range = _resolve_spark_range(config.from_date)
         spy_in_pool = "US.SPY" in pool
         spark_pool = list(pool) if spy_in_pool else (["US.SPY"] + list(pool))
-        daily_map = spark_fetcher(spark_pool) if spark_fetcher is not None else fetch_yahoo_spark_daily_batch(spark_pool, range_str=spark_range)
+        if spark_fetcher is not None:
+            daily_map = spark_fetcher(spark_pool)
+        else:
+            # Moomoo-only: read cached daily bars from backtest_cache.sqlite (zero Yahoo HTTP calls).
+            daily_start = (datetime.strptime(config.from_date, "%Y-%m-%d").date() - timedelta(days=45)).strftime("%Y-%m-%d")
+            daily_map = {}
+            for s_sym in spark_pool:
+                raw_d = cache.get_bars(s_sym, "day", daily_start, config.to_date)
+                d_norm = []
+                for b in raw_d:
+                    t_str = str(b.get("time") or "").strip()
+                    if len(t_str) >= 10:
+                        d_norm.append({
+                            "date": t_str[:10],
+                            "open": float(b.get("open") or b.get("close") or 0.0),
+                            "high": float(b.get("high") or b.get("close") or 0.0),
+                            "low": float(b.get("low") or b.get("close") or 0.0),
+                            "close": float(b.get("close") or 0.0),
+                            "volume": float(b.get("volume") or 0.0),
+                        })
+                if d_norm:
+                    daily_map[s_sym] = d_norm
         # Cache true daily ADV20 per symbol sorted by date (never use intraday bar volume).
         for s_sym, s_bars in daily_map.items():
             pre_dated = sorted(
@@ -1085,8 +1120,8 @@ def run_full_system_backtest(
             "l0_data_source": l0_data_source,
             "spark_range": spark_range,
             "sources": {
+                "moomoo_watchlist": len(wl_syms),
                 "db_history": len(db_syms),
-                "yahoo_screener": len(scr_syms),
                 "seed_defaults": len(DEFAULT_UNIVERSE),
             },
         }

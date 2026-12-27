@@ -194,7 +194,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
   const [form, setForm] = useState({
     engine_mode: 'replay',
-    data_provider: 'yahoo',
+    data_provider: 'moomoo_subscribed',
     decision_engine: 'rule_based',
     include_news: false,
     symbols: '',
@@ -882,7 +882,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             onChange={(val) => setForm((prev) => ({
               ...prev,
               engine_mode: val,
-              allow_fetch: val === 'full_system' && prev.data_provider === 'yahoo',
+              allow_fetch: false,
             }))}
             ariaLabel="Backtest engine mode"
             options={[
@@ -914,15 +914,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           )}
           {form.engine_mode === 'full_system' && (
             <>
-              <TextField size="small" select label="K-Line Provider" value={form.data_provider} onChange={(e) => {
-                const nextProvider = e.target.value;
-                setForm((prev) => ({
-                  ...prev,
-                  data_provider: nextProvider,
-                  allow_fetch: nextProvider === 'yahoo',
-                }));
-              }}>
-                <MenuItem value="yahoo">Yahoo Finance (0 quota)</MenuItem>
+              <TextField size="small" select label="K-Line Provider" value="moomoo_subscribed" disabled>
                 <MenuItem value="moomoo_subscribed">Moomoo OpenD</MenuItem>
               </TextField>
               <TextField size="small" select label="Decision Engine" value={form.decision_engine} onChange={handleField('decision_engine')}>
@@ -1276,20 +1268,14 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
           {/* Actions */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
-          {form.engine_mode === 'full_system' && form.data_provider === 'yahoo' ? (
-            <Typography id="yahoo-fresh-kline-note" variant="body2" color="text.secondary">
-              Yahoo Finance always fetches fresh K-lines (0 Moomoo quota).
-            </Typography>
-          ) : (
-            <FormControlLabel
-              control={<Switch checked={form.allow_fetch} onChange={handleField('allow_fetch')} size="small" />}
-              label={
-                form.engine_mode === 'replay'
-                  ? 'Allow live OpenD K-line fetch on cache miss (uses 30-day quota)'
-                  : 'Fetch fresh Moomoo K-line if not subscribed (OFF: subscribed only, 0 quota; ON: 30-day quota)'
-              }
-            />
-          )}
+          <FormControlLabel
+            control={<Switch checked={form.allow_fetch} onChange={handleField('allow_fetch')} size="small" />}
+            label={
+              form.engine_mode === 'replay'
+                ? 'Allow live OpenD K-line fetch on cache miss (uses 30-day quota)'
+                : 'Fetch fresh Moomoo K-line if not subscribed (OFF: subscribed only, 0 quota; ON: 30-day quota)'
+            }
+          />
           <Button
             type="submit"
             variant="contained"

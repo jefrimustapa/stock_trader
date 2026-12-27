@@ -74,7 +74,7 @@ class BacktestRunRequest(BaseModel):
     allow_fetch: bool = Field(False, description="Allow live OpenD K-line fetch on cache miss")
     max_new_fetches: Optional[int] = Field(None, ge=0, description="Optional maximum new OpenD K-line fetches (None = unlimited)")
     engine_mode: Literal["replay", "full_system"] = Field("replay", description="Backtest engine mode: replay or full_system")
-    data_provider: Literal["yahoo", "moomoo_subscribed"] = Field("yahoo", description="Full system K-line provider: yahoo or moomoo_subscribed")
+    data_provider: Literal["moomoo_subscribed"] = Field("moomoo_subscribed", description="Full system K-line provider: moomoo_subscribed (Moomoo OpenD only)")
     decision_engine: Literal["rule_based", "llm"] = Field("rule_based", description="Full system decision engine: rule_based or llm")
     include_news: bool = Field(False, description="Fetch point-in-time historical news (strict <= cutoff)")
     symbols: Optional[List[str]] = Field(None, max_length=20, description="Optional ticker list override (max 20)")
