@@ -248,6 +248,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   }, [
     systemDefaults.starting_equity,
     systemDefaults.trading_mode,
+    systemDefaults.interval,
     systemDefaults.min_rvol,
     systemDefaults.sl_pct,
     systemDefaults.tp_pct,
@@ -813,7 +814,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 <MenuItem value="1m">1m</MenuItem>
                 <MenuItem value="5m">5m</MenuItem>
                 <MenuItem value="15m">15m</MenuItem>
-                <MenuItem value="day">day (SWING only)</MenuItem>
+                <MenuItem value="day" disabled={form.trading_mode === 'DAY'}>day (SWING only)</MenuItem>
               </TextField>
               <TextField size="small" label="SL Fraction (0-1)" value={form.sl_pct} onChange={handleField('sl_pct')} />
               <TextField size="small" label="TP Fraction (0-1)" value={form.tp_pct} onChange={handleField('tp_pct')} />

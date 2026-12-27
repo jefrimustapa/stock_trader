@@ -52,7 +52,7 @@ export function buildBacktestPayload(form = {}) {
     return { payload: null, error: 'Trading mode must be ALL, DAY, or SWING.' };
   }
 
-  const interval = String(form.interval || '5m').trim().toLowerCase();
+  const interval = String(form.interval || (tradingMode === 'SWING' ? 'day' : '15m')).trim().toLowerCase();
   if (!['1m', '5m', '15m', 'day'].includes(interval)) {
     return { payload: null, error: 'Interval must be 1m, 5m, 15m, or day.' };
   }
