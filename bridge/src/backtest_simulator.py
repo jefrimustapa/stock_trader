@@ -344,14 +344,14 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
             mode = str(d.get("trading_mode") or "DAY").strip().upper()
             if mode not in ("DAY", "SWING"):
                 mode = "DAY"
-            raw_min_p = _safe_cfg_float(d.get("min_price"), 5.0, min_val=0.0)
-            min_price = float(raw_min_p) if raw_min_p is not None else 5.0
+            raw_min_p = _safe_cfg_float(d.get("min_price"), 10.0, min_val=0.0)
+            min_price = float(raw_min_p) if raw_min_p is not None else 10.0
             raw_max_p = _safe_cfg_float(d.get("max_price"), None, min_val=0.0)
             max_price = float(raw_max_p) if raw_max_p is not None and raw_max_p > 0 else None
             min_rvol = float(_safe_cfg_float(d.get("min_rvol"), 0.0, min_val=0.0) or 0.0)
             raw_max_rvol = _safe_cfg_float(d.get("max_rvol"), None, min_val=0.0)
             max_rvol = raw_max_rvol if raw_max_rvol is not None and raw_max_rvol > 0 else None
-            min_volume = float(_safe_cfg_float(d.get("min_volume"), 0.0, min_val=0.0) or 0.0)
+            min_volume = float(_safe_cfg_float(d.get("min_volume"), 1_000_000.0, min_val=0.0) or 0.0)
             raw_max_bp = _safe_cfg_float(d.get("max_buying_power"), None, min_val=0.0)
             max_buying_power = raw_max_bp if raw_max_bp is not None and raw_max_bp > 0 else None
             raw_scan = d.get("scan_interval_seconds")
@@ -805,15 +805,15 @@ def _score_rule_based(
         raw_score -= 0.20
         reasons.append(f"wick({wick:.2f})")
 
-    s_tech = max(0.0, min(100.0, raw_score * 100.0))
-    # Mirror agent_pipeline.py EMA9/EMA20 intraday bonus (+3.0 / -2.0).
+    s_tech = max(10.0, min(98.0, raw_score * 100.0))
+    # Mirror agent_pipeline.py EMA9/EMA20 intraday bonus (+3.0 / -2.0) — DAY mode only.
     ema9, ema20 = indicators.get("ema9"), indicators.get("ema20")
-    if _is_valid_num(ema9) and _is_valid_num(ema20):
+    if mode_upper == "DAY" and _is_valid_num(ema9) and _is_valid_num(ema20):
         if float(ema9) >= float(ema20):
-            s_tech = min(100.0, s_tech + 3.0)
+            s_tech = min(98.0, s_tech + 3.0)
             reasons.append("ema9>=20")
         else:
-            s_tech = max(0.0, s_tech - 2.0)
+            s_tech = max(10.0, s_tech - 2.0)
             reasons.append("ema9<20")
 
     s_sent_norm = 80.0 if pos_hit else 50.0
@@ -821,10 +821,13 @@ def _score_rule_based(
         reasons.append("pos_news")
     s_total = calculate_composite_score(s_tech, s_sent_norm, trading_mode=mode_upper)
     conf = round(max(0.0, min(1.0, s_total / 100.0)), 2)
-    sent_min = 80.0 if (mode_upper == "SWING" and bool(news_items)) else 50.0
-    if s_total >= 65.0 and s_tech >= 60.0 and s_sent_norm >= sent_min:
+    mode_rules = BridgeConfig.get_mode_scoring_rules(mode_upper)
+    min_total = float(mode_rules.get("min_s_total", 65.0))
+    min_tech = float(mode_rules.get("min_s_tech", 60.0))
+    sent_min = float(mode_rules.get("min_s_sent_norm", 80.0 if mode_upper == "SWING" else 50.0))
+    if s_total >= min_total and s_tech >= min_tech and s_sent_norm >= sent_min:
         return "BUY", conf, f"Composite pass {s_total:.1f} (tech {s_tech:.1f}, sent {s_sent_norm:.0f}; {', '.join(reasons)})"
-    return "SKIP", conf, f"Composite {s_total:.1f} < 65 (tech {s_tech:.1f}, sent {s_sent_norm:.0f}; {', '.join(reasons) or 'weak setup'})"
+    return "SKIP", conf, f"Composite {s_total:.1f} < {min_total:.0f} (tech {s_tech:.1f}, sent {s_sent_norm:.0f}; {', '.join(reasons) or 'weak setup'})"
 
 
 def _compute_rule1_qty(
@@ -1159,8 +1162,10 @@ def run_full_system_backtest(
     last_exit_dt: Dict[str, datetime] = {}
     last_dispatched_by_sym: Dict[str, Tuple[datetime, float, float]] = {}
     last_seen_bar: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
-    price_delta_gate_pct = float(getattr(BridgeConfig, "WATCHLIST_PRICE_DELTA_PCT", 1.5) or 1.5)
-    rvol_delta_gate_pct = float(getattr(BridgeConfig, "WATCHLIST_RVOL_DELTA_PCT", 25.0) or 25.0)
+    raw_p_delta = getattr(BridgeConfig, "WATCHLIST_PRICE_DELTA_PCT", 1.5)
+    raw_r_delta = getattr(BridgeConfig, "WATCHLIST_RVOL_DELTA_PCT", 25.0)
+    price_delta_gate_pct = float(raw_p_delta) if raw_p_delta is not None else 1.5
+    rvol_delta_gate_pct = float(raw_r_delta) if raw_r_delta is not None else 25.0
 
     def _emit_skip(
         ny_date: str,
@@ -1310,6 +1315,7 @@ def run_full_system_backtest(
             for due_d in due_dates:
                 equity_state = max(0.0, round(equity_state + pending_pnl_by_exit_date.pop(due_d), 2))
             active_daily_lots = [lot for lot in active_daily_lots if str(lot["exit_ny_date"]) >= ny_date]
+            last_dispatched_by_sym.clear()
             day_d = datetime.strptime(ny_date, "%Y-%m-%d").date()
             d_win_start, d_win_cutoff, _ = resolve_sim_session_window(day_d, effective_mode, config)
             sim_tod = time(10, 0, 0)
@@ -1493,6 +1499,7 @@ def run_full_system_backtest(
     else:
         # Continuous intraday bar-by-bar loop mirroring live monitoring (60s exit sentinel + scan_interval_seconds entry scan).
         for ny_date in trade_dates:
+            last_dispatched_by_sym.clear()
             day_d = datetime.strptime(ny_date, "%Y-%m-%d").date()
             d_win_start, d_win_cutoff, d_eod_cutoff = resolve_sim_session_window(day_d, effective_mode, config)
             carried_unrealized = sum(
@@ -1549,20 +1556,18 @@ def run_full_system_backtest(
                             if bar_low <= float(pos["sl_price"]):
                                 sl_reason = "TRAILING_STOP" if pos.get("tp1_hit") else "STOP_LOSS"
                                 exit_tuple = (min(bar_open, float(pos["sl_price"])), sl_reason)
-                            elif eff_mode_exit_enforcement and effective_mode == "SWING" and float(pos.get("atr_14") or 0.0) > 0 and abs(float(bar["close"]) - entry_p) > (2.5 * float(pos["atr_14"])):
-                                exit_tuple = (float(bar["close"]), "EXIT_SENTINEL_SWING_VOLATILITY_SURGE")
                             elif bar_high >= float(pos["tp_price"]) and not pos.get("tp1_hit"):
                                 tp1_p = float(pos["tp_price"])
                                 cur_qty = int(pos["qty"])
-                                tp1_rt_fee = _compute_roundtrip_fees(entry_p, tp1_p, cur_qty, "LONG")
-                                tp1_gross = (tp1_p - entry_p) * cur_qty
-                                if tp1_gross <= tp1_rt_fee:
-                                    remaining_lots.append(pos)
-                                    continue
-                                if cur_qty >= 2:
+                                partial_qty = cur_qty // 2 if cur_qty >= 2 else 0
+                                can_mode_a = False
+                                if partial_qty >= 1:
+                                    pa_fee = _compute_roundtrip_fees(entry_p, max(tp1_p, bar_high), partial_qty, "LONG")
+                                    pa_gross = (max(tp1_p, bar_high) - entry_p) * partial_qty
+                                    can_mode_a = pa_gross > pa_fee
+                                if can_mode_a:
                                     # Mode A: 50% partial exit + fee-aware breakeven SL + Chandelier trailing stop.
                                     # Conserve opening BUY order fee: charge it once on TP1_PARTIAL, $0 on runner leg.
-                                    partial_qty = cur_qty // 2
                                     orig_buy_fee = float(
                                         MoomooFeeModel.calculate_order_fee(price=entry_p, quantity=cur_qty, side="BUY")["total_fee"]
                                     )
@@ -1604,12 +1609,27 @@ def run_full_system_backtest(
                                         pos["sl_price"] = max(float(pos["sl_price"]), round(pos["hwm"] - (2.0 * atr_val), 4))
                                     remaining_lots.append(pos)
                                     continue
-                                exit_tuple = (tp1_p, "TAKE_PROFIT")
+                                full_fee = _compute_roundtrip_fees(entry_p, max(tp1_p, bar_high), cur_qty, "LONG")
+                                full_gross = (max(tp1_p, bar_high) - entry_p) * cur_qty
+                                if full_gross > full_fee:
+                                    exit_tuple = (tp1_p, "TAKE_PROFIT")
+                                else:
+                                    remaining_lots.append(pos)
+                                    continue
                             elif pos.get("tp1_hit"):
                                 atr_val = float(pos.get("atr_14") or 0.0)
                                 if atr_val > 0:
                                     trail_sl = round(pos["hwm"] - (2.0 * atr_val), 4)
                                     pos["sl_price"] = max(float(pos["sl_price"]), trail_sl)
+                            if (
+                                exit_tuple is None
+                                and eff_mode_exit_enforcement
+                                and effective_mode == "SWING"
+                                and float(pos.get("atr_14") or 0.0) > 0
+                                and abs(float(bar["close"]) - entry_p) > (2.5 * float(pos["atr_14"]))
+                            ):
+                                # Rule #4 SWING volatility surge runs AFTER TP1 check (matches agent_pipeline.py:6861).
+                                exit_tuple = (float(bar["close"]), "EXIT_SENTINEL_SWING_VOLATILITY_SURGE")
                         if exit_tuple is not None:
                             raw_exit, exit_reason = exit_tuple
                             trade, net_pnl = _close_sim_position(pos, raw_exit, t, exit_reason, config, effective_mode)
@@ -1706,17 +1726,6 @@ def run_full_system_backtest(
                         if len(prior_intraday) > len(pre_bars):
                             indicators["atr_14"] = _compute_atr_14(_resample_bars_to_15m(prior_intraday), 14)
                     price = indicators["price"]
-                    # Mirror live _filter_watchlist_changes delta-change gate within watchlist cooldown window.
-                    prev_disp = last_dispatched_by_sym.get(sym)
-                    if prev_disp is not None and cooldown_minutes > 0:
-                        disp_dt, disp_price, disp_rvol = prev_disp
-                        if (t - disp_dt).total_seconds() < cooldown_minutes * 60:
-                            p_delta_pct = (abs(price - disp_price) / disp_price * 100.0) if disp_price > 0 else 100.0
-                            r_delta_pct = (abs(indicators["rvol"] - disp_rvol) / max(0.01, disp_rvol) * 100.0)
-                            if p_delta_pct < price_delta_gate_pct and r_delta_pct < rvol_delta_gate_pct:
-                                _emit_skip(ny_date, sym, "L0/DELTA", f"Within {cooldown_minutes}m cooldown (dP {p_delta_pct:.2f}%, dRVOL {r_delta_pct:.1f}%)", t_iso, dedup_key="DELTA_COOLDOWN")
-                                continue
-                    last_dispatched_by_sym[sym] = (t, price, float(indicators["rvol"]))
                     if price < eff_min_price:
                         _emit_skip(ny_date, sym, "L0/RULE4", f"Price ${price:.2f} < min ${eff_min_price:.2f}", t_iso, dedup_key="PRICE_LOW")
                         continue
@@ -1729,6 +1738,18 @@ def run_full_system_backtest(
                     if eff_max_rvol is not None and eff_max_rvol > 0 and indicators["rvol"] > float(eff_max_rvol):
                         _emit_skip(ny_date, sym, "L0", f"RVOL {indicators['rvol']:.2f}x > max {float(eff_max_rvol):.2f}x", t_iso, dedup_key="RVOL_HIGH")
                         continue
+
+                    # Mirror live _filter_watchlist_changes delta-change gate ONLY for candidates passing L0 filters.
+                    prev_disp = last_dispatched_by_sym.get(sym)
+                    if prev_disp is not None and cooldown_minutes > 0:
+                        disp_dt, disp_price, disp_rvol = prev_disp
+                        if (t - disp_dt).total_seconds() < cooldown_minutes * 60:
+                            p_delta_pct = (abs(price - disp_price) / disp_price * 100.0) if disp_price > 0 else 100.0
+                            r_delta_pct = (abs(indicators["rvol"] - disp_rvol) / max(0.01, disp_rvol) * 100.0)
+                            if p_delta_pct < price_delta_gate_pct and r_delta_pct < rvol_delta_gate_pct:
+                                _emit_skip(ny_date, sym, "L0/DELTA", f"Within {cooldown_minutes}m cooldown (dP {p_delta_pct:.2f}%, dRVOL {r_delta_pct:.1f}%)", t_iso, dedup_key="DELTA_COOLDOWN")
+                                continue
+                    last_dispatched_by_sym[sym] = (t, price, float(indicators["rvol"]))
 
                     news_items, dropped_future = _get_news(ny_date, sym, t_utc)
                     action, confidence, rationale = _eval_decision(sym, ny_date, t_iso, indicators, news_items)
