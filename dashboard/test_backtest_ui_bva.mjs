@@ -109,7 +109,7 @@ assert.equal(formatProfitFactor(1.456), '1.46');
 {
   const defFallback = resolveSystemStrategyDefaults({});
   assert.equal(defFallback.active_mode, 'DAY');
-  assert.equal(defFallback.interval, '15m');
+  assert.equal(defFallback.interval, '');
   assert.equal(defFallback.min_rvol, '');
   assert.equal(defFallback.sl_pct, '0.04');
   assert.equal(defFallback.tp_pct, '0.08');
@@ -153,10 +153,11 @@ assert.equal(formatProfitFactor(1.456), '1.46');
     assert.equal(r.sl_pct, '0.04');
     assert.equal(r.tp_pct, '0.08');
   }
-  for (const badRvol of [0, -0.5, Number.NaN, true, null, '']) {
+  for (const badRvol of [-0.5, Number.NaN, true, null, '']) {
     const r = resolveSystemStrategyDefaults({ screenerConfig: { min_rvol: badRvol } });
     assert.equal(r.min_rvol, '');
   }
+  assert.equal(resolveSystemStrategyDefaults({ screenerConfig: { min_rvol: 0 } }).min_rvol, '0');
 
   assert.equal(hasStrategyOverrides(defZeroSkip, defZeroSkip), false);
   assert.equal(hasStrategyOverrides({ ...defZeroSkip, starting_equity: '1482.750' }, defZeroSkip), false);
@@ -216,7 +217,7 @@ assert.equal(formatProfitFactor(1.456), '1.46');
 
 // 8. K-line fetch policy payload BVA
 {
-  const yahooForced = buildBacktestPayload({
+  const yahooRejected = buildBacktestPayload({
     engine_mode: 'full_system',
     data_provider: 'yahoo',
     allow_fetch: false,
@@ -225,8 +226,8 @@ assert.equal(formatProfitFactor(1.456), '1.46');
     sl_pct: '0.02',
     tp_pct: '0.04',
   });
-  assert.equal(yahooForced.error, null);
-  assert.equal(yahooForced.payload.allow_fetch, true);
+  assert.equal(yahooRejected.payload, null);
+  assert.match(yahooRejected.error, /moomoo_subscribed/);
 
   const moomooOff = buildBacktestPayload({
     engine_mode: 'full_system',

@@ -402,6 +402,24 @@ class BacktestKlineCache:
             logger.warning("Failed to query K-line quota; failing closed for fetch: %s", exc)
             return 0
 
+    def read_cached_bars(
+        self,
+        symbol: str,
+        interval: str,
+        start_date: str,
+        end_date: str,
+    ) -> List[Dict[str, Any]]:
+        """Read cached bars strictly read-only (never calls fetcher or increments new_fetches_used)."""
+        norm_sym = _normalize_symbol(symbol)
+        if not norm_sym:
+            return []
+        norm_int = _normalize_interval(interval)
+        s_date = validate_trade_date(start_date)
+        e_date = validate_trade_date(end_date)
+        if s_date > e_date:
+            raise ValueError(f"start_date ({s_date}) must be <= end_date ({e_date})")
+        return self._read_bars(norm_sym, norm_int, s_date, e_date)
+
     def get_bars(
         self,
         symbol: str,

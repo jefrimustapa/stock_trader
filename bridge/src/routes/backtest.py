@@ -150,7 +150,7 @@ def start_backtest_run(
 
     try:
         store = _get_store_safe()
-        # Cross-check effective min_rvol <= max_rvol and >60d DAY Yahoo limit for full_system.
+        # Cross-check effective min_rvol <= max_rvol and interval constraints for full_system.
         if req.engine_mode == "full_system":
             from ..backtest_simulator import load_active_screener_config, resolve_effective_base_interval
             from ..config import BridgeConfig
@@ -165,7 +165,7 @@ def start_backtest_run(
             eff_mode_check = str(req.trading_mode or "ALL").strip().upper()
             if eff_mode_check == "ALL":
                 eff_mode_check = str(scr_cfg.get("trading_mode") or "DAY").strip().upper()
-            # Pre-flight validation: fail closed with HTTP 422 on invalid DAY/day or >60d Yahoo intraday requests.
+            # Pre-flight validation: fail closed with HTTP 422 on invalid DAY/day or unsupported range requests.
             resolve_effective_base_interval(
                 eff_mode_check, req.data_provider, req.from_date, req.interval
             )

@@ -233,6 +233,33 @@ def test_backtest_config_none_interval_and_fallback_reason():
             assert res["meta"]["interval_fallback_reason"] == "yahoo_1m_limit_7d"
 
 
+def test_l0_read_cached_bars_never_burns_quota():
+    calls = []
+
+    def _boom_fetcher(sym, iv, s, e):
+        calls.append((sym, iv, s, e))
+        return {"status": "OK", "candles": [], "is_complete": True}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = BacktestKlineCache(Path(tmp) / "cache.sqlite", fetcher=_boom_fetcher, allow_fetch=True)
+        # BVA: empty symbol, missing rows, inverted date range.
+        assert cache.read_cached_bars("", "day", "2026-12-01", "2026-12-24") == []
+        assert cache.read_cached_bars("US.NVDA", "day", "2026-12-01", "2026-12-24") == []
+        try:
+            cache.read_cached_bars("US.NVDA", "day", "2026-12-24", "2026-12-01")
+            raise AssertionError("Expected ValueError for start_date > end_date")
+        except ValueError:
+            pass
+        assert calls == []
+        assert cache.new_fetches_used == 0
+
+        # Run full_system L0 with allow_fetch=True and empty cache => ZERO L0 fetcher calls.
+        cfg = BacktestConfig(from_date="2026-12-24", to_date="2026-12-24", trading_mode="DAY", interval="1m")
+        res = run_full_system_backtest(Path(tmp) / "src.sqlite", cache, cfg, data_provider="moomoo_subscribed")
+        assert all(iv != "day" for _, iv, _, _ in calls), f"L0 burned quota fetching daily bars: {calls}"
+        assert res["meta"]["l0_funnel"]["l0_data_source"] == "moomoo_live_watchlist_and_db"
+
+
 if __name__ == "__main__":
     fns = [v for k, v in list(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in fns:

@@ -775,6 +775,24 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     [decisionLogRows]
   );
   const activeLogSource = detailTab === 'log_l0' ? l0LogRows : l1L4LogRows;
+
+  // Reset stale split-log tab when switching to a run that lacks those rows (no blank panel).
+  useEffect(() => {
+    if (detailTab === 'log_l0' && l0LogRows.length === 0) {
+      setDetailTab('chart');
+      setLogDecisionFilter('ALL');
+      setLogSearch('');
+    } else if (detailTab === 'log_l1_l4' && l1L4LogRows.length === 0) {
+      setDetailTab('chart');
+      setLogDecisionFilter('ALL');
+      setLogSearch('');
+    }
+  }, [selectedRun?.run_id, detailTab, l0LogRows.length, l1L4LogRows.length]);
+
+  useEffect(() => {
+    setLogDecisionFilter('ALL');
+    setLogSearch('');
+  }, [selectedRun?.run_id]);
   const filteredDecisionLog = useMemo(() => {
     const q = logSearch.trim().toUpperCase();
     return activeLogSource.filter((row) => {
@@ -1579,7 +1597,11 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
             <SegmentedTabs
               value={detailTab}
-              onChange={setDetailTab}
+              onChange={(nextTab) => {
+                setDetailTab(nextTab);
+                setLogDecisionFilter('ALL');
+                setLogSearch('');
+              }}
               ariaLabel="Run detail sections"
               options={[
                 { value: 'chart', label: 'Equity Curve', color: 'primary' },
