@@ -76,6 +76,22 @@ function defaultDateRange() {
   return { from, to };
 }
 
+function formatSimTimeNy(simTime, fallbackDate) {
+  if (!simTime) return fallbackDate || '—';
+  const dt = new Date(simTime);
+  if (Number.isNaN(dt.getTime())) return fallbackDate || '—';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/New_York',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(dt);
+  } catch {
+    return fallbackDate || '—';
+  }
+}
+
 function getStatusChipColor(status) {
   const s = String(status || '').toUpperCase();
   if (s === 'COMPLETED') return 'success';
@@ -482,10 +498,20 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
   const funnelStats = useMemo(() => {
     if (decisionLogRows.length === 0) return null;
-    const scanned = decisionLogRows.length;
-    const l0Passed = decisionLogRows.filter((d) => !String(d.stage || '').startsWith('L0') || d.stage === 'L0-L4').length;
-    const buyDecisions = decisionLogRows.filter((d) => d.decision === 'BUY').length;
-    return { scanned, l0Passed, buyDecisions, executed: trades.length };
+    const entryRows = decisionLogRows.filter((d) => String(d.stage || '') !== 'EXIT');
+    const uniqueScanned = new Set(entryRows.map((d) => `${d.ny_date || ''}|${d.symbol || ''}`));
+    const uniqueL0Passed = new Set(
+      entryRows
+        .filter((d) => !String(d.stage || '').startsWith('L0') || d.stage === 'L0-L4')
+        .map((d) => `${d.ny_date || ''}|${d.symbol || ''}`)
+    );
+    const buyDecisions = entryRows.filter((d) => d.decision === 'BUY').length;
+    return {
+      scanned: uniqueScanned.size,
+      l0Passed: uniqueL0Passed.size,
+      buyDecisions,
+      executed: trades.length,
+    };
   }, [decisionLogRows, trades.length]);
 
   const formatRunModeSummary = (params) => {
@@ -639,8 +665,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               />
             </Box>
             {form.decision_engine === 'llm' && (
-              <Alert severity="info" sx={{ py: 0.25 }}>
-                Uses your live Paperclip <strong>Trade: Haziq</strong> agent automatically (follows any future model/adapter change in Paperclip; capped at 5 calls/run, skips if Haziq is busy, and creates isolated cancelled <code>[BACKTEST]</code> issues). If <code>BACKTEST_LLM_*</code> env vars are set, that fast OpenAI-compat endpoint takes precedence (20 calls/run). Note: LLMs may still retain implicit training-data bias on well-known historical events.
+              <Alert severity="warning" sx={{ py: 0.25 }}>
+                Uses your live Paperclip <strong>Trade: Haziq</strong> agent automatically with <strong>unlimited LLM calls</strong> (no call cap; skips if Haziq is busy, and creates isolated cancelled <code>[BACKTEST]</code> issues). If <code>BACKTEST_LLM_*</code> env vars are set, that OpenAI-compat endpoint takes precedence (also unlimited). Warning: continuous intraday LLM runs can take a long time, incur API cost, contend with live <strong>Trade: Haziq</strong>, and block other queued backtest jobs (single worker).
               </Alert>
             )}
           </Box>
@@ -1089,6 +1115,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                   <TableHead>
                     <TableRow>
                       <TableCell>Date</TableCell>
+                      <TableCell>Time (NY)</TableCell>
                       <TableCell>Symbol</TableCell>
                       <TableCell>Stage</TableCell>
                       <TableCell>Decision</TableCell>
@@ -1099,7 +1126,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                   <TableBody>
                     {filteredDecisionLog.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={6} align="center" sx={{ py: 3 }}>
+                        <TableCell colSpan={7} align="center" sx={{ py: 3 }}>
                           <Typography variant="body2" color="text.secondary">
                             No decision log rows match this filter.
                           </Typography>
@@ -1107,15 +1134,16 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                       </TableRow>
                     ) : (
                       filteredDecisionLog.map((d, idx) => (
-                        <TableRow key={`${d.ny_date}-${d.symbol}-${idx}`} hover>
+                        <TableRow key={`${d.ny_date}-${d.sim_time || ''}-${d.symbol}-${idx}`} hover>
                           <TableCell>{d.ny_date}</TableCell>
+                          <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{formatSimTimeNy(d.sim_time, '—')}</TableCell>
                           <TableCell sx={{ fontWeight: 600 }}>{d.symbol}</TableCell>
                           <TableCell>{d.stage}</TableCell>
                           <TableCell>
                             <Chip
                               size="small"
                               label={d.decision}
-                              color={d.decision === 'BUY' ? 'success' : 'default'}
+                              color={d.decision === 'BUY' ? 'success' : (d.decision === 'SELL' ? 'info' : 'default')}
                             />
                           </TableCell>
                           <TableCell sx={{ maxWidth: 340 }}>{d.reason}</TableCell>

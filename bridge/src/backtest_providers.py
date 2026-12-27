@@ -533,17 +533,16 @@ def _fetch_finnhub_news_range(
         return []
 
 
-def fetch_point_in_time_news(
+def fetch_raw_news_range(
     symbol: str,
     from_date: str,
     to_date: str,
-    sim_cutoff_utc: datetime,
     http_client: Optional[httpx.Client] = None,
-) -> Tuple[List[Dict[str, Any]], int]:
-    """Fetch historical news and strictly filter out anything after sim_cutoff_utc."""
+) -> List[Dict[str, Any]]:
+    """Fetch raw unfiltered historical news articles bounded by [from_date-3d, to_date+1d]."""
     ticker = clean_us_ticker(symbol)
     if not ticker:
-        return [], 0
+        return []
     try:
         after_d = (datetime.strptime(from_date, "%Y-%m-%d") - timedelta(days=3)).strftime("%Y-%m-%d")
         before_d = (datetime.strptime(to_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -553,6 +552,18 @@ def fetch_point_in_time_news(
     raw: List[Dict[str, Any]] = []
     raw.extend(_fetch_google_news_range(ticker, after_d, before_d, http_client=http_client))
     raw.extend(_fetch_finnhub_news_range(ticker, after_d, to_date, http_client=http_client))
+    return raw
+
+
+def fetch_point_in_time_news(
+    symbol: str,
+    from_date: str,
+    to_date: str,
+    sim_cutoff_utc: datetime,
+    http_client: Optional[httpx.Client] = None,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Fetch historical news and strictly filter out anything after sim_cutoff_utc."""
+    raw = fetch_raw_news_range(symbol, from_date, to_date, http_client=http_client)
     return filter_news_point_in_time(raw, sim_cutoff_utc)
 
 

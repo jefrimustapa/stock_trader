@@ -522,7 +522,7 @@ def test_paperclip_timeout_cancels_issue_and_nan_confidence_safe():
     assert any(m == "PATCH" and u.endswith("/issues/iss-bt-timeout") and b == {"status": "cancelled"} for m, u, b in calls)
 
 
-def test_paperclip_backend_meta_and_cap_enforced(tmp_path: Path):
+def test_paperclip_backend_meta_unlimited_calls(tmp_path: Path):
     source_db = tmp_path / "source.sqlite"
     cache_db = tmp_path / "yahoo_cache.sqlite"
     _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
@@ -571,7 +571,10 @@ def test_paperclip_backend_meta_and_cap_enforced(tmp_path: Path):
             symbols=symbols,
         )
     assert result["meta"]["llm_backend"] == "paperclip"
-    assert result["meta"]["llm_calls_used"] == 5
+    assert result["meta"]["llm_call_cap"] is None
+    assert result["meta"]["sim_mode"] == "continuous_intraday"
+    # 7 symbols * 2 bars inside Rule 6 window = 14 calls (> old cap of 5)
+    assert result["meta"]["llm_calls_used"] == 14
 
 
 def test_yahoo_spark_parser_and_broad_l0_funnel():
@@ -974,3 +977,196 @@ def test_broad_l0_funnel_runs_for_moomoo_when_symbols_omitted(tmp_path: Path):
     assert out["meta"]["l0_funnel"] is not None
     assert out["meta"]["l0_funnel"]["stage4_kline_selected"] == 1
     assert out["meta"]["l0_funnel"]["fallback_used"] is False
+
+
+def test_continuous_loop_late_setup_reentry_cooldown_and_unique_refs(tmp_path: Path):
+    source_db = tmp_path / "loop.sqlite"
+    cache_db = tmp_path / "loop_cache.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
+
+    def fake_fetcher(symbol, interval, start_date, end_date):
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                # Early bars weak/low RVOL (outside 09:35 Rule 6 buffer, 09:45 weak), late breakout at 11:30 NY
+                {"time": "2026-12-22 09:35:00", "open": 100.5, "high": 100.8, "low": 99.8, "close": 100.2, "volume": 5000},
+                {"time": "2026-12-22 09:45:00", "open": 100.0, "high": 100.2, "low": 99.8, "close": 99.9, "volume": 1000},
+                {"time": "2026-12-22 11:30:00", "open": 100.0, "high": 102.0, "low": 99.9, "close": 101.5, "volume": 6000},
+                # Hits TP (+4% = 105.56) at 11:35 -> exits and starts 30m cooldown
+                {"time": "2026-12-22 11:35:00", "open": 101.5, "high": 107.0, "low": 101.2, "close": 106.0, "volume": 4000},
+                # Inside 30m cooldown (11:50) -> MUST NOT re-enter
+                {"time": "2026-12-22 11:50:00", "open": 106.0, "high": 107.0, "low": 105.5, "close": 106.5, "volume": 5000},
+                # After 30m cooldown (12:10) -> MUST re-enter with unique ref_id
+                {"time": "2026-12-22 12:10:00", "open": 106.5, "high": 108.0, "low": 106.2, "close": 107.5, "volume": 6000},
+                # EOD cutoff bar
+                {"time": "2026-12-22 15:50:00", "open": 108.0, "high": 108.5, "low": 107.5, "close": 108.2, "volume": 2000},
+            ],
+        }
+
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=fake_fetcher, max_new_fetches=5, allow_fetch=True)
+    cfg = BacktestConfig(
+        from_date="2026-12-22",
+        to_date="2026-12-22",
+        source="orders",
+        trading_mode="DAY",
+        interval="5m",
+        sl_pct=0.02,
+        tp_pct=0.04,
+        starting_equity=10000.0,
+    )
+    out = run_full_system_backtest(source_db, cache, cfg, data_provider="yahoo", decision_engine="rule_based", symbols=["US.NVDA"])
+    trades = out["trades"]
+    assert len(trades) == 2
+    assert trades[0]["exit_reason"] == "TAKE_PROFIT"
+    assert "11:30:00" in trades[0]["entry_time"]
+    assert "12:10:00" in trades[1]["entry_time"]
+    assert trades[1]["exit_reason"] == "EOD_CUTOFF"
+    assert trades[0]["ref_id"] != trades[1]["ref_id"]
+    assert all("sim_time" in row for row in out["decision_log"])
+
+
+def test_continuous_loop_free_cash_guard_and_swing_mark_to_market(tmp_path: Path):
+    source_db = tmp_path / "cash.sqlite"
+    cache_db = tmp_path / "cash_cache.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="SWING")
+
+    def fake_fetcher(symbol, interval, start_date, end_date):
+        if symbol == "US.AAA":
+            # Only present on day 1 (missing on day 2 to test SWING last_seen_bar fallback)
+            return {
+                "status": "OK",
+                "is_complete": True,
+                "error": None,
+                "candles": [
+                    {"time": "2026-12-22 10:00:00", "open": 400.0, "high": 405.0, "low": 399.0, "close": 404.0, "volume": 5000},
+                ],
+            }
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                {"time": "2026-12-22 10:05:00", "open": 450.0, "high": 455.0, "low": 449.0, "close": 452.0, "volume": 5000},
+                {"time": "2026-12-23 10:00:00", "open": 452.0, "high": 454.0, "low": 450.0, "close": 453.0, "volume": 5000},
+            ],
+        }
+
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=fake_fetcher, max_new_fetches=5, allow_fetch=True)
+    cfg = BacktestConfig(
+        from_date="2026-12-22",
+        to_date="2026-12-23",
+        source="orders",
+        trading_mode="SWING",
+        interval="5m",
+        sl_pct=0.05,
+        tp_pct=0.10,
+        starting_equity=500.0,
+    )
+    out = run_full_system_backtest(
+        source_db,
+        cache,
+        cfg,
+        data_provider="yahoo",
+        decision_engine="llm",
+        symbols=["US.AAA", "US.BBB"],
+        llm_caller=lambda **kw: {"action": "BUY", "confidence": 0.9, "rationale": "ok"},
+    )
+    # AAA consumes $404 out of $500 -> BBB ($452) MUST be blocked by free_cash guard
+    assert len(out["trades"]) == 1
+    assert out["trades"][0]["symbol"] == "US.AAA"
+    assert out["trades"][0]["exit_reason"] == "MARK_TO_MARKET"
+    assert "2026-12-22" in out["trades"][0]["exit_time"]
+    assert any(r["stage"] == "L4/RULE1" for r in out["decision_log"])
+
+
+def test_continuous_loop_intraday_news_visibility_and_dedup(tmp_path: Path):
+    source_db = tmp_path / "news.sqlite"
+    cache_db = tmp_path / "news_cache.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
+
+    def fake_fetcher(symbol, interval, start_date, end_date):
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                {"time": "2026-12-22 10:00:00", "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.5, "volume": 1000},
+                {"time": "2026-12-22 11:00:00", "open": 100.5, "high": 101.5, "low": 100.0, "close": 101.0, "volume": 1200},
+            ],
+        }
+
+    # Published at 10:30 NY (15:30 UTC) -> MUST be hidden at 10:00 NY, visible at 11:00 NY
+    raw_articles = [
+        {"title": "Mid-day breakout news", "published_at": "2026-12-22T15:30:00Z"},
+    ]
+    seen_counts = []
+
+    def spy_llm(**kw):
+        seen_counts.append(len(kw["news_items"]))
+        return {"action": "SKIP", "confidence": 0.0, "rationale": "check"}
+
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=fake_fetcher, max_new_fetches=5, allow_fetch=True)
+    cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="orders", trading_mode="DAY", interval="5m")
+    with patch("bridge.src.backtest_simulator.fetch_raw_news_range", return_value=raw_articles) as mock_raw:
+        out = run_full_system_backtest(
+            source_db,
+            cache,
+            cfg,
+            data_provider="yahoo",
+            decision_engine="llm",
+            include_news=True,
+            symbols=["US.NVDA"],
+            llm_caller=spy_llm,
+        )
+    assert mock_raw.call_count == 1  # cached raw range once per (ny_date, sym)
+    assert seen_counts == [0, 1]
+    assert out["news_audit"]["used_news_count"] == 1
+    assert out["news_audit"]["dropped_future_news"] == 1
+
+
+def test_continuous_loop_skip_compaction_and_nan_confidence_sanitized(tmp_path: Path):
+    source_db = tmp_path / "compact.sqlite"
+    cache_db = tmp_path / "compact_cache.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
+
+    # Price < $5 changes every bar; dedup_key MUST emit only 1 L0/RULE4 SKIP row per day/symbol.
+    def fake_fetcher(symbol, interval, start_date, end_date):
+        if symbol == "US.PENNY":
+            return {
+                "status": "OK",
+                "is_complete": True,
+                "error": None,
+                "candles": [
+                    {"time": "2026-12-22 10:00:00", "open": 2.0, "high": 2.1, "low": 1.9, "close": 2.05, "volume": 1000},
+                    {"time": "2026-12-22 10:05:00", "open": 2.05, "high": 2.2, "low": 2.0, "close": 2.15, "volume": 1200},
+                    {"time": "2026-12-22 10:10:00", "open": 2.15, "high": 2.3, "low": 2.1, "close": 2.25, "volume": 1400},
+                ],
+            }
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                {"time": "2026-12-22 10:00:00", "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.5, "volume": 1000},
+                {"time": "2026-12-22 10:05:00", "open": 100.5, "high": 101.5, "low": 100.0, "close": 101.0, "volume": 1200},
+            ],
+        }
+
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=fake_fetcher, max_new_fetches=5, allow_fetch=True)
+    cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="orders", trading_mode="DAY", interval="5m")
+    out = run_full_system_backtest(
+        source_db,
+        cache,
+        cfg,
+        data_provider="yahoo",
+        decision_engine="llm",
+        symbols=["US.PENNY", "US.NVDA"],
+        llm_caller=lambda **kw: {"action": "SKIP", "confidence": float("nan"), "rationale": "skip"},
+    )
+    penny_skips = [r for r in out["decision_log"] if r["symbol"] == "US.PENNY"]
+    nvda_skips = [r for r in out["decision_log"] if r["symbol"] == "US.NVDA"]
+    assert len(penny_skips) == 1
+    assert len(nvda_skips) == 1
+    assert nvda_skips[0]["confidence"] == 0.0
