@@ -208,9 +208,9 @@ export function buildBacktestPayload(form = {}) {
     return { payload: null, error: 'Engine mode must be replay or full_system.' };
   }
 
-  const dataProvider = String(form.data_provider || 'yahoo').trim().toLowerCase();
-  if (dataProvider !== 'yahoo' && dataProvider !== 'moomoo_subscribed') {
-    return { payload: null, error: 'Data provider must be yahoo or moomoo_subscribed.' };
+    const dataProvider = String(form.data_provider || 'moomoo_subscribed').trim().toLowerCase();
+  if (dataProvider !== 'moomoo_subscribed') {
+    return { payload: null, error: 'Data provider must be moomoo_subscribed.' };
   }
 
   const decisionEngine = String(form.decision_engine || 'rule_based').trim().toLowerCase();
@@ -264,7 +264,7 @@ export function buildBacktestPayload(form = {}) {
       allow_scale_in: allowScaleIn,
       max_buying_power: maxBuyingPower,
       scan_interval_seconds: scanIntervalSeconds,
-      allow_fetch: engineMode === 'full_system' && dataProvider === 'yahoo' ? true : Boolean(form.allow_fetch),
+      allow_fetch: Boolean(form.allow_fetch),
       max_new_fetches: maxNewFetches,
     },
   };
@@ -623,7 +623,7 @@ export function filterAndSortRuns(
       if (runEngineMode === 'full_system') {
         haystackParts.push(
           params.data_provider,
-          params.data_provider === 'moomoo_subscribed' ? 'moomoo opend' : 'yahoo',
+          'moomoo opend',
           params.decision_engine,
           params.decision_engine === 'llm' ? 'llm' : 'rule-based rule based'
         );
