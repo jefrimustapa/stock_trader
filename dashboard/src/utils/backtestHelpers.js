@@ -52,7 +52,7 @@ export function buildBacktestPayload(form = {}) {
     return { payload: null, error: 'Trading mode must be ALL, DAY, or SWING.' };
   }
 
-  const interval = String(form.interval || '5m').trim().toLowerCase();
+  const interval = String(form.interval || (tradingMode === 'SWING' ? 'day' : '15m')).trim().toLowerCase();
   if (!['1m', '5m', '15m', 'day'].includes(interval)) {
     return { payload: null, error: 'Interval must be 1m, 5m, 15m, or day.' };
   }
@@ -279,15 +279,26 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
     }
   }
 
+  const defaultInterval = activeMode === 'SWING' ? 'day' : '15m';
+
+  const rawMinRvol = toFiniteNumber(screenerConfig?.min_rvol);
+  const liveMinRvol = rawMinRvol !== null && rawMinRvol > 0 ? String(rawMinRvol) : '';
+
+  const rawSlPct = toFiniteNumber(statusData?.bridge?.day_mode_max_sl_pct);
+  const slFraction = rawSlPct !== null && rawSlPct > 0 && rawSlPct <= 20
+    ? Number((rawSlPct / 100).toFixed(4))
+    : 0.04;
+  const tpFraction = Number((slFraction * 2).toFixed(4));
+
   return {
     active_mode: activeMode,
     source: 'orders',
     trading_mode: activeMode,
     equity_source: liveEquity !== null ? 'live' : 'fallback',
-    interval: '5m',
-    sl_pct: '0.02',
-    tp_pct: '0.04',
-    min_rvol: '',
+    interval: defaultInterval,
+    sl_pct: String(slFraction),
+    tp_pct: String(tpFraction),
+    min_rvol: liveMinRvol,
     slippage_bps: '0',
     default_quantity: '10',
     starting_equity: liveEquity !== null ? liveEquity.toFixed(2) : '10000.00',
@@ -296,7 +307,7 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
 }
 
 /**
- * Returns true when any of the 8 override fields differs from system defaults.
+ * Returns true when any of the 10 override fields differs from system defaults.
  */
 export function hasStrategyOverrides(form, defaults) {
   if (!form || !defaults) return false;

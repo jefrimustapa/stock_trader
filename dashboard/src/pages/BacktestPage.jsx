@@ -206,12 +206,16 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
   const equityTouchedRef = useRef(false);
   const modeTouchedRef = useRef(false);
+  const intervalTouchedRef = useRef(false);
+  const minRvolTouchedRef = useRef(false);
+  const slTouchedRef = useRef(false);
+  const tpTouchedRef = useRef(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [detailTab, setDetailTab] = useState('chart');
   const [logDecisionFilter, setLogDecisionFilter] = useState('ALL');
   const [logSearch, setLogSearch] = useState('');
 
-  // Keep Starting Equity & Trading Mode synced with live system context while user hasn't manually edited them.
+  // Keep live system defaults synced while user hasn't manually edited each field.
   useEffect(() => {
     setForm((prev) => {
       let next = prev;
@@ -221,9 +225,34 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       if (!modeTouchedRef.current && prev.trading_mode !== systemDefaults.trading_mode) {
         next = { ...next, trading_mode: systemDefaults.trading_mode };
       }
+      if (!minRvolTouchedRef.current && prev.min_rvol !== systemDefaults.min_rvol) {
+        next = { ...next, min_rvol: systemDefaults.min_rvol };
+      }
+      if (!slTouchedRef.current && prev.sl_pct !== systemDefaults.sl_pct) {
+        next = { ...next, sl_pct: systemDefaults.sl_pct };
+      }
+      if (!tpTouchedRef.current && prev.tp_pct !== systemDefaults.tp_pct) {
+        next = { ...next, tp_pct: systemDefaults.tp_pct };
+      }
+      if (!intervalTouchedRef.current) {
+        const effInterval = next.trading_mode === 'SWING' ? 'day' : '15m';
+        if (next.interval !== effInterval) {
+          next = { ...next, interval: effInterval };
+        }
+      }
+      if (next.trading_mode === 'DAY' && next.interval === 'day') {
+        next = { ...next, interval: '15m' };
+      }
       return next;
     });
-  }, [systemDefaults.starting_equity, systemDefaults.trading_mode]);
+  }, [
+    systemDefaults.starting_equity,
+    systemDefaults.trading_mode,
+    systemDefaults.interval,
+    systemDefaults.min_rvol,
+    systemDefaults.sl_pct,
+    systemDefaults.tp_pct,
+  ]);
 
   const isCustomized = useMemo(
     () => hasStrategyOverrides(form, systemDefaults),
@@ -364,18 +393,32 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
   const handleField = (key) => (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-    if (key === 'starting_equity') {
-      equityTouchedRef.current = true;
-    }
-    if (key === 'trading_mode') {
-      modeTouchedRef.current = true;
-    }
-    setForm((prev) => ({ ...prev, [key]: val }));
+    if (key === 'starting_equity') equityTouchedRef.current = true;
+    if (key === 'trading_mode') modeTouchedRef.current = true;
+    if (key === 'interval') intervalTouchedRef.current = true;
+    if (key === 'min_rvol') minRvolTouchedRef.current = true;
+    if (key === 'sl_pct') slTouchedRef.current = true;
+    if (key === 'tp_pct') tpTouchedRef.current = true;
+    setForm((prev) => {
+      if (key === 'trading_mode') {
+        if (val === 'DAY' && prev.interval === 'day') {
+          return { ...prev, trading_mode: val, interval: '15m' };
+        }
+        if (!intervalTouchedRef.current) {
+          return { ...prev, trading_mode: val, interval: val === 'SWING' ? 'day' : '15m' };
+        }
+      }
+      return { ...prev, [key]: val };
+    });
   };
 
   const handleResetOverrides = () => {
     equityTouchedRef.current = false;
     modeTouchedRef.current = false;
+    intervalTouchedRef.current = false;
+    minRvolTouchedRef.current = false;
+    slTouchedRef.current = false;
+    tpTouchedRef.current = false;
     setForm((prev) => ({
       ...prev,
       source: systemDefaults.source,
@@ -771,7 +814,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 <MenuItem value="1m">1m</MenuItem>
                 <MenuItem value="5m">5m</MenuItem>
                 <MenuItem value="15m">15m</MenuItem>
-                <MenuItem value="day">day (SWING only)</MenuItem>
+                <MenuItem value="day" disabled={form.trading_mode === 'DAY'}>day (SWING only)</MenuItem>
               </TextField>
               <TextField size="small" label="SL Fraction (0-1)" value={form.sl_pct} onChange={handleField('sl_pct')} />
               <TextField size="small" label="TP Fraction (0-1)" value={form.tp_pct} onChange={handleField('tp_pct')} />

@@ -374,6 +374,7 @@ def get_status(caller: str = Depends(authenticate_request)):
         "trd_env": account_info.get("env", BridgeConfig.MOOMOO_TRD_ENV),
         "trading_mode": BridgeConfig.get_trading_mode(),
         "trading_enabled": BridgeConfig.get_trading_enabled(),
+        "day_mode_max_sl_pct": round(BridgeConfig.get_day_mode_max_sl_pct() * 100.0, 2),
         "paperclip_configured": bool(BridgeConfig.PAPERCLIP_API_KEY and BridgeConfig.PAPERCLIP_API_KEY.strip()),
         "paperclip_auth_ok": bool(paperclip_probe.get("ok")),
         "paperclip_error": paperclip_probe.get("error"),
