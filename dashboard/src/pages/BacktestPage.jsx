@@ -492,7 +492,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     if (!params) return '—';
     const range = `${params.from_date || '—'} → ${params.to_date || '—'}`;
     if (params.engine_mode === 'full_system') {
-      const prov = params.data_provider === 'moomoo_subscribed' ? 'Moomoo Sub' : 'Yahoo';
+      const prov = params.data_provider === 'moomoo_subscribed' ? 'Moomoo OpenD' : 'Yahoo';
       const eng = params.decision_engine === 'llm' ? 'LLM' : 'Rule-Based';
       return `${range} · Full System · ${prov} · ${eng}`;
     }
@@ -575,7 +575,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             onChange={(val) => setForm((prev) => ({
               ...prev,
               engine_mode: val,
-              allow_fetch: val === 'full_system',
+              allow_fetch: val === 'full_system' && prev.data_provider === 'yahoo',
             }))}
             ariaLabel="Backtest engine mode"
             options={[
@@ -597,9 +597,22 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           <TextField size="small" type="date" label="To (NY)" InputLabelProps={{ shrink: true }} value={form.to_date} onChange={handleField('to_date')} />
           {form.engine_mode === 'full_system' && (
             <>
-              <TextField size="small" select label="K-Line Provider" value={form.data_provider} onChange={handleField('data_provider')}>
+              <TextField
+                size="small"
+                select
+                label="K-Line Provider"
+                value={form.data_provider}
+                onChange={(e) => {
+                  const nextProvider = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    data_provider: nextProvider,
+                    allow_fetch: nextProvider === 'yahoo',
+                  }));
+                }}
+              >
                 <MenuItem value="yahoo">Yahoo Finance (0 quota)</MenuItem>
-                <MenuItem value="moomoo_subscribed">Moomoo Subscribed (0 quota)</MenuItem>
+                <MenuItem value="moomoo_subscribed">Moomoo OpenD</MenuItem>
               </TextField>
               <TextField size="small" select label="Decision Engine" value={form.decision_engine} onChange={handleField('decision_engine')}>
                 <MenuItem value="rule_based">Rule-Based (Fast)</MenuItem>
@@ -758,16 +771,20 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
           {/* Actions */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
-          <FormControlLabel
-            control={<Switch checked={form.allow_fetch} onChange={handleField('allow_fetch')} size="small" />}
-            label={
-              form.engine_mode === 'replay'
-                ? 'Allow live OpenD K-line fetch on cache miss (uses 30-day quota)'
-                : form.data_provider === 'yahoo'
-                  ? 'Allow Yahoo Finance fetch on cache miss (isolated cache, 0 Moomoo quota)'
-                  : 'Allow subscribed Moomoo K-line fetch on cache miss (0 history quota)'
-            }
-          />
+          {form.engine_mode === 'full_system' && form.data_provider === 'yahoo' ? (
+            <Typography id="yahoo-fresh-kline-note" variant="body2" color="text.secondary">
+              Yahoo Finance always fetches fresh K-lines (0 Moomoo quota).
+            </Typography>
+          ) : (
+            <FormControlLabel
+              control={<Switch checked={form.allow_fetch} onChange={handleField('allow_fetch')} size="small" />}
+              label={
+                form.engine_mode === 'replay'
+                  ? 'Allow live OpenD K-line fetch on cache miss (uses 30-day quota)'
+                  : 'Fetch fresh Moomoo K-line if not subscribed (OFF: subscribed only, 0 quota; ON: 30-day quota)'
+              }
+            />
+          )}
           <Button
             type="submit"
             variant="contained"
@@ -827,7 +844,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 <Chip
                   size="small"
                   variant="outlined"
-                  label={selectedRun?.params?.data_provider === 'moomoo_subscribed' ? 'Moomoo Sub' : 'Yahoo'}
+                  label={selectedRun?.params?.data_provider === 'moomoo_subscribed' ? 'Moomoo OpenD' : 'Yahoo'}
                 />
                 <Chip
                   size="small"
@@ -918,7 +935,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               <Chip
                 size="small"
                 variant="outlined"
-                label={`Fetch: ${selectedRun.params.allow_fetch ? 'on' : 'off'}`}
+                label={`Fetch: ${selectedRun.params.force_refresh ? 'fresh' : (selectedRun.params.allow_fetch ? 'on' : 'off')}`}
               />
               {selectedRun.params.engine_mode === 'full_system' && (
                 <>
@@ -991,7 +1008,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               {selectedRun?.params?.allow_fetch
                 ? `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Check date range, filters, or K-line availability for these symbols.`
                 : selectedRun?.params?.engine_mode === 'full_system'
-                  ? `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Enable the K-line fetch toggle on cache miss or check the L0 → L4 Decision Log below.`
+                  ? `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Turn on "Fetch fresh Moomoo K-line if not subscribed" to pull uncovered bars or check the L0 → L4 Decision Log below.`
                   : `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Turn on "Allow live OpenD K-line fetch" to pull bars (uses 0-quota subscribe first).`}
             </Alert>
           )}

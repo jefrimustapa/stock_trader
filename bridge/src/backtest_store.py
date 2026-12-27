@@ -73,6 +73,7 @@ def _serialize_config(
     decision_engine: str = "rule_based",
     include_news: bool = False,
     symbols: Optional[List[str]] = None,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     return {
         "engine_mode": engine_mode,
@@ -95,6 +96,7 @@ def _serialize_config(
         "default_quantity": cfg.default_quantity,
         "starting_equity": cfg.starting_equity,
         "allow_fetch": bool(allow_fetch),
+        "force_refresh": bool(force_refresh),
         "max_new_fetches": int(max_new_fetches),
     }
 
@@ -334,17 +336,22 @@ class BacktestRunStore:
             raise ValueError(f"Date range ({span_days} days) must be in [0, {MAX_DATE_RANGE_DAYS}] days")
         _assert_store_paths_distinct(self.source_db_path, self.cache_db_path, self.runs_db_path)
 
+        is_yahoo_full = engine_mode == "full_system" and data_provider == "yahoo"
+        eff_allow_fetch = True if is_yahoo_full else bool(allow_fetch)
+        eff_force_refresh = is_yahoo_full
+
         run_id = f"bt-{uuid.uuid4().hex[:12]}"
         created_at = datetime.now(timezone.utc).isoformat()
         params = _serialize_config(
             config,
-            allow_fetch=allow_fetch,
+            allow_fetch=eff_allow_fetch,
             max_new_fetches=max_new_fetches,
             engine_mode=engine_mode,
             data_provider=data_provider,
             decision_engine=decision_engine,
             include_news=include_news,
             symbols=symbols,
+            force_refresh=eff_force_refresh,
         )
         params_json = json.dumps(params, allow_nan=False)
 
@@ -381,7 +388,7 @@ class BacktestRunStore:
                     self._execute_job,
                     run_id,
                     config,
-                    allow_fetch,
+                    eff_allow_fetch,
                     max_new_fetches,
                     engine_mode,
                     data_provider,
@@ -451,20 +458,28 @@ class BacktestRunStore:
                 if data_provider == "moomoo_subscribed":
                     client = self._client_provider()
                     if client is None:
-                        raise RuntimeError("Moomoo OpenD client unavailable for subscribed K-line fetch")
+                        raise RuntimeError("Moomoo OpenD client unavailable for K-line fetch")
                     sim_cache_path = self.cache_db_path
-                    sim_fetcher = build_moomoo_subscribed_fetcher(client)
+                    if allow_fetch:
+                        # ON: try subscribed K-line first, then fall back to get_history_kline() if uncovered.
+                        sim_fetcher = build_opend_fetcher(client)
+                    else:
+                        # OFF: subscribed-only (0 history quota); cache allow_fetch=True lets the 0-quota fetcher run.
+                        sim_fetcher = build_moomoo_subscribed_fetcher(client)
+                    sim_force_refresh = False
                 else:
-                    # Dedicated SQLite file for Yahoo Finance bars so Moomoo cache provenance is never overwritten.
+                    # Yahoo Finance always fetches fresh K-lines (isolated DB, 0 Moomoo quota).
                     sim_cache_path = self.cache_db_path.parent / "backtest_yahoo_cache.sqlite"
                     sim_fetcher = build_yahoo_fetcher()
+                    sim_force_refresh = True
 
                 sim_cache = BacktestKlineCache(
                     cache_db_path=sim_cache_path,
                     fetcher=sim_fetcher,
                     quota_fn=None,
                     max_new_fetches=max_new_fetches,
-                    allow_fetch=bool(allow_fetch),
+                    allow_fetch=True,
+                    force_refresh=sim_force_refresh,
                 )
                 result = run_full_system_backtest(
                     self.source_db_path,

@@ -133,6 +133,7 @@ class BacktestKlineCache:
         quota_fn: Optional[Callable[[], Any]] = None,
         max_new_fetches: int = 20,
         allow_fetch: bool = True,
+        force_refresh: bool = False,
     ) -> None:
         if isinstance(max_new_fetches, bool) or not isinstance(max_new_fetches, int) or max_new_fetches < 0:
             raise ValueError(f"max_new_fetches must be a non-negative integer, got {max_new_fetches!r}")
@@ -141,6 +142,7 @@ class BacktestKlineCache:
         self.quota_fn = quota_fn
         self.max_new_fetches = max_new_fetches
         self.allow_fetch = bool(allow_fetch)
+        self.force_refresh = bool(force_refresh)
         self.new_fetches_used = 0
         self.cache_hits = 0
         self.cache_misses = 0
@@ -413,7 +415,7 @@ class BacktestKlineCache:
         if s_date > e_date:
             raise ValueError(f"start_date ({s_date}) must be <= end_date ({e_date})")
 
-        if self.has_covering_range(norm_sym, norm_int, s_date, e_date):
+        if not self.force_refresh and self.has_covering_range(norm_sym, norm_int, s_date, e_date):
             self.cache_hits += 1
             return self._read_bars(norm_sym, norm_int, s_date, e_date)
 
