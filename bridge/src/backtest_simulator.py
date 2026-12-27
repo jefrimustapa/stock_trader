@@ -26,12 +26,15 @@ from .backtest_engine import (
 from .backtest_providers import (
     clean_us_ticker,
     fetch_point_in_time_news,
+    fetch_raw_news_range,
     fetch_yahoo_screener_symbols,
     fetch_yahoo_spark_daily_batch,
+    filter_news_point_in_time,
     get_active_llm_backend,
     normalize_us_symbol,
     call_stateless_llm,
 )
+from .config import BridgeConfig
 from .retrospective import compute_trade_interest_fee
 
 logger = logging.getLogger(__name__)
@@ -40,8 +43,6 @@ NY_TZ = ZoneInfo("America/New_York")
 
 MAX_FULL_SYSTEM_SYMBOLS = 20
 MAX_BROAD_POOL_SYMBOLS = 200
-MAX_LLM_CALLS_PER_RUN = 20
-MAX_PAPERCLIP_LLM_CALLS_PER_RUN = 5
 
 DEFAULT_UNIVERSE = [
     "US.NVDA",
@@ -316,6 +317,77 @@ def _compute_rule1_qty(
     return max(0, qty)
 
 
+def _make_unique_ref_id(
+    ny_date: str,
+    symbol: str,
+    entry_dt_ny: datetime,
+    used_refs: set,
+) -> str:
+    """Build a collision-free simulated trade ref_id across same-day re-entries."""
+    base = f"SIM-{ny_date}-{clean_us_ticker(symbol)}-{entry_dt_ny.strftime('%H%M%S')}"
+    ref_id = base
+    suffix = 2
+    while ref_id in used_refs:
+        ref_id = f"{base}-{suffix}"
+        suffix += 1
+    used_refs.add(ref_id)
+    return ref_id
+
+
+def _close_sim_position(
+    pos: Dict[str, Any],
+    raw_exit: float,
+    exit_dt_ny: datetime,
+    exit_reason: str,
+    config: BacktestConfig,
+    effective_mode: str,
+) -> Tuple[Dict[str, Any], float]:
+    """Finalize a simulated LONG position with slippage, fees, and holding interest."""
+    entry_fill = float(pos["entry_fill"])
+    qty = int(pos["qty"])
+    exit_fill = _apply_slippage(raw_exit, config.slippage_bps, is_buy=False)
+    gross_pnl = round((exit_fill - entry_fill) * qty, 2)
+    est_fees = _compute_roundtrip_fees(entry_fill, exit_fill, qty, "LONG")
+    interest_payload = compute_trade_interest_fee({
+        "entry_date": pos["entry_dt_ny"].isoformat(),
+        "exit_date": exit_dt_ny.isoformat(),
+        "side": "LONG",
+        "sell_price": exit_fill,
+        "quantity": qty,
+        "borrowed_amount": 0.0,
+    })
+    interest_fee = round(
+        float(interest_payload.get("margin_interest", 0.0)) + float(interest_payload.get("short_interest", 0.0)),
+        2,
+    )
+    holding_nights = int(interest_payload.get("holding_nights", 0))
+    net_pnl = round(gross_pnl - est_fees - interest_fee, 2)
+    trade = {
+        "ref_id": pos["ref_id"],
+        "cycle_id": pos["cycle_id"],
+        "symbol": pos["symbol"],
+        "position_side": "LONG",
+        "trading_mode": effective_mode,
+        "ny_date": pos["ny_date"],
+        "entry_time": pos["entry_dt_ny"].isoformat(),
+        "exit_time": exit_dt_ny.isoformat(),
+        "quantity": qty,
+        "entry_price": entry_fill,
+        "exit_price": exit_fill,
+        "sl_price": pos["sl_price"],
+        "tp_price": pos["tp_price"],
+        "exit_reason": exit_reason,
+        "mfe": round(float(pos["mfe"]), 4),
+        "mae": round(float(pos["mae"]), 4),
+        "gross_pnl": gross_pnl,
+        "est_fees": est_fees,
+        "interest_fee": interest_fee,
+        "holding_nights": holding_nights,
+        "net_pnl": net_pnl,
+    }
+    return trade, net_pnl
+
+
 def run_full_system_backtest(
     source_db_path: Path | str,
     cache: BacktestKlineCache,
@@ -388,15 +460,107 @@ def run_full_system_backtest(
     news_fn = news_fetcher or fetch_point_in_time_news
     llm_fn = llm_caller or call_stateless_llm
     llm_backend = "custom" if llm_caller is not None else get_active_llm_backend()
-    eff_llm_cap = MAX_PAPERCLIP_LLM_CALLS_PER_RUN if llm_backend == "paperclip" else MAX_LLM_CALLS_PER_RUN
+    cooldown_minutes = max(0, int(getattr(BridgeConfig, "WATCHLIST_COOLDOWN_MINUTES", 30)))
 
     is_daily = config.interval == "day"
+    sim_mode = "daily" if is_daily else "continuous_intraday"
     trades: List[Dict[str, Any]] = []
     decision_log: List[Dict[str, Any]] = []
-    total_used_news = 0
-    total_dropped_future_news = 0
+    seen_skip_keys: set = set()
+    used_refs: set = set()
+    raw_news_cache: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    seen_used_news: set = set()
+    max_dropped_news_by_day_sym: Dict[Tuple[str, str], int] = {}
     llm_calls_used = 0
     equity_state = float(config.starting_equity)
+    open_positions: Dict[str, Dict[str, Any]] = {}
+    last_exit_dt: Dict[str, datetime] = {}
+    last_seen_bar: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
+
+    def _emit_skip(
+        ny_date: str,
+        sym: str,
+        stage: str,
+        reason: str,
+        sim_time_iso: str,
+        *,
+        dedup_key: Optional[str] = None,
+        confidence: Optional[float] = None,
+        news_used: int = 0,
+        news_dropped_future: int = 0,
+    ) -> None:
+        key = (ny_date, sym, stage, dedup_key or reason)
+        if key in seen_skip_keys:
+            return
+        seen_skip_keys.add(key)
+        row: Dict[str, Any] = {
+            "ny_date": ny_date,
+            "sim_time": sim_time_iso,
+            "symbol": sym,
+            "stage": stage,
+            "decision": "SKIP",
+            "reason": reason,
+            "news_used": news_used,
+            "news_dropped_future": news_dropped_future,
+        }
+        if confidence is not None:
+            row["confidence"] = confidence
+        decision_log.append(row)
+
+    def _get_news(ny_date: str, sym: str, cutoff_utc: datetime) -> Tuple[List[Dict[str, Any]], int]:
+        if not include_news:
+            return [], 0
+        try:
+            if news_fetcher is not None:
+                items, dropped = news_fn(sym, ny_date, ny_date, cutoff_utc)
+            else:
+                cache_key = (ny_date, sym)
+                if cache_key not in raw_news_cache:
+                    raw_news_cache[cache_key] = fetch_raw_news_range(sym, ny_date, ny_date)
+                items, dropped = filter_news_point_in_time(raw_news_cache[cache_key], cutoff_utc)
+        except Exception as exc:
+            logger.warning("News fetch failed for %s %s: %s", sym, ny_date, exc)
+            return [], 0
+        for n in items:
+            if isinstance(n, dict):
+                seen_used_news.add((ny_date, sym, str(n.get("title") or ""), str(n.get("published_at") or "")))
+        dk = (ny_date, sym)
+        max_dropped_news_by_day_sym[dk] = max(max_dropped_news_by_day_sym.get(dk, 0), int(dropped or 0))
+        return items, int(dropped or 0)
+
+    def _eval_decision(
+        sym: str,
+        ny_date: str,
+        sim_cutoff_iso: str,
+        indicators: Dict[str, Any],
+        news_items: List[Dict[str, Any]],
+    ) -> Tuple[str, float, str]:
+        nonlocal llm_calls_used
+        if decision_engine == "llm":
+            llm_calls_used += 1
+            llm_res = llm_fn(
+                symbol=sym,
+                ny_date=ny_date,
+                sim_cutoff_iso=sim_cutoff_iso,
+                indicators=indicators,
+                news_items=news_items,
+            )
+            raw_conf = llm_res.get("confidence", 0.0)
+            try:
+                conf_val = 0.0 if isinstance(raw_conf, bool) else float(raw_conf)
+                confidence = max(0.0, min(1.0, conf_val)) if math.isfinite(conf_val) else 0.0
+            except (TypeError, ValueError):
+                confidence = 0.0
+            return (
+                str(llm_res.get("action", "SKIP")),
+                confidence,
+                str(llm_res.get("rationale", "")),
+            )
+        return _score_rule_based(indicators, len(news_items), eff_min_rvol)
+
+    def _free_cash() -> float:
+        allocated = sum(float(p["entry_fill"]) * int(p["qty"]) for p in open_positions.values())
+        return max(0.0, equity_state - allocated)
 
     # Pre-fetch bars per symbol once for the full range (cache-first, isolated DB).
     # For daily bars, include a 7-day lookback prior to from_date so day 1 has pre-cutoff context.
@@ -416,264 +580,370 @@ def run_full_system_backtest(
         parsed.sort(key=lambda x: x[0])
         bars_by_symbol[sym] = parsed
 
-    for ny_date in trade_dates:
-        # Simulation decision cutoff: earliest entry window start + 30m (or 10:00 NY)
-        sim_tod = time(10, 0, 0)
-        if sim_tod < win_start:
-            sim_tod = win_start
-        if sim_tod >= win_cutoff:
-            sim_tod = win_start
-        sim_cutoff_ny = datetime.combine(datetime.strptime(ny_date, "%Y-%m-%d").date(), sim_tod, tzinfo=NY_TZ)
-        sim_cutoff_utc = sim_cutoff_ny.astimezone(timezone.utc)
+    if is_daily:
+        for ny_date in trade_dates:
+            sim_tod = time(10, 0, 0)
+            if sim_tod < win_start or sim_tod >= win_cutoff:
+                sim_tod = win_start
+            sim_cutoff_ny = datetime.combine(datetime.strptime(ny_date, "%Y-%m-%d").date(), sim_tod, tzinfo=NY_TZ)
+            sim_cutoff_utc = sim_cutoff_ny.astimezone(timezone.utc)
 
-        for sym in universe:
-            all_sym_bars = bars_by_symbol.get(sym, [])
-            if is_daily:
-                # Strict anti-lookahead: daily mode may only see days strictly BEFORE ny_date
+            for sym in universe:
+                all_sym_bars = bars_by_symbol.get(sym, [])
                 pre_bars = [(dt, b) for dt, b in all_sym_bars if dt.strftime("%Y-%m-%d") < ny_date]
                 post_bars = [(dt, b) for dt, b in all_sym_bars if dt.strftime("%Y-%m-%d") >= ny_date]
-            else:
-                day_bars = [(dt, b) for dt, b in all_sym_bars if dt.strftime("%Y-%m-%d") == ny_date]
-                pre_bars = [(dt, b) for dt, b in day_bars if dt <= sim_cutoff_ny]
-                post_bars = [(dt, b) for dt, b in day_bars if dt > sim_cutoff_ny]
 
-            if not pre_bars:
-                decision_log.append({
-                    "ny_date": ny_date,
-                    "symbol": sym,
-                    "stage": "L0",
-                    "decision": "SKIP",
-                    "reason": "NO_DATA_BEFORE_CUTOFF",
-                    "news_used": 0,
-                    "news_dropped_future": 0,
-                })
-                continue
+                if not pre_bars:
+                    _emit_skip(ny_date, sym, "L0", "NO_DATA_BEFORE_CUTOFF", sim_cutoff_ny.isoformat())
+                    continue
 
-            entry_dt_ny, entry_bar = pre_bars[-1]
-            # Rule 6 opening buffer check for intraday mode
-            if not is_daily:
-                entry_tod = entry_dt_ny.timetz().replace(tzinfo=None)
-                if entry_tod < win_start or entry_tod >= win_cutoff:
+                entry_dt_ny, entry_bar = pre_bars[-1]
+                indicators = _compute_pre_cutoff_indicators(pre_bars, entry_bar)
+                price = indicators["price"]
+
+                if price < eff_min_price:
+                    _emit_skip(ny_date, sym, "L0/RULE4", f"Price ${price:.2f} < min ${eff_min_price:.2f}", sim_cutoff_ny.isoformat(), dedup_key="PRICE_LOW")
+                    continue
+                if price > eff_max_price:
+                    _emit_skip(ny_date, sym, "L0", f"Price ${price:.2f} > max ${eff_max_price:.2f}", sim_cutoff_ny.isoformat(), dedup_key="PRICE_HIGH")
+                    continue
+                if eff_min_rvol > 0 and indicators["rvol"] < eff_min_rvol:
+                    _emit_skip(ny_date, sym, "L0", f"RVOL {indicators['rvol']:.2f}x < min {eff_min_rvol:.2f}x", sim_cutoff_ny.isoformat(), dedup_key="RVOL_LOW")
+                    continue
+
+                news_items, dropped_future = _get_news(ny_date, sym, sim_cutoff_utc)
+                action, confidence, rationale = _eval_decision(
+                    sym, ny_date, sim_cutoff_ny.isoformat(), indicators, news_items
+                )
+                if action != "BUY":
+                    _emit_skip(
+                        ny_date,
+                        sym,
+                        "L1-L3",
+                        rationale,
+                        sim_cutoff_ny.isoformat(),
+                        dedup_key="DECISION_SKIP",
+                        confidence=confidence,
+                        news_used=len(news_items),
+                        news_dropped_future=dropped_future,
+                    )
+                    continue
+
+                entry_fill = _apply_slippage(price, config.slippage_bps, is_buy=True)
+                sl_price = round(entry_fill * (1.0 - config.sl_pct), 4)
+                tp_price = round(entry_fill * (1.0 + config.tp_pct), 4)
+                qty = _compute_rule1_qty(
+                    entry_fill,
+                    sl_price,
+                    equity_state,
+                    risk_pct=float(screener_cfg.get("risk_per_trade_pct", 0.02)),
+                    fallback_qty=config.default_quantity,
+                )
+                if qty <= 0:
+                    _emit_skip(
+                        ny_date,
+                        sym,
+                        "L4/RULE1",
+                        f"Insufficient equity (${equity_state:.2f}) for ${entry_fill:.2f}",
+                        sim_cutoff_ny.isoformat(),
+                        dedup_key="RULE1_CASH",
+                        news_used=len(news_items),
+                        news_dropped_future=dropped_future,
+                    )
+                    continue
+
+                if not post_bars:
                     decision_log.append({
                         "ny_date": ny_date,
+                        "sim_time": sim_cutoff_ny.isoformat(),
                         "symbol": sym,
-                        "stage": "L0/RULE6",
-                        "decision": "SKIP",
-                        "reason": f"Entry bar {entry_tod.strftime('%H:%M:%S')} outside Rule 6 window",
+                        "stage": "EXIT",
+                        "decision": "NO_DATA",
+                        "reason": "No post-cutoff bars available for exit simulation",
+                        "news_used": len(news_items),
+                        "news_dropped_future": dropped_future,
+                    })
+                    continue
+
+                raw_exit: Optional[float] = None
+                exit_dt_ny: Optional[datetime] = None
+                exit_reason: Optional[str] = None
+                mfe = 0.0
+                mae = 0.0
+                for bar_dt, bar in post_bars:
+                    bar_open = float(bar["open"])
+                    bar_high = float(bar["high"])
+                    bar_low = float(bar["low"])
+                    mfe = max(mfe, bar_high - entry_fill)
+                    mae = min(mae, bar_low - entry_fill)
+                    if bar_low <= sl_price:
+                        raw_exit, exit_dt_ny, exit_reason = min(bar_open, sl_price), bar_dt, "STOP_LOSS"
+                        break
+                    if bar_high >= tp_price:
+                        raw_exit, exit_dt_ny, exit_reason = tp_price, bar_dt, "TAKE_PROFIT"
+                        break
+                if raw_exit is None or exit_dt_ny is None:
+                    exit_dt_ny, last_bar = post_bars[-1]
+                    raw_exit = float(last_bar["close"])
+                    exit_reason = "MARK_TO_MARKET"
+
+                pos = {
+                    "ref_id": _make_unique_ref_id(ny_date, sym, entry_dt_ny, used_refs),
+                    "cycle_id": f"sim-{ny_date}",
+                    "symbol": sym,
+                    "ny_date": ny_date,
+                    "entry_dt_ny": entry_dt_ny,
+                    "entry_fill": entry_fill,
+                    "sl_price": sl_price,
+                    "tp_price": tp_price,
+                    "qty": qty,
+                    "mfe": mfe,
+                    "mae": mae,
+                }
+                trade, net_pnl = _close_sim_position(pos, raw_exit, exit_dt_ny, exit_reason, config, effective_mode)
+                equity_state = max(0.0, round(equity_state + net_pnl, 2))
+                trades.append(trade)
+                decision_log.append({
+                    "ny_date": ny_date,
+                    "sim_time": sim_cutoff_ny.isoformat(),
+                    "symbol": sym,
+                    "stage": "L0-L4",
+                    "decision": "BUY",
+                    "confidence": confidence,
+                    "reason": rationale,
+                    "exit_reason": exit_reason,
+                    "net_pnl": net_pnl,
+                    "news_used": len(news_items),
+                    "news_dropped_future": dropped_future,
+                })
+    else:
+        # Continuous intraday bar-by-bar loop mirroring live monitoring from start to cutoff.
+        for ny_date in trade_dates:
+            day_bars_by_sym: Dict[str, List[Tuple[datetime, Dict[str, Any]]]] = {}
+            day_bar_map_by_sym: Dict[str, Dict[datetime, Dict[str, Any]]] = {}
+            cursor_by_sym: Dict[str, int] = {}
+            ts_set: set = set()
+            for sym in universe:
+                d_bars = [(dt, b) for dt, b in bars_by_symbol.get(sym, []) if dt.strftime("%Y-%m-%d") == ny_date]
+                day_bars_by_sym[sym] = d_bars
+                day_bar_map_by_sym[sym] = {dt: b for dt, b in d_bars}
+                cursor_by_sym[sym] = 0
+                for dt, _ in d_bars:
+                    ts_set.add(dt)
+
+            if not ts_set:
+                fallback_iso = datetime.combine(datetime.strptime(ny_date, "%Y-%m-%d").date(), win_start, tzinfo=NY_TZ).isoformat()
+                for sym in universe:
+                    _emit_skip(ny_date, sym, "L0", "NO_DATA_BEFORE_CUTOFF", fallback_iso)
+                continue
+
+            for t in sorted(ts_set):
+                t_iso = t.isoformat()
+                t_utc = t.astimezone(timezone.utc)
+                t_tod = t.timetz().replace(tzinfo=None)
+
+                # Step A: Evaluate exits for open positions BEFORE scanning new entries on bar t.
+                for sym in list(open_positions.keys()):
+                    bar = day_bar_map_by_sym.get(sym, {}).get(t)
+                    if bar is None:
+                        continue
+                    last_seen_bar[sym] = (t, bar)
+                    pos = open_positions[sym]
+                    bar_open = float(bar["open"])
+                    bar_high = float(bar["high"])
+                    bar_low = float(bar["low"])
+                    exit_tuple: Optional[Tuple[float, str]] = None
+                    if effective_mode == "DAY" and t_tod >= config.eod_cutoff:
+                        exit_tuple = (bar_open, "EOD_CUTOFF")
+                    else:
+                        pos["mfe"] = max(float(pos["mfe"]), bar_high - float(pos["entry_fill"]))
+                        pos["mae"] = min(float(pos["mae"]), bar_low - float(pos["entry_fill"]))
+                        if bar_low <= float(pos["sl_price"]):
+                            exit_tuple = (min(bar_open, float(pos["sl_price"])), "STOP_LOSS")
+                        elif bar_high >= float(pos["tp_price"]):
+                            exit_tuple = (float(pos["tp_price"]), "TAKE_PROFIT")
+                    if exit_tuple is not None:
+                        raw_exit, exit_reason = exit_tuple
+                        trade, net_pnl = _close_sim_position(pos, raw_exit, t, exit_reason, config, effective_mode)
+                        equity_state = max(0.0, round(equity_state + net_pnl, 2))
+                        trades.append(trade)
+                        del open_positions[sym]
+                        last_exit_dt[sym] = t
+                        decision_log.append({
+                            "ny_date": ny_date,
+                            "sim_time": t_iso,
+                            "symbol": sym,
+                            "stage": "EXIT",
+                            "decision": "SELL",
+                            "reason": f"Closed ({exit_reason})",
+                            "exit_reason": exit_reason,
+                            "net_pnl": net_pnl,
+                            "news_used": 0,
+                            "news_dropped_future": 0,
+                        })
+
+                # Step B: Entry scan within Rule 6 window for symbols with a bar at timestamp t.
+                if t_tod < win_start or t_tod >= win_cutoff:
+                    continue
+                for sym in universe:
+                    bar = day_bar_map_by_sym.get(sym, {}).get(t)
+                    if bar is None:
+                        continue
+                    last_seen_bar[sym] = (t, bar)
+                    d_bars = day_bars_by_sym[sym]
+                    cur_idx = cursor_by_sym[sym]
+                    while cur_idx < len(d_bars) and d_bars[cur_idx][0] <= t:
+                        cur_idx += 1
+                    cursor_by_sym[sym] = cur_idx
+                    pre_bars = d_bars[:cur_idx]
+                    if not pre_bars:
+                        continue
+                    if sym in open_positions:
+                        continue
+                    prev_exit = last_exit_dt.get(sym)
+                    if prev_exit is not None and cooldown_minutes > 0:
+                        elapsed_s = (t - prev_exit).total_seconds()
+                        if elapsed_s < cooldown_minutes * 60:
+                            continue
+
+                    indicators = _compute_pre_cutoff_indicators(pre_bars, bar)
+                    price = indicators["price"]
+                    if price < eff_min_price:
+                        _emit_skip(ny_date, sym, "L0/RULE4", f"Price ${price:.2f} < min ${eff_min_price:.2f}", t_iso, dedup_key="PRICE_LOW")
+                        continue
+                    if price > eff_max_price:
+                        _emit_skip(ny_date, sym, "L0", f"Price ${price:.2f} > max ${eff_max_price:.2f}", t_iso, dedup_key="PRICE_HIGH")
+                        continue
+                    if eff_min_rvol > 0 and indicators["rvol"] < eff_min_rvol:
+                        _emit_skip(ny_date, sym, "L0", f"RVOL {indicators['rvol']:.2f}x < min {eff_min_rvol:.2f}x", t_iso, dedup_key="RVOL_LOW")
+                        continue
+
+                    news_items, dropped_future = _get_news(ny_date, sym, t_utc)
+                    action, confidence, rationale = _eval_decision(sym, ny_date, t_iso, indicators, news_items)
+                    if action != "BUY":
+                        _emit_skip(
+                            ny_date,
+                            sym,
+                            "L1-L3",
+                            rationale,
+                            t_iso,
+                            dedup_key="DECISION_SKIP",
+                            confidence=confidence,
+                            news_used=len(news_items),
+                            news_dropped_future=dropped_future,
+                        )
+                        continue
+
+                    entry_fill = _apply_slippage(price, config.slippage_bps, is_buy=True)
+                    sl_price = round(entry_fill * (1.0 - config.sl_pct), 4)
+                    tp_price = round(entry_fill * (1.0 + config.tp_pct), 4)
+                    free_cash = _free_cash()
+                    qty = _compute_rule1_qty(
+                        entry_fill,
+                        sl_price,
+                        free_cash,
+                        risk_pct=float(screener_cfg.get("risk_per_trade_pct", 0.02)),
+                        fallback_qty=config.default_quantity,
+                    )
+                    if qty <= 0:
+                        _emit_skip(
+                            ny_date,
+                            sym,
+                            "L4/RULE1",
+                            f"Insufficient free cash (${free_cash:.2f}) for ${entry_fill:.2f}",
+                            t_iso,
+                            dedup_key="RULE1_CASH",
+                            news_used=len(news_items),
+                            news_dropped_future=dropped_future,
+                        )
+                        continue
+
+                    open_positions[sym] = {
+                        "ref_id": _make_unique_ref_id(ny_date, sym, t, used_refs),
+                        "cycle_id": f"sim-{ny_date}",
+                        "symbol": sym,
+                        "ny_date": ny_date,
+                        "entry_dt_ny": t,
+                        "entry_fill": entry_fill,
+                        "sl_price": sl_price,
+                        "tp_price": tp_price,
+                        "qty": qty,
+                        "mfe": 0.0,
+                        "mae": 0.0,
+                    }
+                    decision_log.append({
+                        "ny_date": ny_date,
+                        "sim_time": t_iso,
+                        "symbol": sym,
+                        "stage": "L0-L4",
+                        "decision": "BUY",
+                        "confidence": confidence,
+                        "reason": rationale,
+                        "news_used": len(news_items),
+                        "news_dropped_future": dropped_future,
+                    })
+
+            # End-of-day close for DAY mode using each open symbol's last bar on ny_date.
+            if effective_mode == "DAY":
+                for sym in list(open_positions.keys()):
+                    d_bars = day_bars_by_sym.get(sym, [])
+                    fallback = d_bars[-1] if d_bars else last_seen_bar.get(sym)
+                    if fallback is None:
+                        continue
+                    exit_dt_ny, last_bar = fallback
+                    pos = open_positions.pop(sym)
+                    trade, net_pnl = _close_sim_position(pos, float(last_bar["close"]), exit_dt_ny, "EOD_LAST_BAR", config, effective_mode)
+                    equity_state = max(0.0, round(equity_state + net_pnl, 2))
+                    trades.append(trade)
+                    last_exit_dt[sym] = exit_dt_ny
+                    decision_log.append({
+                        "ny_date": ny_date,
+                        "sim_time": exit_dt_ny.isoformat(),
+                        "symbol": sym,
+                        "stage": "EXIT",
+                        "decision": "SELL",
+                        "reason": "Closed (EOD_LAST_BAR)",
+                        "exit_reason": "EOD_LAST_BAR",
+                        "net_pnl": net_pnl,
                         "news_used": 0,
                         "news_dropped_future": 0,
                     })
-                    continue
-            indicators = _compute_pre_cutoff_indicators(pre_bars, entry_bar)
-            price = indicators["price"]
 
-            # L0 + Rule 4 screening checks (strictly pre-cutoff)
-            if price < eff_min_price:
-                decision_log.append({
-                    "ny_date": ny_date,
-                    "symbol": sym,
-                    "stage": "L0/RULE4",
-                    "decision": "SKIP",
-                    "reason": f"Price ${price:.2f} < min ${eff_min_price:.2f}",
-                    "news_used": 0,
-                    "news_dropped_future": 0,
-                })
+        # Close any carried SWING positions at the final available bar <= to_date.
+        for sym in list(open_positions.keys()):
+            fallback = last_seen_bar.get(sym)
+            if fallback is None:
                 continue
-            if price > eff_max_price:
-                decision_log.append({
-                    "ny_date": ny_date,
-                    "symbol": sym,
-                    "stage": "L0",
-                    "decision": "SKIP",
-                    "reason": f"Price ${price:.2f} > max ${eff_max_price:.2f}",
-                    "news_used": 0,
-                    "news_dropped_future": 0,
-                })
-                continue
-            if eff_min_rvol > 0 and indicators["rvol"] < eff_min_rvol:
-                decision_log.append({
-                    "ny_date": ny_date,
-                    "symbol": sym,
-                    "stage": "L0",
-                    "decision": "SKIP",
-                    "reason": f"RVOL {indicators['rvol']:.2f}x < min {eff_min_rvol:.2f}x",
-                    "news_used": 0,
-                    "news_dropped_future": 0,
-                })
-                continue
-
-            # Point-in-time historical news (strictly <= sim_cutoff_utc)
-            news_items: List[Dict[str, Any]] = []
-            dropped_future = 0
-            if include_news:
-                try:
-                    news_items, dropped_future = news_fn(sym, ny_date, ny_date, sim_cutoff_utc)
-                except Exception as exc:
-                    logger.warning("News fetch failed for %s %s: %s", sym, ny_date, exc)
-                    news_items, dropped_future = [], 0
-            total_used_news += len(news_items)
-            total_dropped_future_news += dropped_future
-
-            # L1-L3 decision engine
-            if decision_engine == "llm":
-                if llm_calls_used >= eff_llm_cap:
-                    action, confidence, rationale = "SKIP", 0.0, f"LLM call cap ({eff_llm_cap}) reached"
-                else:
-                    llm_calls_used += 1
-                    llm_res = llm_fn(
-                        symbol=sym,
-                        ny_date=ny_date,
-                        sim_cutoff_iso=sim_cutoff_ny.isoformat(),
-                        indicators=indicators,
-                        news_items=news_items,
-                    )
-                    action = llm_res.get("action", "SKIP")
-                    confidence = float(llm_res.get("confidence", 0.0) or 0.0)
-                    rationale = str(llm_res.get("rationale", ""))
-            else:
-                action, confidence, rationale = _score_rule_based(indicators, len(news_items), eff_min_rvol)
-
-            if action != "BUY":
-                decision_log.append({
-                    "ny_date": ny_date,
-                    "symbol": sym,
-                    "stage": "L1-L3",
-                    "decision": "SKIP",
-                    "confidence": confidence,
-                    "reason": rationale,
-                    "news_used": len(news_items),
-                    "news_dropped_future": dropped_future,
-                })
-                continue
-
-            # L4 entry execution + Rule 1 risk sizing
-            raw_entry = price
-            entry_fill = _apply_slippage(raw_entry, config.slippage_bps, is_buy=True)
-            sl_price = round(entry_fill * (1.0 - config.sl_pct), 4)
-            tp_price = round(entry_fill * (1.0 + config.tp_pct), 4)
-            qty = _compute_rule1_qty(
-                entry_fill,
-                sl_price,
-                equity_state,
-                risk_pct=float(screener_cfg.get("risk_per_trade_pct", 0.02)),
-                fallback_qty=config.default_quantity,
-            )
-            if qty <= 0:
-                decision_log.append({
-                    "ny_date": ny_date,
-                    "symbol": sym,
-                    "stage": "L4/RULE1",
-                    "decision": "SKIP",
-                    "reason": f"Insufficient equity (${equity_state:.2f}) for ${entry_fill:.2f}",
-                    "news_used": len(news_items),
-                    "news_dropped_future": dropped_future,
-                })
-                continue
-
-            # Bar-by-bar exit simulation (pessimistic SL-first)
-            if not post_bars:
-                decision_log.append({
-                    "ny_date": ny_date,
-                    "symbol": sym,
-                    "stage": "EXIT",
-                    "decision": "NO_DATA",
-                    "reason": "No post-cutoff bars available for exit simulation",
-                    "news_used": len(news_items),
-                    "news_dropped_future": dropped_future,
-                })
-                continue
-
-            raw_exit: Optional[float] = None
-            exit_dt_ny: Optional[datetime] = None
-            exit_reason: Optional[str] = None
-            mfe = 0.0
-            mae = 0.0
-
-            for bar_dt, bar in post_bars:
-                bar_open = float(bar["open"])
-                bar_high = float(bar["high"])
-                bar_low = float(bar["low"])
-                if effective_mode == "DAY" and not is_daily:
-                    if bar_dt.timetz().replace(tzinfo=None) >= config.eod_cutoff:
-                        raw_exit, exit_dt_ny, exit_reason = bar_open, bar_dt, "EOD_CUTOFF"
-                        break
-                mfe = max(mfe, bar_high - entry_fill)
-                mae = min(mae, bar_low - entry_fill)
-                if bar_low <= sl_price:
-                    raw_exit, exit_dt_ny, exit_reason = min(bar_open, sl_price), bar_dt, "STOP_LOSS"
-                    break
-                if bar_high >= tp_price:
-                    raw_exit, exit_dt_ny, exit_reason = tp_price, bar_dt, "TAKE_PROFIT"
-                    break
-
-            if raw_exit is None or exit_dt_ny is None:
-                exit_dt_ny, last_bar = post_bars[-1]
-                raw_exit = float(last_bar["close"])
-                exit_reason = "EOD_LAST_BAR" if effective_mode == "DAY" else "MARK_TO_MARKET"
-
-            exit_fill = _apply_slippage(raw_exit, config.slippage_bps, is_buy=False)
-            gross_pnl = round((exit_fill - entry_fill) * qty, 2)
-            est_fees = _compute_roundtrip_fees(entry_fill, exit_fill, qty, "LONG")
-            interest_payload = compute_trade_interest_fee({
-                "entry_date": entry_dt_ny.isoformat(),
-                "exit_date": exit_dt_ny.isoformat(),
-                "side": "LONG",
-                "sell_price": exit_fill,
-                "quantity": qty,
-                "borrowed_amount": 0.0,
-            })
-            interest_fee = round(
-                float(interest_payload.get("margin_interest", 0.0)) + float(interest_payload.get("short_interest", 0.0)),
-                2,
-            )
-            holding_nights = int(interest_payload.get("holding_nights", 0))
-            net_pnl = round(gross_pnl - est_fees - interest_fee, 2)
+            exit_dt_ny, last_bar = fallback
+            pos = open_positions.pop(sym)
+            trade, net_pnl = _close_sim_position(pos, float(last_bar["close"]), exit_dt_ny, "MARK_TO_MARKET", config, effective_mode)
             equity_state = max(0.0, round(equity_state + net_pnl, 2))
-
-            ref_id = f"SIM-{ny_date}-{clean_us_ticker(sym)}"
-            trades.append({
-                "ref_id": ref_id,
-                "cycle_id": f"sim-{ny_date}",
-                "symbol": sym,
-                "position_side": "LONG",
-                "trading_mode": effective_mode,
-                "ny_date": ny_date,
-                "entry_time": entry_dt_ny.isoformat(),
-                "exit_time": exit_dt_ny.isoformat(),
-                "quantity": qty,
-                "entry_price": entry_fill,
-                "exit_price": exit_fill,
-                "sl_price": sl_price,
-                "tp_price": tp_price,
-                "exit_reason": exit_reason,
-                "mfe": round(mfe, 4),
-                "mae": round(mae, 4),
-                "gross_pnl": gross_pnl,
-                "est_fees": est_fees,
-                "interest_fee": interest_fee,
-                "holding_nights": holding_nights,
-                "net_pnl": net_pnl,
-            })
+            trades.append(trade)
             decision_log.append({
-                "ny_date": ny_date,
+                "ny_date": exit_dt_ny.strftime("%Y-%m-%d"),
+                "sim_time": exit_dt_ny.isoformat(),
                 "symbol": sym,
-                "stage": "L0-L4",
-                "decision": "BUY",
-                "confidence": confidence,
-                "reason": rationale,
-                "exit_reason": exit_reason,
+                "stage": "EXIT",
+                "decision": "SELL",
+                "reason": "Closed (MARK_TO_MARKET)",
+                "exit_reason": "MARK_TO_MARKET",
                 "net_pnl": net_pnl,
-                "news_used": len(news_items),
-                "news_dropped_future": dropped_future,
+                "news_used": 0,
+                "news_dropped_future": 0,
             })
 
+    total_used_news = len(seen_used_news)
+    total_dropped_future_news = sum(max_dropped_news_by_day_sym.values())
     summary, equity_curve = _compute_summary(trades, config.starting_equity)
     return {
         "meta": {
             "engine_mode": "full_system",
+            "sim_mode": sim_mode,
+            "cooldown_minutes": cooldown_minutes,
             "data_provider": data_provider,
             "decision_engine": decision_engine,
             "llm_backend": llm_backend if decision_engine == "llm" else None,
+            "llm_call_cap": None,
             "include_news": bool(include_news),
             "effective_mode": effective_mode,
             "from_date": config.from_date,
