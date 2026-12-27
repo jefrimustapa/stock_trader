@@ -760,9 +760,24 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   );
   const equityLabelSuffix = systemDefaults.equity_source;
   const decisionLogRows = Array.isArray(selectedRun?.result?.decision_log) ? selectedRun.result.decision_log : [];
+  const l0LogRows = useMemo(
+    () => decisionLogRows.filter((row) => {
+      const st = String(row?.stage || '');
+      return st === 'L0' || st.startsWith('L0/');
+    }),
+    [decisionLogRows]
+  );
+  const l1L4LogRows = useMemo(
+    () => decisionLogRows.filter((row) => {
+      const st = String(row?.stage || '');
+      return !(st === 'L0' || st.startsWith('L0/'));
+    }),
+    [decisionLogRows]
+  );
+  const activeLogSource = detailTab === 'log_l0' ? l0LogRows : l1L4LogRows;
   const filteredDecisionLog = useMemo(() => {
     const q = logSearch.trim().toUpperCase();
-    return decisionLogRows.filter((row) => {
+    return activeLogSource.filter((row) => {
       if (logDecisionFilter !== 'ALL' && String(row.decision || '').toUpperCase() !== logDecisionFilter) {
         return false;
       }
@@ -771,7 +786,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       }
       return true;
     });
-  }, [decisionLogRows, logDecisionFilter, logSearch]);
+  }, [activeLogSource, logDecisionFilter, logSearch]);
 
   const funnelStats = useMemo(() => {
     if (decisionLogRows.length === 0) return null;
@@ -1582,8 +1597,11 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               ariaLabel="Run detail sections"
               options={[
                 { value: 'chart', label: 'Equity Curve', color: 'primary' },
-                ...(decisionLogRows.length > 0
-                  ? [{ value: 'log', label: `L0 → L4 Log (${decisionLogRows.length})`, color: 'info' }]
+                ...(l0LogRows.length > 0
+                  ? [{ value: 'log_l0', label: `L0 Log (${l0LogRows.length})`, color: 'info' }]
+                  : []),
+                ...(l1L4LogRows.length > 0
+                  ? [{ value: 'log_l1_l4', label: `L1 → L4 Log (${l1L4LogRows.length})`, color: 'warning' }]
                   : []),
                 { value: 'trades', label: `Trades (${trades.length})`, color: 'success' },
               ]}
@@ -1599,13 +1617,15 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             </Paper>
           )}
 
-          {/* Full System L0->L4 Decision Log & News Audit */}
-          {detailTab === 'log' && decisionLogRows.length > 0 && (
+          {/* Full System L0 & L1->L4 Decision Logs (split tabs) */}
+          {(detailTab === 'log_l0' || detailTab === 'log_l1_l4') && activeLogSource.length > 0 && (
             <Paper id="backtest-decision-log" sx={{ borderRadius: 2.5, border: `1px solid ${theme.palette.divider}`, overflow: 'hidden' }}>
               <Box sx={{ px: 2, py: 1.5, borderBottom: `1px solid ${theme.palette.divider}`, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                    L0 → L4 Decision Log ({filteredDecisionLog.length} / {decisionLogRows.length})
+                    {detailTab === 'log_l0'
+                      ? `L0 Screener Log (${filteredDecisionLog.length} / ${l0LogRows.length})`
+                      : `L1 → L4 Pipeline Log (${filteredDecisionLog.length} / ${l1L4LogRows.length})`}
                   </Typography>
                   <SegmentedTabs
                     size="sm"
