@@ -20,18 +20,12 @@ import {
   Checkbox,
   IconButton,
   Tooltip,
-  Accordion,
-  AccordionSummary,
-  AccordionDetails,
   useTheme,
 } from '@mui/material';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import CompareArrowsIcon from '@mui/icons-material/CompareArrows';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import TuneIcon from '@mui/icons-material/Tune';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import { createChart, AreaSeries, ColorType, CrosshairMode } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens } from '../theme';
@@ -45,7 +39,6 @@ import {
   formatPercent,
   formatProfitFactor,
   resolveSystemStrategyDefaults,
-  hasStrategyOverrides,
 } from '../utils/backtestHelpers';
 
 function safeNum(value, fallback = 0) {
@@ -204,47 +197,21 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     max_new_fetches: systemDefaults.max_new_fetches,
   });
 
-  const equityTouchedRef = useRef(false);
-  const modeTouchedRef = useRef(false);
-  const intervalTouchedRef = useRef(false);
-  const minRvolTouchedRef = useRef(false);
-  const slTouchedRef = useRef(false);
-  const tpTouchedRef = useRef(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [detailTab, setDetailTab] = useState('chart');
   const [logDecisionFilter, setLogDecisionFilter] = useState('ALL');
   const [logSearch, setLogSearch] = useState('');
 
-  // Keep live system defaults synced while user hasn't manually edited each field.
+  // Always mirror live system defaults (non-live overrides removed from UI).
   useEffect(() => {
-    setForm((prev) => {
-      let next = prev;
-      if (!equityTouchedRef.current && prev.starting_equity !== systemDefaults.starting_equity) {
-        next = { ...next, starting_equity: systemDefaults.starting_equity };
-      }
-      if (!modeTouchedRef.current && prev.trading_mode !== systemDefaults.trading_mode) {
-        next = { ...next, trading_mode: systemDefaults.trading_mode };
-      }
-      if (!minRvolTouchedRef.current && prev.min_rvol !== systemDefaults.min_rvol) {
-        next = { ...next, min_rvol: systemDefaults.min_rvol };
-      }
-      if (!slTouchedRef.current && prev.sl_pct !== systemDefaults.sl_pct) {
-        next = { ...next, sl_pct: systemDefaults.sl_pct };
-      }
-      if (!tpTouchedRef.current && prev.tp_pct !== systemDefaults.tp_pct) {
-        next = { ...next, tp_pct: systemDefaults.tp_pct };
-      }
-      if (!intervalTouchedRef.current) {
-        const effInterval = next.trading_mode === 'SWING' ? 'day' : '15m';
-        if (next.interval !== effInterval) {
-          next = { ...next, interval: effInterval };
-        }
-      }
-      if (next.trading_mode === 'DAY' && next.interval === 'day') {
-        next = { ...next, interval: '15m' };
-      }
-      return next;
-    });
+    setForm((prev) => ({
+      ...prev,
+      trading_mode: systemDefaults.trading_mode,
+      interval: systemDefaults.interval,
+      sl_pct: systemDefaults.sl_pct,
+      tp_pct: systemDefaults.tp_pct,
+      min_rvol: systemDefaults.min_rvol,
+      starting_equity: systemDefaults.starting_equity,
+    }));
   }, [
     systemDefaults.starting_equity,
     systemDefaults.trading_mode,
@@ -253,11 +220,6 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     systemDefaults.sl_pct,
     systemDefaults.tp_pct,
   ]);
-
-  const isCustomized = useMemo(
-    () => hasStrategyOverrides(form, systemDefaults),
-    [form, systemDefaults]
-  );
 
   const [runs, setRuns] = useState([]);
   const [selectedRun, setSelectedRun] = useState(null);
@@ -393,45 +355,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
   const handleField = (key) => (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-    if (key === 'starting_equity') equityTouchedRef.current = true;
-    if (key === 'trading_mode') modeTouchedRef.current = true;
-    if (key === 'interval') intervalTouchedRef.current = true;
-    if (key === 'min_rvol') minRvolTouchedRef.current = true;
-    if (key === 'sl_pct') slTouchedRef.current = true;
-    if (key === 'tp_pct') tpTouchedRef.current = true;
-    setForm((prev) => {
-      if (key === 'trading_mode') {
-        if (val === 'DAY' && prev.interval === 'day') {
-          return { ...prev, trading_mode: val, interval: '15m' };
-        }
-        if (!intervalTouchedRef.current) {
-          return { ...prev, trading_mode: val, interval: val === 'SWING' ? 'day' : '15m' };
-        }
-      }
-      return { ...prev, [key]: val };
-    });
-  };
-
-  const handleResetOverrides = () => {
-    equityTouchedRef.current = false;
-    modeTouchedRef.current = false;
-    intervalTouchedRef.current = false;
-    minRvolTouchedRef.current = false;
-    slTouchedRef.current = false;
-    tpTouchedRef.current = false;
-    setForm((prev) => ({
-      ...prev,
-      source: systemDefaults.source,
-      trading_mode: systemDefaults.trading_mode,
-      interval: systemDefaults.interval,
-      sl_pct: systemDefaults.sl_pct,
-      tp_pct: systemDefaults.tp_pct,
-      min_rvol: systemDefaults.min_rvol,
-      slippage_bps: systemDefaults.slippage_bps,
-      default_quantity: systemDefaults.default_quantity,
-      starting_equity: systemDefaults.starting_equity,
-      max_new_fetches: systemDefaults.max_new_fetches,
-    }));
+    setForm((prev) => ({ ...prev, [key]: val }));
   };
 
   const handleSubmit = async (e) => {
@@ -659,12 +583,18 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         <Box
           sx={{
             display: 'grid',
-            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: form.engine_mode === 'full_system' ? 'repeat(4, 1fr)' : 'repeat(2, 1fr)' },
+            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: form.engine_mode === 'full_system' ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)' },
             gap: 1.5,
           }}
         >
           <TextField size="small" type="date" label="From (NY)" InputLabelProps={{ shrink: true }} value={form.from_date} onChange={handleField('from_date')} />
           <TextField size="small" type="date" label="To (NY)" InputLabelProps={{ shrink: true }} value={form.to_date} onChange={handleField('to_date')} />
+          {form.engine_mode !== 'full_system' && (
+            <TextField size="small" select label="Source" value={form.source} onChange={handleField('source')}>
+              <MenuItem value="orders">orders (paper_orders)</MenuItem>
+              <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
+            </TextField>
+          )}
           {form.engine_mode === 'full_system' && (
             <>
               <TextField
@@ -744,103 +674,13 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           <Chip
             size="small"
             variant="outlined"
-            label={`Eq: ${formatCurrency(form.starting_equity)} (${(() => {
-              const eqForm = safeNum(form.starting_equity, null);
-              const eqDef = safeNum(systemDefaults.starting_equity, null);
-              const sameEq = eqForm !== null && eqDef !== null
-                ? eqForm.toFixed(2) === eqDef.toFixed(2)
-                : String(form.starting_equity ?? '').trim() === String(systemDefaults.starting_equity ?? '').trim();
-              return sameEq ? systemDefaults.equity_source : 'custom';
-            })()})`}
+            label={`Eq: ${formatCurrency(form.starting_equity)} (${systemDefaults.equity_source})`}
           />
-          <Chip size="small" variant="outlined" label={`Slip: ${String(form.slippage_bps ?? '').trim() || '0'}bps`} />
           <Chip size="small" variant="outlined" label={`RVOL: ${String(form.min_rvol ?? '').trim() || 'off'}`} />
           {isFullSystemMode && (
             <Chip size="small" variant="outlined" label={`Scan: ${safeNum(screenerConfig?.scan_interval_seconds, 300)}s`} />
           )}
-          {isCustomized && (
-            <Chip
-              id="chip-backtest-customized"
-              size="small"
-              color="warning"
-              label="Customized"
-              sx={{ fontWeight: 700 }}
-            />
-          )}
         </Box>
-
-        {/* Collapsible Advanced / What-If Overrides */}
-        <Accordion
-          id="accordion-backtest-overrides"
-          expanded={advancedOpen}
-          onChange={(_, expanded) => setAdvancedOpen(expanded)}
-          disableGutters
-          elevation={0}
-          sx={{
-            border: `1px solid ${theme.palette.divider}`,
-            borderRadius: '8px !important',
-            bgcolor: 'transparent',
-            '&:before': { display: 'none' },
-          }}
-        >
-          <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ minHeight: 42, px: 1.5 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <TuneIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                Advanced / What-If Overrides
-              </Typography>
-              {isCustomized && (
-                <Chip size="small" color="warning" label="Customized" sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }} />
-              )}
-            </Box>
-          </AccordionSummary>
-          <AccordionDetails sx={{ pt: 0.5, pb: 1.75, px: 1.5 }}>
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(5, 1fr)' },
-                gap: 1.5,
-              }}
-            >
-              {!isFullSystemMode && (
-                <TextField size="small" select label="Source" value={form.source} onChange={handleField('source')}>
-                  <MenuItem value="orders">orders (paper_orders)</MenuItem>
-                  <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
-                </TextField>
-              )}
-              <TextField size="small" select label="Trading Mode" value={form.trading_mode} onChange={handleField('trading_mode')}>
-                <MenuItem value="ALL">ALL</MenuItem>
-                <MenuItem value="DAY">DAY</MenuItem>
-                <MenuItem value="SWING">SWING</MenuItem>
-              </TextField>
-              <TextField size="small" select label="Interval" value={form.interval} onChange={handleField('interval')}>
-                <MenuItem value="1m">1m</MenuItem>
-                <MenuItem value="5m">5m</MenuItem>
-                <MenuItem value="15m">15m</MenuItem>
-                <MenuItem value="day" disabled={form.trading_mode === 'DAY'}>day (SWING only)</MenuItem>
-              </TextField>
-              <TextField size="small" label="SL Fraction (0-1)" value={form.sl_pct} onChange={handleField('sl_pct')} />
-              <TextField size="small" label="TP Fraction (0-1)" value={form.tp_pct} onChange={handleField('tp_pct')} />
-              <TextField size="small" label="Min RVOL (optional)" value={form.min_rvol} onChange={handleField('min_rvol')} />
-              <TextField size="small" label="Slippage (bps)" value={form.slippage_bps} onChange={handleField('slippage_bps')} />
-              <TextField size="small" label="Default Qty (candidates)" value={form.default_quantity} onChange={handleField('default_quantity')} />
-              <TextField size="small" label="Starting Equity ($)" value={form.starting_equity} onChange={handleField('starting_equity')} />
-              <TextField size="small" label="Max New Fetches (0-50)" value={form.max_new_fetches} onChange={handleField('max_new_fetches')} />
-            </Box>
-            <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1.5 }}>
-              <Button
-                id="btn-reset-backtest-defaults"
-                size="small"
-                variant="outlined"
-                startIcon={<RestartAltIcon sx={{ fontSize: 16 }} />}
-                onClick={handleResetOverrides}
-                disabled={!isCustomized}
-              >
-                Reset to System Defaults
-              </Button>
-            </Box>
-          </AccordionDetails>
-        </Accordion>
 
           {/* Actions */}
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
