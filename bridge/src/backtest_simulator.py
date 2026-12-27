@@ -326,7 +326,7 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
         "max_candidates_per_lane": 5,
         "max_buying_power": None,
         "scan_interval_seconds": 300,
-        "mode_exit_enforcement_enabled": True,
+        "mode_exit_enforcement_enabled": False,
         "allow_scale_in": True,
         "risk_per_trade_pct": live_risk_pct,
     }
@@ -365,7 +365,7 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
                     scan_interval = 300
             raw_mode_exit = d.get("mode_exit_enforcement_enabled")
             if raw_mode_exit is None:
-                mode_exit_enforcement = True
+                mode_exit_enforcement = False
             elif isinstance(raw_mode_exit, bool):
                 mode_exit_enforcement = raw_mode_exit
             elif isinstance(raw_mode_exit, (int, float)):
@@ -580,11 +580,15 @@ def screen_broad_universe_l0(
         low_p = _safe_pos_float(last.get("low"), price) or price
         range_pct = ((high_p - low_p) / open_p) * 100.0 if open_p > 0 else 0.0
 
-        # Momentum lane: honors min_rvol/max_rvol, change_pct bounds, and strict positive RS vs SPY.
-        in_mom_rvol = (min_rvol <= 0 or rvol >= min_rvol) and (max_rvol is None or rvol <= max_rvol)
-        max_mom_chg = 50.0 if str(trading_mode or "DAY").strip().upper() == "DAY" else 15.0
+        # Momentum lane: honors min_rvol/max_rvol (mode presets when unset), change_pct, volatility %, and strict RS vs SPY.
+        mode_upper_l0 = str(trading_mode or "DAY").strip().upper()
+        eff_mom_min_rvol = float(min_rvol) if min_rvol > 0 else (1.50 if mode_upper_l0 == "DAY" else 1.30)
+        eff_mom_max_rvol = float(max_rvol) if max_rvol is not None else 20.0
+        in_mom_rvol = eff_mom_min_rvol <= rvol <= eff_mom_max_rvol
+        max_mom_chg = 50.0 if mode_upper_l0 == "DAY" else 15.0
         in_mom_chg = 1.5 <= signed_chg_pct <= max_mom_chg
-        if in_mom_rvol and in_mom_chg and (not spy_benchmark_ok or rs_spy > 0.0):
+        in_mom_vol = (range_pct >= 3.0) if mode_upper_l0 == "DAY" else (range_pct <= 5.0)
+        if in_mom_rvol and in_mom_chg and in_mom_vol and (not spy_benchmark_ok or rs_spy > 0.0):
             mom_score = (min(rvol, 5.0) * 1.5) + (min(max(0.0, signed_chg_pct), 20.0) * 0.5) + (max(0.0, min(rs_spy, 10.0)) * 0.35)
             momentum_scored.append((mom_score, sym))
 
@@ -753,8 +757,11 @@ def _score_rule_based(
     mode_upper = str(trading_mode or "DAY").strip().upper()
     day_max_rsi = float(getattr(BridgeConfig, "DAY_MAX_RSI_14", 75.0) or 75.0)
     raw_rsi = indicators.get("rsi_14")
-    if mode_upper == "DAY" and _is_valid_num(raw_rsi) and float(raw_rsi) > day_max_rsi:
-        return "SKIP", 0.0, f"OVERBOUGHT_RSI ({float(raw_rsi):.1f} > {day_max_rsi:.1f})"
+    if mode_upper == "DAY":
+        if not _is_valid_num(raw_rsi):
+            return "SKIP", 0.0, "OVERBOUGHT_RSI: missing rsi_14 for DAY BUY"
+        if float(raw_rsi) > day_max_rsi:
+            return "SKIP", 0.0, f"OVERBOUGHT_RSI ({float(raw_rsi):.1f} > {day_max_rsi:.1f})"
 
     raw_score = 0.0
     if indicators.get("trend_up"):
@@ -1440,17 +1447,33 @@ def run_full_system_backtest(
                 exit_reason: Optional[str] = None
                 mfe = 0.0
                 mae = 0.0
+                hwm = entry_fill
+                tp1_hit_d = False
+                d_sl = sl_price
+                d_atr = float(indicators.get("atr_14") or 0.0)
                 for bar_dt, bar in post_bars:
                     bar_open = float(bar["open"])
                     bar_high = float(bar["high"])
                     bar_low = float(bar["low"])
+                    bar_close = float(bar["close"])
                     mfe = max(mfe, bar_high - entry_fill)
                     mae = min(mae, bar_low - entry_fill)
-                    if bar_low <= sl_price:
-                        raw_exit, exit_dt_ny, exit_reason = min(bar_open, sl_price), bar_dt, "STOP_LOSS"
+                    hwm = max(hwm, bar_high)
+                    if bar_low <= d_sl:
+                        raw_exit, exit_dt_ny = min(bar_open, d_sl), bar_dt
+                        exit_reason = "TRAILING_STOP" if tp1_hit_d else "STOP_LOSS"
                         break
-                    if bar_high >= tp_price:
-                        raw_exit, exit_dt_ny, exit_reason = tp_price, bar_dt, "TAKE_PROFIT"
+                    if not tp1_hit_d and bar_high >= tp_price:
+                        tp1_hit_d = True
+                        if d_atr > 0:
+                            d_sl = max(d_sl, round(hwm - (2.0 * d_atr), 4))
+                        else:
+                            raw_exit, exit_dt_ny, exit_reason = tp_price, bar_dt, "TAKE_PROFIT"
+                            break
+                    elif tp1_hit_d and d_atr > 0:
+                        d_sl = max(d_sl, round(hwm - (2.0 * d_atr), 4))
+                    if eff_mode_exit_enforcement and effective_mode == "SWING" and d_atr > 0 and abs(bar_close - entry_fill) > (2.5 * d_atr):
+                        raw_exit, exit_dt_ny, exit_reason = bar_close, bar_dt, "EXIT_SENTINEL_SWING_VOLATILITY_SURGE"
                         break
                 if raw_exit is None or exit_dt_ny is None:
                     exit_dt_ny, last_bar = post_bars[-1]
@@ -1558,13 +1581,15 @@ def run_full_system_backtest(
                                 exit_tuple = (min(bar_open, float(pos["sl_price"])), sl_reason)
                             elif bar_high >= float(pos["tp_price"]) and not pos.get("tp1_hit"):
                                 tp1_p = float(pos["tp_price"])
+                                tp1_fill_est = _apply_slippage(tp1_p, config.slippage_bps, is_buy=False)
                                 cur_qty = int(pos["qty"])
                                 partial_qty = cur_qty // 2 if cur_qty >= 2 else 0
                                 can_mode_a = False
                                 if partial_qty >= 1:
-                                    pa_fee = _compute_roundtrip_fees(entry_p, max(tp1_p, bar_high), partial_qty, "LONG")
-                                    pa_gross = (max(tp1_p, bar_high) - entry_p) * partial_qty
-                                    can_mode_a = pa_gross > pa_fee
+                                    pa_fee = _compute_roundtrip_fees(entry_p, tp1_fill_est, partial_qty, "LONG")
+                                    pa_gross = (tp1_fill_est - entry_p) * partial_qty
+                                    # Mirror live _evaluate_tp1_fee_eligibility: TP1_MAX_FEE_DRAG_RATIO = 0.30.
+                                    can_mode_a = pa_gross > 0 and (pa_fee / pa_gross) <= 0.30
                                 if can_mode_a:
                                     # Mode A: 50% partial exit + fee-aware breakeven SL + Chandelier trailing stop.
                                     # Conserve opening BUY order fee: charge it once on TP1_PARTIAL, $0 on runner leg.
@@ -1598,19 +1623,24 @@ def run_full_system_backtest(
                                     pos["qty"] = cur_qty - partial_qty
                                     pos["buy_fee_override"] = 0.0
                                     pos["tp1_hit"] = True
-                                    # Opening BUY fee already allocated to TP1_PARTIAL; runner breakeven only owes SELL fee.
+                                    # Opening BUY fee already allocated to TP1_PARTIAL; ceil runner SELL-only BE to cent.
                                     runner_sell_fee = float(
                                         MoomooFeeModel.calculate_order_fee(price=entry_p, quantity=pos["qty"], side="SELL")["total_fee"]
                                     )
-                                    be_est = round(entry_p + (runner_sell_fee / max(1, pos["qty"])), 2)
+                                    be_est = round(entry_p + (math.ceil((runner_sell_fee / max(1, pos["qty"])) * 100.0) / 100.0), 2)
+                                    while True:
+                                        chk_fee = float(MoomooFeeModel.calculate_order_fee(price=be_est, quantity=pos["qty"], side="SELL")["total_fee"])
+                                        if round(((be_est - entry_p) * pos["qty"]) - chk_fee, 2) >= 0.0:
+                                            break
+                                        be_est = round(be_est + 0.01, 2)
                                     pos["sl_price"] = max(float(pos["sl_price"]), be_est)
                                     atr_val = float(pos.get("atr_14") or 0.0)
                                     if atr_val > 0:
                                         pos["sl_price"] = max(float(pos["sl_price"]), round(pos["hwm"] - (2.0 * atr_val), 4))
                                     remaining_lots.append(pos)
                                     continue
-                                full_fee = _compute_roundtrip_fees(entry_p, max(tp1_p, bar_high), cur_qty, "LONG")
-                                full_gross = (max(tp1_p, bar_high) - entry_p) * cur_qty
+                                full_fee = _compute_roundtrip_fees(entry_p, tp1_fill_est, cur_qty, "LONG")
+                                full_gross = (tp1_fill_est - entry_p) * cur_qty
                                 if full_gross > full_fee:
                                     exit_tuple = (tp1_p, "TAKE_PROFIT")
                                 else:

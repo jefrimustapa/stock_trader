@@ -450,7 +450,7 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
     : 0.04;
   const tpFraction = Number((slFraction * 2).toFixed(4));
 
-  const modeExitEnforcement = toBoolSetting(screenerConfig?.mode_exit_enforcement_enabled, true);
+  const modeExitEnforcement = toBoolSetting(screenerConfig?.mode_exit_enforcement_enabled, false);
   const allowScaleIn = toBoolSetting(screenerConfig?.allow_scale_in, true);
 
   const rawMaxBp = toFiniteNumber(screenerConfig?.max_buying_power);
