@@ -86,6 +86,7 @@ function formatSimTimeNy(simTime, fallbackDate) {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
+      hourCycle: 'h23',
     }).format(dt);
   } catch {
     return fallbackDate || '—';
@@ -1093,6 +1094,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                     options={[
                       { value: 'ALL', label: 'All', color: 'neutral' },
                       { value: 'BUY', label: 'BUY', color: 'success' },
+                      { value: 'SELL', label: 'SELL', color: 'info' },
                       { value: 'SKIP', label: 'SKIP', color: 'neutral' },
                     ]}
                   />
