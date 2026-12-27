@@ -799,6 +799,14 @@ def test_kline_cache_force_refresh_bypasses_hit_falls_back_and_respects_budget(t
     assert budget_calls == []
     assert bars_capped[0]["close"] == 105.5
 
+    # 4. Non-boolean force_refresh MUST fail loudly with ValueError
+    for bad_val in ("false", "true", 1, 0, None):
+        try:
+            BacktestKlineCache(cache_db_path=cache_db, force_refresh=bad_val)
+            raise AssertionError(f"Expected ValueError for force_refresh={bad_val!r}")
+        except ValueError:
+            pass
+
 
 def test_store_kline_fetch_policy_yahoo_fresh_and_moomoo_off_on(tmp_path: Path):
     from bridge.src.backtest_store import BacktestRunStore

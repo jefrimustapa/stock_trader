@@ -137,12 +137,14 @@ class BacktestKlineCache:
     ) -> None:
         if isinstance(max_new_fetches, bool) or not isinstance(max_new_fetches, int) or max_new_fetches < 0:
             raise ValueError(f"max_new_fetches must be a non-negative integer, got {max_new_fetches!r}")
+        if not isinstance(force_refresh, bool):
+            raise ValueError(f"force_refresh must be a boolean, got {force_refresh!r}")
         self.cache_db_path = Path(cache_db_path)
         self.fetcher = fetcher
         self.quota_fn = quota_fn
         self.max_new_fetches = max_new_fetches
         self.allow_fetch = bool(allow_fetch)
-        self.force_refresh = bool(force_refresh)
+        self.force_refresh = force_refresh
         self.new_fetches_used = 0
         self.cache_hits = 0
         self.cache_misses = 0
