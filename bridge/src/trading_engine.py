@@ -185,8 +185,14 @@ def compute_position_sizing(
     """Compute strict Rule 1 + COMBINED_RISK_CAP + resolve_position_limits + Rule 5 qty."""
     if (
         not math.isfinite(float(entry_price))
+        or not math.isfinite(float(sl_price))
         or not math.isfinite(float(effective_equity))
         or not math.isfinite(float(cash_available))
+        or not math.isfinite(float(existing_sym_notional))
+        or not math.isfinite(float(existing_sym_risk))
+        or not math.isfinite(float(max_adv_pct))
+        or (risk_pct is not None and not math.isfinite(float(risk_pct)))
+        or (adv_20 is not None and not math.isfinite(float(adv_20)))
         or entry_price <= 0
         or effective_equity <= 0
         or cash_available <= 0
@@ -239,6 +245,7 @@ def evaluate_tp1_fee_eligibility(
     target_price: float,
     total_qty: int,
     max_fee_drag_ratio: float = TP1_MAX_FEE_DRAG_RATIO,
+    is_short: bool = False,
 ) -> Dict[str, Any]:
     """Determine Mode A (50% partial TP1) vs Mode B (full target) fee eligibility."""
     abs_qty = abs(int(total_qty))
@@ -254,9 +261,9 @@ def evaluate_tp1_fee_eligibility(
             "reason": "qty_lt_2",
         }
     rt_fee = MoomooFeeModel.calculate_roundtrip_fee(
-        entry_price=entry_price,
+        entry_price=target_price if is_short else entry_price,
         quantity=tp_qty,
-        exit_price=target_price,
+        exit_price=entry_price if is_short else target_price,
     )["total_fee"]
     nominal_gross_gain = abs(target_price - entry_price) * tp_qty
     fee_drag_ratio = (rt_fee / nominal_gross_gain) if nominal_gross_gain > 0 else float("inf")
@@ -386,7 +393,7 @@ def evaluate_exit_decision(
     hit_tp1 = (bar_low <= tp1_price) if is_short else (bar_high >= tp1_price)
     if not tp1_hit and hit_tp1:
         fill_est = float(tp1_fill_price) if tp1_fill_price is not None else float(tp1_price)
-        tp1_eval = evaluate_tp1_fee_eligibility(entry_price, fill_est, qty)
+        tp1_eval = evaluate_tp1_fee_eligibility(entry_price, fill_est, qty, is_short=is_short)
         signed_pa_gain = ((entry_price - fill_est) if is_short else (fill_est - entry_price)) * int(tp1_eval["tp_qty"])
         if tp1_eval["eligible"] and signed_pa_gain > 0:
             tp_qty = int(tp1_eval["tp_qty"])

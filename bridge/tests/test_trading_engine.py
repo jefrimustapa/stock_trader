@@ -104,9 +104,35 @@ def test_evaluate_exit_decision_priority():
     assert compute_chandelier_trailing_sl(100.0, 102.0, 2.0) == 100.0
     assert compute_chandelier_trailing_sl(100.0, 110.0, 2.0) == 106.0
 
+    # UPDATE_TRAIL_SL post-TP1
+    trail = evaluate_exit_decision(
+        entry_price=100.0, current_price=110.0, bar_high=112.0, bar_low=108.0, bar_open=109.0,
+        sl_price=101.0, tp1_price=108.0, qty=5, trading_mode="DAY",
+        now_tod=time(11, 0), eod_cutoff=time(15, 50), tp1_hit=True, hwm=110.0, atr=2.0,
+    )
+    assert trail["action"] == "UPDATE_TRAIL_SL" and trail["new_sl_price"] == 108.0
+
+    # Mode B TAKE_PROFIT when qty == 1
+    mode_b = evaluate_exit_decision(
+        entry_price=100.0, current_price=110.0, bar_high=110.0, bar_low=99.0, bar_open=100.0,
+        sl_price=96.0, tp1_price=108.0, qty=1, trading_mode="DAY",
+        now_tod=time(10, 30), eod_cutoff=time(15, 50),
+    )
+    assert mode_b["action"] == "EXIT_FULL" and mode_b["reason"] == "TAKE_PROFIT"
+
+    # SHORT side trailing stop ratchets down using low watermark
+    short_trail = evaluate_exit_decision(
+        entry_price=100.0, current_price=90.0, bar_high=92.0, bar_low=88.0, bar_open=91.0,
+        sl_price=99.0, tp1_price=92.0, qty=5, trading_mode="DAY",
+        now_tod=time(11, 0), eod_cutoff=time(15, 50), tp1_hit=True, hwm=90.0, atr=2.0, is_short=True,
+    )
+    assert short_trail["action"] == "UPDATE_TRAIL_SL" and short_trail["new_sl_price"] == 92.0
+
 
 def test_compute_position_sizing_caps():
     assert compute_position_sizing(100.0, 80.0, 1000.0, 1000.0, risk_pct=0.01)["qty"] == 0
+    assert compute_position_sizing(100.0, float("nan"), 1000.0, 1000.0, risk_pct=0.01)["qty"] == 0
+    assert compute_position_sizing(100.0, 95.0, 1000.0, 1000.0, risk_pct=float("inf"))["qty"] == 0
     ok = compute_position_sizing(50.0, 49.0, 1000.0, 1000.0, risk_pct=0.01)
     assert ok["qty"] == 6  # capped by 33.33% single-counter limit ($333.30 // $50)
     capped = compute_position_sizing(50.0, 49.0, 10_000.0, 10_000.0, risk_pct=0.01, existing_sym_risk=95.0)
