@@ -578,7 +578,10 @@ def screen_broad_universe_l0(
         open_p = _safe_pos_float(last.get("open"), price) or price
         high_p = _safe_pos_float(last.get("high"), price) or price
         low_p = _safe_pos_float(last.get("low"), price) or price
-        range_pct = ((high_p - low_p) / open_p) * 100.0 if open_p > 0 else 0.0
+        # True-range intraday volatility % relative to close (includes overnight gaps vs prev_close).
+        true_high = max(high_p, prev_close)
+        true_low = min(low_p, prev_close)
+        range_pct = ((true_high - true_low) / price) * 100.0 if price > 0 else 0.0
 
         # Momentum lane: honors min_rvol/max_rvol (mode presets when unset), change_pct, volatility %, and strict RS vs SPY.
         mode_upper_l0 = str(trading_mode or "DAY").strip().upper()
@@ -587,15 +590,14 @@ def screen_broad_universe_l0(
         in_mom_rvol = eff_mom_min_rvol <= rvol <= eff_mom_max_rvol
         max_mom_chg = 50.0 if mode_upper_l0 == "DAY" else 15.0
         in_mom_chg = 1.5 <= signed_chg_pct <= max_mom_chg
-        in_mom_vol = (range_pct >= 3.0) if mode_upper_l0 == "DAY" else (range_pct <= 5.0)
+        in_mom_vol = (range_pct >= 3.0) if mode_upper_l0 == "DAY" else (1.5 <= range_pct <= 5.0)
         if in_mom_rvol and in_mom_chg and in_mom_vol and (not spy_benchmark_ok or rs_spy > 0.0):
             mom_score = (min(rvol, 5.0) * 1.5) + (min(max(0.0, signed_chg_pct), 20.0) * 0.5) + (max(0.0, min(rs_spy, 10.0)) * 0.35)
             momentum_scored.append((mom_score, sym))
 
-        # Setup lane (VCP contraction): favors tight range and dry-up RVOL, respecting caller min/max RVOL.
-        setup_min_rvol = max(0.50, float(min_rvol))
+        # Setup lane (VCP contraction): decoupled from momentum min_rvol (0.50 - 1.10).
         setup_max_rvol = min(1.10, float(max_rvol)) if max_rvol is not None else 1.10
-        if -1.5 <= signed_chg_pct <= 1.5 and setup_min_rvol <= rvol <= setup_max_rvol:
+        if -1.5 <= signed_chg_pct <= 1.5 and 0.50 <= rvol <= setup_max_rvol:
             tight_score = max(0.0, 10.0 - min(range_pct, 10.0))
             setup_score = (tight_score * 0.6) + (max(0.0, 1.10 - rvol) * 2.0) + (max(0.0, min(rs_spy, 5.0)) * 0.25)
             setup_scored.append((setup_score, sym))
@@ -662,6 +664,9 @@ def _compute_pre_cutoff_indicators(
     avg_vol = (sum(vols[:-1]) / max(1, len(vols) - 1)) if len(vols) > 1 else (vols[-1] if vols else 0.0)
     last_vol = vols[-1] if vols else 0.0
     rvol = (last_vol / avg_vol) if avg_vol > 0 else 1.0
+    vol_win_20 = vols[-21:-1] if len(vols) > 1 else vols
+    avg_vol_20 = (sum(vol_win_20) / len(vol_win_20)) if vol_win_20 else 0.0
+    volume_ratio_20 = round(last_vol / avg_vol_20, 4) if avg_vol_20 > 0 else None
     sma_fast = (sum(closes[-3:]) / len(closes[-3:])) if closes else entry_price
     sma_slow = (sum(closes[-8:]) / len(closes[-8:])) if closes else entry_price
     trend_up = sma_fast >= sma_slow
@@ -717,6 +722,7 @@ def _compute_pre_cutoff_indicators(
         "pdh": pdh,
         "pdl": pdl,
         "avg_vol": round(avg_vol, 2),
+        "volume_ratio_20": volume_ratio_20,
         "trend_up": trend_up,
         "vwap": vwap,
         "above_vwap": above_vwap,
@@ -762,6 +768,11 @@ def _score_rule_based(
             return "SKIP", 0.0, "OVERBOUGHT_RSI: missing rsi_14 for DAY BUY"
         if float(raw_rsi) > day_max_rsi:
             return "SKIP", 0.0, f"OVERBOUGHT_RSI ({float(raw_rsi):.1f} > {day_max_rsi:.1f})"
+        min_vr20 = float(getattr(BridgeConfig, "MIN_VOLUME_RATIO_20", 0.50) or 0.50)
+        raw_vr20 = indicators.get("volume_ratio_20")
+        if raw_vr20 is not None and (not _is_valid_num(raw_vr20) or float(raw_vr20) < min_vr20):
+            vr_str = f"{float(raw_vr20):.2f}" if _is_valid_num(raw_vr20) else "invalid"
+            return "SKIP", 0.0, f"LOW_VOLUME_BREAKOUT (volume_ratio_20={vr_str} < {min_vr20:.2f})"
 
     raw_score = 0.0
     if indicators.get("trend_up"):
@@ -1801,9 +1812,27 @@ def run_full_system_backtest(
                     sl_price, tp_price, _ = _build_sl_tp(entry_fill, indicators)
                     free_cash = _free_cash()
                     sym_alloc = sum(float(p["entry_fill"]) * int(p["qty"]) for p in existing_lots)
+                    existing_risk = sum(
+                        max(0.0, float(p["entry_fill"]) - float(p["sl_price"])) * int(p["qty"])
+                        for p in existing_lots
+                    )
                     cap = min(equity_state, float(eff_max_buying_power)) if eff_max_buying_power is not None and eff_max_buying_power > 0 else equity_state
                     sym_cap_remaining = max(0.0, (cap * float(limits["max_position_equity_pct"])) - sym_alloc)
                     effective_buy_cap = min(free_cash, sym_cap_remaining)
+                    remaining_risk_budget = max(0.0, (cap * eff_risk_pct) - existing_risk)
+                    risk_per_share = abs(entry_fill - sl_price)
+                    if existing_lots and (risk_per_share <= 0 or remaining_risk_budget < risk_per_share):
+                        _emit_skip(
+                            ny_date,
+                            sym,
+                            "L4/COMBINED_RISK_CAP",
+                            f"Combined risk budget exhausted (existing ${existing_risk:.2f}, cap ${cap * eff_risk_pct:.2f})",
+                            t_iso,
+                            dedup_key="COMBINED_RISK_CAP",
+                            news_used=len(news_items),
+                            news_dropped_future=dropped_future,
+                        )
+                        continue
                     qty = _compute_rule1_qty(
                         entry_fill,
                         sl_price,
@@ -1811,6 +1840,8 @@ def run_full_system_backtest(
                         risk_pct=eff_risk_pct,
                         risk_equity=cap,
                     )
+                    if existing_lots and risk_per_share > 0:
+                        qty = min(qty, int(remaining_risk_budget // risk_per_share))
                     # Rule 5 uses verified DAILY ADV20 only (never intraday bar volume).
                     adv_val = float(daily_adv20_by_sym.get(sym) or 0.0)
                     if adv_val > 0 and qty > 0:
