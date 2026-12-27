@@ -182,10 +182,20 @@ def screen_broad_universe_l0(
     quality_passed = 0
     scored: List[Tuple[float, str]] = []
 
+    def _safe_pos_float(val: Any, fallback: float) -> float:
+        try:
+            f = float(val)
+            return f if math.isfinite(f) and f >= 0 else fallback
+        except (TypeError, ValueError):
+            return fallback
+
     for sym, bars in daily_by_symbol.items():
         pre = sorted(
-            [b for b in bars if str(b.get("date") or "") < as_of_date],
-            key=lambda b: str(b.get("date") or ""),
+            [
+                b for b in bars
+                if isinstance(b, dict) and str(b.get("date") or "").strip() and str(b.get("date")).strip() < as_of_date
+            ],
+            key=lambda b: str(b.get("date")).strip(),
         )
         if not pre:
             continue
@@ -197,17 +207,19 @@ def screen_broad_universe_l0(
         if not math.isfinite(price) or price < min_price or price > max_price:
             continue
         quality_passed += 1
-        vols = [float(b.get("volume") or 0.0) for b in pre]
+        vols = [_safe_pos_float(b.get("volume"), 0.0) for b in pre]
         adv = sum(vols[:-1]) / max(1, len(vols) - 1) if len(vols) > 1 else (vols[-1] if vols else 0.0)
         last_vol = vols[-1] if vols else 0.0
         rvol = (last_vol / adv) if adv > 0 else 1.0
         if min_rvol > 0 and rvol < min_rvol:
             continue
-        prev_close = float(pre[-2]["close"]) if len(pre) >= 2 and float(pre[-2]["close"]) > 0 else price
+        prev_close = _safe_pos_float(pre[-2].get("close"), price) if len(pre) >= 2 else price
+        if prev_close <= 0:
+            prev_close = price
         chg_pct = abs((price - prev_close) / prev_close) * 100.0 if prev_close > 0 else 0.0
-        open_p = float(last.get("open") or price)
-        high_p = float(last.get("high") or price)
-        low_p = float(last.get("low") or price)
+        open_p = _safe_pos_float(last.get("open"), price) or price
+        high_p = _safe_pos_float(last.get("high"), price) or price
+        low_p = _safe_pos_float(last.get("low"), price) or price
         range_pct = ((high_p - low_p) / open_p) * 100.0 if open_p > 0 else 0.0
         # Rank by RVOL + daily range + absolute momentum (mirrors Stage 3 Dual-Lane)
         rank_score = (min(rvol, 5.0) * 1.5) + (min(range_pct, 20.0) * 0.4) + (min(chg_pct, 20.0) * 0.3)
@@ -361,6 +373,8 @@ def run_full_system_backtest(
         universe = selected if selected else resolve_universe(None)
         l0_funnel = {
             **counts,
+            "pool_size": len(pool),
+            "spark_returned": len(daily_map),
             "stage4_kline_selected": len(universe),
             "fallback_used": fallback_used,
             "spark_range": spark_range,

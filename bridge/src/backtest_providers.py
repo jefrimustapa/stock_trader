@@ -204,6 +204,9 @@ def fetch_yahoo_screener_symbols(
             else:
                 with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
                     resp = client.get(url, headers=headers)
+            if resp.status_code == 429:
+                logger.warning("Yahoo screener %s rate-limited (HTTP 429); stopping", scr_id)
+                break
             if resp.status_code >= 400:
                 logger.warning("Yahoo screener %s HTTP %s", scr_id, resp.status_code)
                 continue
@@ -225,6 +228,8 @@ def fetch_yahoo_screener_symbols(
                     symbols.append(norm)
         except Exception as exc:
             logger.warning("Yahoo screener %s failed: %s", scr_id, type(exc).__name__)
+        if scr_id != scr_ids[-1]:
+            time.sleep(0.15)
     return symbols
 
 
@@ -310,29 +315,32 @@ def fetch_yahoo_spark_daily_batch(
     eff_batch = max(1, min(20, int(batch_size)))
     merged: Dict[str, List[Dict[str, Any]]] = {}
 
-    for i in range(0, len(deduped), eff_batch):
-        chunk = deduped[i : i + eff_batch]
-        url = (
-            "https://query1.finance.yahoo.com/v7/finance/spark"
-            f"?symbols={quote_plus(','.join(chunk))}&range={quote_plus(range_str)}&interval=1d"
-        )
-        try:
-            if http_client is not None:
-                resp = http_client.get(url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS)
-            else:
-                with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
-                    resp = client.get(url, headers=headers)
-            if resp.status_code == 429:
-                logger.warning("Yahoo spark rate-limited (HTTP 429); stopping remaining batches")
-                break
-            if resp.status_code >= 400:
-                logger.warning("Yahoo spark batch HTTP %s", resp.status_code)
-            else:
-                merged.update(parse_yahoo_spark_payload(resp.json()))
-        except Exception as exc:
-            logger.warning("Yahoo spark batch failed: %s", type(exc).__name__)
-        if delay_seconds > 0 and (i + eff_batch) < len(deduped):
-            time.sleep(delay_seconds)
+    def _run_batches(client: httpx.Client) -> None:
+        for i in range(0, len(deduped), eff_batch):
+            chunk = deduped[i : i + eff_batch]
+            url = (
+                "https://query1.finance.yahoo.com/v7/finance/spark"
+                f"?symbols={quote_plus(','.join(chunk))}&range={quote_plus(range_str)}&interval=1d"
+            )
+            try:
+                resp = client.get(url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS)
+                if resp.status_code == 429:
+                    logger.warning("Yahoo spark rate-limited (HTTP 429); stopping remaining batches")
+                    break
+                if resp.status_code >= 400:
+                    logger.warning("Yahoo spark batch HTTP %s", resp.status_code)
+                else:
+                    merged.update(parse_yahoo_spark_payload(resp.json()))
+            except Exception as exc:
+                logger.warning("Yahoo spark batch failed: %s", type(exc).__name__)
+            if delay_seconds > 0 and (i + eff_batch) < len(deduped):
+                time.sleep(delay_seconds)
+
+    if http_client is not None:
+        _run_batches(http_client)
+    else:
+        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            _run_batches(client)
     return merged
 
 
