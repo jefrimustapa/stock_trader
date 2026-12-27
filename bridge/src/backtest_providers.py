@@ -182,6 +182,160 @@ def _check_range_complete(
     return min(dates) <= start_date and max(dates) >= end_date
 
 
+def fetch_yahoo_screener_symbols(
+    *,
+    count_per_screener: int = 100,
+    http_client: Optional[httpx.Client] = None,
+) -> List[str]:
+    """Fetch active US equity symbols from Yahoo predefined screeners (0 API key, 0 Moomoo quota)."""
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; StockTraderBacktest/1.0)"}
+    scr_ids = ("most_actives", "day_gainers")
+    symbols: List[str] = []
+    seen = set()
+    capped = max(1, min(100, int(count_per_screener)))
+    for scr_id in scr_ids:
+        url = (
+            "https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved"
+            f"?formatted=false&lang=en-US&region=US&scrIds={scr_id}&count={capped}"
+        )
+        try:
+            if http_client is not None:
+                resp = http_client.get(url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS)
+            else:
+                with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                    resp = client.get(url, headers=headers)
+            if resp.status_code >= 400:
+                logger.warning("Yahoo screener %s HTTP %s", scr_id, resp.status_code)
+                continue
+            data = resp.json()
+            results = ((data or {}).get("finance") or {}).get("result") or []
+            if not isinstance(results, list) or not results:
+                continue
+            quotes = (results[0] or {}).get("quotes") or []
+            for q in quotes:
+                if not isinstance(q, dict):
+                    continue
+                raw_sym = str(q.get("symbol") or "").strip().upper()
+                # Filter out non-US / dotted foreign / crypto / caret indices
+                if not raw_sym or not raw_sym.isalpha() or len(raw_sym) > 5:
+                    continue
+                norm = normalize_us_symbol(raw_sym)
+                if norm and norm not in seen:
+                    seen.add(norm)
+                    symbols.append(norm)
+        except Exception as exc:
+            logger.warning("Yahoo screener %s failed: %s", scr_id, type(exc).__name__)
+    return symbols
+
+
+def parse_yahoo_spark_payload(payload: Any) -> Dict[str, List[Dict[str, Any]]]:
+    """Parse Yahoo v7 spark JSON into {US.SYM: [daily OHLCV bars]}."""
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    if not isinstance(payload, dict):
+        return out
+    results = ((payload.get("spark") or {}).get("result")) or []
+    if not isinstance(results, list):
+        return out
+    for entry in results:
+        if not isinstance(entry, dict):
+            continue
+        raw_sym = str(entry.get("symbol") or "").strip().upper()
+        norm_sym = normalize_us_symbol(raw_sym)
+        if not norm_sym:
+            continue
+        responses = entry.get("response") or []
+        if not isinstance(responses, list) or not responses:
+            continue
+        first = responses[0]
+        if not isinstance(first, dict):
+            continue
+        timestamps = first.get("timestamp") or []
+        quotes = ((first.get("indicators") or {}).get("quote")) or []
+        if not isinstance(timestamps, list) or not isinstance(quotes, list) or not quotes:
+            continue
+        q0 = quotes[0]
+        if not isinstance(q0, dict):
+            continue
+        closes = q0.get("close") or []
+        opens = q0.get("open") or []
+        highs = q0.get("high") or []
+        lows = q0.get("low") or []
+        vols = q0.get("volume") or []
+        bars: List[Dict[str, Any]] = []
+        for idx, ts in enumerate(timestamps):
+            if ts is None or isinstance(ts, bool):
+                continue
+            try:
+                c = float(closes[idx]) if idx < len(closes) and closes[idx] is not None else None
+                o = float(opens[idx]) if idx < len(opens) and opens[idx] is not None else c
+                h = float(highs[idx]) if idx < len(highs) and highs[idx] is not None else c
+                l = float(lows[idx]) if idx < len(lows) and lows[idx] is not None else c
+                v_raw = vols[idx] if idx < len(vols) else 0
+                v = int(v_raw) if v_raw is not None and not isinstance(v_raw, bool) else 0
+            except (TypeError, ValueError):
+                continue
+            if c is None or o is None or h is None or l is None:
+                continue
+            if not (math.isfinite(o) and math.isfinite(h) and math.isfinite(l) and math.isfinite(c)):
+                continue
+            if o <= 0 or h <= 0 or l <= 0 or c <= 0 or v < 0:
+                continue
+            dt_ny = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(NY_TZ)
+            bars.append({
+                "date": dt_ny.strftime("%Y-%m-%d"),
+                "open": round(o, 4),
+                "high": round(h, 4),
+                "low": round(l, 4),
+                "close": round(c, 4),
+                "volume": v,
+            })
+        if bars:
+            bars.sort(key=lambda b: b["date"])
+            out[norm_sym] = bars
+    return out
+
+
+def fetch_yahoo_spark_daily_batch(
+    symbols: List[str],
+    *,
+    range_str: str = "1mo",
+    batch_size: int = 20,
+    delay_seconds: float = 0.15,
+    http_client: Optional[httpx.Client] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Fetch daily OHLCV bars in batches via Yahoo v7 spark (no Moomoo quota)."""
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; StockTraderBacktest/1.0)"}
+    tickers = [clean_us_ticker(s) for s in symbols if clean_us_ticker(s)]
+    deduped = list(dict.fromkeys(tickers))
+    eff_batch = max(1, min(20, int(batch_size)))
+    merged: Dict[str, List[Dict[str, Any]]] = {}
+
+    for i in range(0, len(deduped), eff_batch):
+        chunk = deduped[i : i + eff_batch]
+        url = (
+            "https://query1.finance.yahoo.com/v7/finance/spark"
+            f"?symbols={quote_plus(','.join(chunk))}&range={quote_plus(range_str)}&interval=1d"
+        )
+        try:
+            if http_client is not None:
+                resp = http_client.get(url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS)
+            else:
+                with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                    resp = client.get(url, headers=headers)
+            if resp.status_code == 429:
+                logger.warning("Yahoo spark rate-limited (HTTP 429); stopping remaining batches")
+                break
+            if resp.status_code >= 400:
+                logger.warning("Yahoo spark batch HTTP %s", resp.status_code)
+                continue
+            merged.update(parse_yahoo_spark_payload(resp.json()))
+        except Exception as exc:
+            logger.warning("Yahoo spark batch failed: %s", type(exc).__name__)
+        if delay_seconds > 0 and (i + eff_batch) < len(deduped):
+            time.sleep(delay_seconds)
+    return merged
+
+
 def build_yahoo_fetcher(
     http_client: Optional[httpx.Client] = None,
 ) -> Callable[[str, str, str, str], Dict[str, Any]]:

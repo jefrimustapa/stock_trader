@@ -572,3 +572,75 @@ def test_paperclip_backend_meta_and_cap_enforced(tmp_path: Path):
         )
     assert result["meta"]["llm_backend"] == "paperclip"
     assert result["meta"]["llm_calls_used"] == 5
+
+
+def test_yahoo_spark_parser_and_broad_l0_funnel():
+    from bridge.src.backtest_providers import parse_yahoo_spark_payload
+    from bridge.src.backtest_simulator import screen_broad_universe_l0
+
+    spark_payload = {
+        "spark": {
+            "result": [
+                {
+                    "symbol": "NVDA",
+                    "response": [
+                        {
+                            "timestamp": [1734705000, 1734964200],  # 2024-12-20, 2024-12-23
+                            "indicators": {
+                                "quote": [
+                                    {
+                                        "open": [130.0, 132.0],
+                                        "high": [135.0, 140.0],
+                                        "low": [129.0, 131.0],
+                                        "close": [134.0, 139.0],
+                                        "volume": [1000, 3000],
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                },
+                {
+                    "symbol": "BAD",
+                    "response": [
+                        {
+                            "timestamp": [1734964200],
+                            "indicators": {"quote": [{"close": [float("nan")], "volume": [100]}]},
+                        }
+                    ],
+                },
+            ]
+        }
+    }
+    parsed = parse_yahoo_spark_payload(spark_payload)
+    assert "US.NVDA" in parsed
+    assert len(parsed["US.NVDA"]) == 2
+    assert "US.BAD" not in parsed
+
+    # Strict < as_of_date anti-leak test: future bar on 2024-12-25 MUST be ignored
+    daily = {
+        "US.PENNY": [{"date": "2024-12-23", "open": 2.0, "high": 2.5, "low": 1.9, "close": 2.2, "volume": 50000}],
+        "US.QUIET": [
+            {"date": "2024-12-22", "open": 50.0, "high": 50.5, "low": 49.5, "close": 50.0, "volume": 1000},
+            {"date": "2024-12-23", "open": 50.0, "high": 50.2, "low": 49.8, "close": 50.1, "volume": 1000},
+        ],
+        "US.ACTIVE": [
+            {"date": "2024-12-22", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000},
+            {"date": "2024-12-23", "open": 100.0, "high": 110.0, "low": 99.0, "close": 108.0, "volume": 5000},
+        ],
+        "US.FUTUREONLY": [
+            {"date": "2024-12-25", "open": 100.0, "high": 150.0, "low": 99.0, "close": 145.0, "volume": 99999},
+        ],
+    }
+    selected, counts = screen_broad_universe_l0(
+        daily,
+        as_of_date="2024-12-24",
+        min_price=5.0,
+        max_price=500.0,
+        min_rvol=0.0,
+        top_n=2,
+    )
+    assert counts["pool_size"] == 4
+    assert counts["stage2_quality_passed"] == 2  # PENNY & FUTUREONLY excluded
+    assert selected == ["US.ACTIVE", "US.QUIET"]
+    assert "US.FUTUREONLY" not in selected
