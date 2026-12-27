@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import sqlite3
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -58,6 +59,30 @@ DEFAULT_UNIVERSE = [
 ]
 
 
+_NEG_NEWS_RE = re.compile(
+    r"\b(?:offering|dilution|lawsuit|sec|downgrade|miss|cut guidance|halt|bankruptcy|fraud|investigation)\b",
+    re.IGNORECASE,
+)
+_POS_NEWS_RE = re.compile(
+    r"\b(?:beat|upgrade|raise guidance|contract|approval|buyback|surge|record revenue)\b",
+    re.IGNORECASE,
+)
+
+
+def _safe_cfg_float(raw: Any, default: Optional[float], *, min_val: float = 0.0) -> Optional[float]:
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, str) and not raw.strip():
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(val) or val < min_val:
+        return default
+    return val
+
+
 def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
     """Read current screener_config from SQLite with safe defaults if unavailable."""
     defaults: Dict[str, Any] = {
@@ -65,6 +90,11 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
         "min_price": 5.0,
         "max_price": 500.0,
         "min_rvol": 0.0,
+        "max_rvol": None,
+        "min_volume": 0.0,
+        "max_buying_power": None,
+        "scan_interval_seconds": 300,
+        "allow_scale_in": False,
         "risk_per_trade_pct": 0.02,
     }
     path = Path(source_db_path)
@@ -81,14 +111,42 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
             mode = str(d.get("trading_mode") or "DAY").strip().upper()
             if mode not in ("DAY", "SWING"):
                 mode = "DAY"
-            min_price = float(d.get("min_price") if d.get("min_price") is not None else 5.0)
-            max_price = float(d.get("max_price") if d.get("max_price") is not None else 500.0)
-            min_rvol = float(d.get("min_rvol") if d.get("min_rvol") is not None else 0.0)
+            raw_min_p = _safe_cfg_float(d.get("min_price"), 5.0, min_val=0.0)
+            min_price = float(raw_min_p) if raw_min_p is not None else 5.0
+            raw_max_p = _safe_cfg_float(d.get("max_price"), 500.0, min_val=0.0)
+            max_price = float(raw_max_p) if raw_max_p is not None else 500.0
+            min_rvol = float(_safe_cfg_float(d.get("min_rvol"), 0.0, min_val=0.0) or 0.0)
+            raw_max_rvol = _safe_cfg_float(d.get("max_rvol"), None, min_val=0.0)
+            max_rvol = raw_max_rvol if raw_max_rvol is not None and raw_max_rvol > 0 else None
+            min_volume = float(_safe_cfg_float(d.get("min_volume"), 0.0, min_val=0.0) or 0.0)
+            raw_max_bp = _safe_cfg_float(d.get("max_buying_power"), None, min_val=0.0)
+            max_buying_power = raw_max_bp if raw_max_bp is not None and raw_max_bp > 0 else None
+            raw_scan = d.get("scan_interval_seconds")
+            if raw_scan is None or isinstance(raw_scan, bool):
+                scan_interval = 300
+            else:
+                try:
+                    float_scan = float(raw_scan)
+                    scan_interval = max(60, min(3600, int(float_scan))) if math.isfinite(float_scan) else 300
+                except (TypeError, ValueError, OverflowError):
+                    scan_interval = 300
+            raw_scale = d.get("allow_scale_in")
+            if isinstance(raw_scale, bool):
+                allow_scale_in = raw_scale
+            elif isinstance(raw_scale, (int, float)):
+                allow_scale_in = math.isfinite(float(raw_scale)) and float(raw_scale) == 1.0
+            else:
+                allow_scale_in = str(raw_scale or "0").strip().lower() in ("1", "1.0", "true", "yes")
             return {
                 "trading_mode": mode,
                 "min_price": max(1.0, min_price),
                 "max_price": max(min_price, max_price) if max_price > 0 else 500.0,
                 "min_rvol": max(0.0, min_rvol),
+                "max_rvol": max_rvol,
+                "min_volume": max(0.0, min_volume),
+                "max_buying_power": max_buying_power,
+                "scan_interval_seconds": scan_interval,
+                "allow_scale_in": allow_scale_in,
                 "risk_per_trade_pct": 0.02,
             }
         finally:
@@ -173,6 +231,7 @@ def screen_broad_universe_l0(
     min_price: float,
     max_price: float,
     min_rvol: float = 0.0,
+    min_volume: float = 0.0,
     top_n: int = MAX_FULL_SYSTEM_SYMBOLS,
 ) -> Tuple[List[str], Dict[str, int]]:
     """
@@ -209,7 +268,10 @@ def screen_broad_universe_l0(
             continue
         quality_passed += 1
         vols = [_safe_pos_float(b.get("volume"), 0.0) for b in pre]
-        adv = sum(vols[:-1]) / max(1, len(vols) - 1) if len(vols) > 1 else (vols[-1] if vols else 0.0)
+        adv_window = vols[-21:-1] if len(vols) > 1 else vols
+        adv = sum(adv_window) / max(1, len(adv_window)) if adv_window else 0.0
+        if min_volume > 0 and adv < min_volume:
+            continue
         last_vol = vols[-1] if vols else 0.0
         rvol = (last_vol / adv) if adv > 0 else 1.0
         if min_rvol > 0 and rvol < min_rvol:
@@ -251,10 +313,13 @@ def _compute_pre_cutoff_indicators(
     pre_bars: List[Tuple[datetime, Dict[str, Any]]],
     entry_bar: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Compute strictly point-in-time momentum/volume indicators from bars <= cutoff."""
+    """Compute strictly point-in-time momentum/volume/candle-quality indicators from bars <= cutoff."""
     closes = [float(b["close"]) for _, b in pre_bars if b.get("close") is not None]
     vols = [float(b.get("volume") or 0) for _, b in pre_bars]
     entry_price = float(entry_bar["close"])
+    entry_open = float(entry_bar.get("open", entry_price) or entry_price)
+    entry_high = float(entry_bar.get("high", max(entry_open, entry_price)) or max(entry_open, entry_price))
+    entry_low = float(entry_bar.get("low", min(entry_open, entry_price)) or min(entry_open, entry_price))
     first_open = float(pre_bars[0][1]["open"]) if pre_bars else entry_price
     pct_change = ((entry_price - first_open) / first_open * 100.0) if first_open > 0 else 0.0
     avg_vol = (sum(vols[:-1]) / max(1, len(vols) - 1)) if len(vols) > 1 else (vols[-1] if vols else 0.0)
@@ -263,6 +328,11 @@ def _compute_pre_cutoff_indicators(
     sma_fast = (sum(closes[-3:]) / len(closes[-3:])) if closes else entry_price
     sma_slow = (sum(closes[-8:]) / len(closes[-8:])) if closes else entry_price
     trend_up = sma_fast >= sma_slow
+    ext_from_sma_slow_pct = ((entry_price - sma_slow) / sma_slow * 100.0) if sma_slow > 0 else 0.0
+    bar_range = max(entry_high - entry_low, 1e-9)
+    upper_wick_ratio = max(0.0, (entry_high - max(entry_open, entry_price)) / bar_range)
+    broke_prev_high = len(pre_bars) >= 2 and entry_price > float(pre_bars[-2][1].get("high") or entry_price)
+    body_bullish = entry_price >= entry_open
     return {
         "price": round(entry_price, 4),
         "pct_change_pct": round(pct_change, 2),
@@ -270,33 +340,67 @@ def _compute_pre_cutoff_indicators(
         "sma_fast": round(sma_fast, 4),
         "sma_slow": round(sma_slow, 4),
         "trend_up": trend_up,
+        "ext_from_sma_slow_pct": round(ext_from_sma_slow_pct, 2),
+        "upper_wick_ratio": round(upper_wick_ratio, 3),
+        "broke_prev_high": broke_prev_high,
+        "body_bullish": body_bullish,
         "bars_seen": len(pre_bars),
     }
 
 
 def _score_rule_based(
     indicators: Dict[str, Any],
-    news_count: int,
-    min_rvol: float,
+    news_items: Optional[List[Dict[str, Any]]] = None,
+    min_rvol: float = 0.0,
 ) -> Tuple[str, float, str]:
-    """Deterministic L1-L3 decision using only pre-cutoff bars and news."""
+    """Multi-factor L1-L3 scorer using sentiment regex, anti-chase, rejection wick, and breakout."""
     reasons: List[str] = []
+    pos_hit = False
+    for item in (news_items or []):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        neg_match = _NEG_NEWS_RE.search(title)
+        if neg_match:
+            return "SKIP", 0.0, f"Negative news veto ({neg_match.group(0).lower()})"
+        if not pos_hit and _POS_NEWS_RE.search(title):
+            pos_hit = True
+
     score = 0.0
-    if indicators["trend_up"]:
-        score += 0.4
+    if indicators.get("trend_up"):
+        score += 0.25
         reasons.append("trend_up")
-    if indicators["pct_change_pct"] >= 0.3:
-        score += 0.3
+    if float(indicators.get("pct_change_pct", 0.0)) >= 0.3:
+        score += 0.15
         reasons.append(f"mom+{indicators['pct_change_pct']}%")
-    if indicators["rvol"] >= max(1.0, min_rvol):
-        score += 0.2
-        reasons.append(f"rvol{indicators['rvol']}x")
-    if news_count > 0:
-        score += 0.1
-        reasons.append(f"news({news_count})")
-    if score >= 0.6:
-        return "BUY", round(min(1.0, score), 2), f"Rule pass ({', '.join(reasons)})"
-    return "SKIP", round(score, 2), f"Score {score:.2f} < 0.60 ({', '.join(reasons) or 'weak setup'})"
+    if indicators.get("broke_prev_high") and indicators.get("body_bullish"):
+        score += 0.15
+        reasons.append("breakout")
+    rvol = float(indicators.get("rvol", 0.0))
+    if rvol >= max(1.8, min_rvol):
+        score += 0.25
+        reasons.append(f"rvol{rvol}x++")
+    elif rvol >= max(1.2, min_rvol):
+        score += 0.15
+        reasons.append(f"rvol{rvol}x")
+    if pos_hit:
+        score += 0.15
+        reasons.append("pos_news")
+    ext_pct = float(indicators.get("ext_from_sma_slow_pct", 0.0))
+    if ext_pct > 3.0:
+        score -= 0.25
+        reasons.append(f"chase({ext_pct:.1f}%)")
+    wick = float(indicators.get("upper_wick_ratio", 0.0))
+    if wick > 0.55:
+        score -= 0.20
+        reasons.append(f"wick({wick:.2f})")
+
+    score = max(0.0, min(1.0, score))
+    if score >= 0.65:
+        return "BUY", round(score, 2), f"Rule pass ({', '.join(reasons)})"
+    return "SKIP", round(score, 2), f"Score {score:.2f} < 0.65 ({', '.join(reasons) or 'weak setup'})"
 
 
 def _compute_rule1_qty(
@@ -393,6 +497,7 @@ def run_full_system_backtest(
     cache: BacktestKlineCache,
     config: BacktestConfig,
     *,
+    screener_db_path: Optional[Path | str] = None,
     data_provider: str = "yahoo",
     decision_engine: str = "rule_based",
     include_news: bool = False,
@@ -403,11 +508,15 @@ def run_full_system_backtest(
     spark_fetcher: Optional[Callable[[List[str]], Dict[str, List[Dict[str, Any]]]]] = None,
 ) -> Dict[str, Any]:
     """Run a point-in-time L0 -> L4 full system simulation over [from_date, to_date]."""
-    screener_cfg = load_active_screener_config(source_db_path)
+    screener_cfg = load_active_screener_config(screener_db_path if screener_db_path is not None else source_db_path)
     effective_mode = screener_cfg["trading_mode"] if config.trading_mode == "ALL" else config.trading_mode
     trade_dates = _iter_weekdays(config.from_date, config.to_date)
 
     eff_min_rvol = float(config.min_rvol) if config.min_rvol is not None else float(screener_cfg["min_rvol"])
+    eff_max_rvol = screener_cfg.get("max_rvol")
+    eff_min_volume = float(screener_cfg.get("min_volume") or 0.0)
+    eff_max_buying_power = screener_cfg.get("max_buying_power")
+    scan_interval_seconds = int(screener_cfg.get("scan_interval_seconds") or 300)
     eff_min_price = max(5.0, float(screener_cfg["min_price"]))  # Rule 4 penny stock floor for BUY
     eff_max_price = float(screener_cfg["max_price"])
     win_start, win_cutoff = config.effective_window(effective_mode)
@@ -439,6 +548,7 @@ def run_full_system_backtest(
             min_price=eff_min_price,
             max_price=eff_max_price,
             min_rvol=eff_min_rvol,
+            min_volume=eff_min_volume,
             top_n=MAX_FULL_SYSTEM_SYMBOLS,
         )
         fallback_used = not bool(selected)
@@ -556,11 +666,12 @@ def run_full_system_backtest(
                 confidence,
                 str(llm_res.get("rationale", "")),
             )
-        return _score_rule_based(indicators, len(news_items), eff_min_rvol)
+        return _score_rule_based(indicators, news_items, eff_min_rvol)
 
     def _free_cash() -> float:
         allocated = sum(float(p["entry_fill"]) * int(p["qty"]) for p in open_positions.values())
-        return max(0.0, equity_state - allocated)
+        cap = min(equity_state, float(eff_max_buying_power)) if eff_max_buying_power is not None and eff_max_buying_power > 0 else equity_state
+        return max(0.0, cap - allocated)
 
     # Pre-fetch bars per symbol once for the full range (cache-first, isolated DB).
     # For daily bars, include a 7-day lookback prior to from_date so day 1 has pre-cutoff context.
@@ -610,6 +721,9 @@ def run_full_system_backtest(
                 if eff_min_rvol > 0 and indicators["rvol"] < eff_min_rvol:
                     _emit_skip(ny_date, sym, "L0", f"RVOL {indicators['rvol']:.2f}x < min {eff_min_rvol:.2f}x", sim_cutoff_ny.isoformat(), dedup_key="RVOL_LOW")
                     continue
+                if eff_max_rvol is not None and eff_max_rvol > 0 and indicators["rvol"] > float(eff_max_rvol):
+                    _emit_skip(ny_date, sym, "L0", f"RVOL {indicators['rvol']:.2f}x > max {float(eff_max_rvol):.2f}x", sim_cutoff_ny.isoformat(), dedup_key="RVOL_HIGH")
+                    continue
 
                 news_items, dropped_future = _get_news(ny_date, sym, sim_cutoff_utc)
                 action, confidence, rationale = _eval_decision(
@@ -632,10 +746,11 @@ def run_full_system_backtest(
                 entry_fill = _apply_slippage(price, config.slippage_bps, is_buy=True)
                 sl_price = round(entry_fill * (1.0 - config.sl_pct), 4)
                 tp_price = round(entry_fill * (1.0 + config.tp_pct), 4)
+                avail_equity = min(equity_state, float(eff_max_buying_power)) if eff_max_buying_power is not None and eff_max_buying_power > 0 else equity_state
                 qty = _compute_rule1_qty(
                     entry_fill,
                     sl_price,
-                    equity_state,
+                    avail_equity,
                     risk_pct=float(screener_cfg.get("risk_per_trade_pct", 0.02)),
                     fallback_qty=config.default_quantity,
                 )
@@ -644,7 +759,7 @@ def run_full_system_backtest(
                         ny_date,
                         sym,
                         "L4/RULE1",
-                        f"Insufficient equity (${equity_state:.2f}) for ${entry_fill:.2f}",
+                        f"Insufficient equity (${avail_equity:.2f}) for ${entry_fill:.2f}",
                         sim_cutoff_ny.isoformat(),
                         dedup_key="RULE1_CASH",
                         news_used=len(news_items),
@@ -737,6 +852,7 @@ def run_full_system_backtest(
                     _emit_skip(ny_date, sym, "L0", "NO_DATA_BEFORE_CUTOFF", fallback_iso)
                 continue
 
+            last_scan_dt: Optional[datetime] = None
             for t in sorted(ts_set):
                 t_iso = t.isoformat()
                 t_utc = t.astimezone(timezone.utc)
@@ -782,20 +898,26 @@ def run_full_system_backtest(
                             "news_dropped_future": 0,
                         })
 
-                # Step B: Entry scan within Rule 6 window for symbols with a bar at timestamp t.
+                # Step B: Entry scan within Rule 6 window, throttled by live scan_interval_seconds.
                 if t_tod < win_start or t_tod >= win_cutoff:
                     continue
-                for sym in universe:
-                    bar = day_bar_map_by_sym.get(sym, {}).get(t)
-                    if bar is None:
-                        continue
-                    last_seen_bar[sym] = (t, bar)
+                syms_at_t = [sym for sym in universe if day_bar_map_by_sym.get(sym, {}).get(t) is not None]
+                if not syms_at_t:
+                    continue
+                # Always keep bar cursors and last_seen_bar up to date even on non-scan ticks.
+                for sym in syms_at_t:
+                    last_seen_bar[sym] = (t, day_bar_map_by_sym[sym][t])
                     d_bars = day_bars_by_sym[sym]
                     cur_idx = cursor_by_sym[sym]
                     while cur_idx < len(d_bars) and d_bars[cur_idx][0] <= t:
                         cur_idx += 1
                     cursor_by_sym[sym] = cur_idx
-                    pre_bars = d_bars[:cur_idx]
+                if last_scan_dt is not None and (t - last_scan_dt).total_seconds() < scan_interval_seconds:
+                    continue
+                last_scan_dt = t
+                for sym in syms_at_t:
+                    bar = day_bar_map_by_sym[sym][t]
+                    pre_bars = day_bars_by_sym[sym][: cursor_by_sym[sym]]
                     if not pre_bars:
                         continue
                     if sym in open_positions:
@@ -816,6 +938,9 @@ def run_full_system_backtest(
                         continue
                     if eff_min_rvol > 0 and indicators["rvol"] < eff_min_rvol:
                         _emit_skip(ny_date, sym, "L0", f"RVOL {indicators['rvol']:.2f}x < min {eff_min_rvol:.2f}x", t_iso, dedup_key="RVOL_LOW")
+                        continue
+                    if eff_max_rvol is not None and eff_max_rvol > 0 and indicators["rvol"] > float(eff_max_rvol):
+                        _emit_skip(ny_date, sym, "L0", f"RVOL {indicators['rvol']:.2f}x > max {float(eff_max_rvol):.2f}x", t_iso, dedup_key="RVOL_HIGH")
                         continue
 
                     news_items, dropped_future = _get_news(ny_date, sym, t_utc)

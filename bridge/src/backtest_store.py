@@ -481,10 +481,17 @@ class BacktestRunStore:
                     allow_fetch=True,
                     force_refresh=sim_force_refresh,
                 )
+                sibling_screener = self.source_db_path.parent / "screener_config.sqlite"
+                screener_db_path = (
+                    sibling_screener
+                    if sibling_screener.exists()
+                    else (BridgeConfig.SHARED_DATA_DIR / "screener_config.sqlite")
+                )
                 result = run_full_system_backtest(
                     self.source_db_path,
                     sim_cache,
                     config,
+                    screener_db_path=screener_db_path,
                     data_provider=data_provider,
                     decision_engine=decision_engine,
                     include_news=include_news,
