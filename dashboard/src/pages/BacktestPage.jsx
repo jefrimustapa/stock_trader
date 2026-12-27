@@ -17,8 +17,10 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TablePagination,
   Checkbox,
   IconButton,
+  InputAdornment,
   Tooltip,
   useTheme,
 } from '@mui/material';
@@ -26,6 +28,10 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import CompareArrowsIcon from '@mui/icons-material/CompareArrows';
+import SearchIcon from '@mui/icons-material/Search';
+import ClearIcon from '@mui/icons-material/Clear';
+import VisibilityIcon from '@mui/icons-material/Visibility';
+import FilterListOffIcon from '@mui/icons-material/FilterListOff';
 import { createChart, AreaSeries, ColorType, CrosshairMode } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens } from '../theme';
@@ -39,6 +45,13 @@ import {
   formatPercent,
   formatProfitFactor,
   resolveSystemStrategyDefaults,
+  isRunActive,
+  dedupeRunsById,
+  summarizeRuns,
+  filterAndSortRuns,
+  computeRunDuration,
+  formatRelativeTime,
+  getBulkSelectionSummary,
 } from '../utils/backtestHelpers';
 
 function safeNum(value, fallback = 0) {
@@ -231,8 +244,19 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   ]);
 
   const [runs, setRuns] = useState([]);
+  const [totalRuns, setTotalRuns] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [selectedRun, setSelectedRun] = useState(null);
   const [compareIds, setCompareIds] = useState([]);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [historyStatusFilter, setHistoryStatusFilter] = useState('ALL');
+  const [historyModeFilter, setHistoryModeFilter] = useState('ALL');
+  const [historySearch, setHistorySearch] = useState('');
+  const [historySortBy, setHistorySortBy] = useState('newest');
+  const [historyPage, setHistoryPage] = useState(0);
+  const [historyRowsPerPage, setHistoryRowsPerPage] = useState(10);
   const [cacheStatus, setCacheStatus] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [loadingRuns, setLoadingRuns] = useState(false);
@@ -244,6 +268,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   const mountedRef = useRef(true);
   const activeRunIdRef = useRef(null);
   const reqSeqRef = useRef(0);
+  const runsReqSeqRef = useRef(0);
 
   const clearPoll = useCallback(() => {
     if (pollTimerRef.current) {
@@ -264,19 +289,65 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   }, []);
 
   const fetchRuns = useCallback(async () => {
-    if (mountedRef.current) setLoadingRuns(true);
+    const seq = ++runsReqSeqRef.current;
+    if (mountedRef.current) {
+      setLoadingRuns(true);
+      setLoadingMore(false);
+    }
     try {
-      const res = await apiFetch('/api/backtest/runs?limit=25&offset=0');
-      if (res.ok && mountedRef.current) {
-        const data = await res.json();
-        setRuns(Array.isArray(data.runs) ? data.runs : []);
+      const res = await apiFetch('/api/backtest/runs?limit=100&offset=0');
+      if (!mountedRef.current || seq !== runsReqSeqRef.current) return;
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setErrorMsg(body?.error || body?.detail || `Failed to load backtest runs (HTTP ${res.status}).`);
+        return;
       }
+      const data = await res.json();
+      if (!mountedRef.current || seq !== runsReqSeqRef.current) return;
+      const nextRuns = Array.isArray(data.runs) ? data.runs : [];
+      setRuns(nextRuns);
+      setTotalRuns(typeof data.total === 'number' && Number.isFinite(data.total) ? data.total : nextRuns.length);
+      const validIds = new Set(nextRuns.map((r) => r.run_id));
+      setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err?.message || 'Failed to load backtest runs.');
+      if (mountedRef.current && seq === runsReqSeqRef.current) {
+        setErrorMsg(err?.message || 'Failed to load backtest runs.');
+      }
     } finally {
-      if (mountedRef.current) setLoadingRuns(false);
+      if (mountedRef.current && seq === runsReqSeqRef.current) setLoadingRuns(false);
     }
   }, []);
+
+  const handleLoadMoreRuns = useCallback(async () => {
+    if (loadingMore || runs.length >= totalRuns) return;
+    const seq = ++runsReqSeqRef.current;
+    if (mountedRef.current) {
+      setLoadingMore(true);
+      setLoadingRuns(false);
+    }
+    try {
+      const res = await apiFetch(`/api/backtest/runs?limit=100&offset=${runs.length}`);
+      if (!mountedRef.current || seq !== runsReqSeqRef.current) return;
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setErrorMsg(body?.error || body?.detail || `Failed to load more backtest runs (HTTP ${res.status}).`);
+        return;
+      }
+      const data = await res.json();
+      if (!mountedRef.current || seq !== runsReqSeqRef.current) return;
+      const incoming = Array.isArray(data.runs) ? data.runs : [];
+      setRuns((prev) => dedupeRunsById(prev, incoming));
+      if (typeof data.total === 'number' && Number.isFinite(data.total)) {
+        setTotalRuns(data.total);
+      }
+    } catch (err) {
+      if (mountedRef.current && seq === runsReqSeqRef.current) {
+        setErrorMsg(err?.message || 'Failed to load more backtest runs.');
+      }
+    } finally {
+      if (mountedRef.current && seq === runsReqSeqRef.current) setLoadingMore(false);
+    }
+  }, [loadingMore, runs.length, totalRuns]);
 
   const loadRunDetail = useCallback(async (runId) => {
     const seq = ++reqSeqRef.current;
@@ -314,6 +385,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     return () => {
       mountedRef.current = false;
       reqSeqRef.current += 1;
+      runsReqSeqRef.current += 1;
       clearPoll();
     };
   }, [fetchRuns, fetchCacheStatus, clearPoll]);
@@ -427,6 +499,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         setSelectedRun(null);
       }
       setCompareIds((prev) => prev.filter((id) => id !== runId));
+      setSelectedIds((prev) => prev.filter((id) => id !== runId));
+      setConfirmBulkDelete(false);
       setInfoMsg(`Deleted run ${runId}.`);
       fetchRuns();
     } catch (err) {
@@ -434,11 +508,170 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     }
   };
 
-  const toggleCompare = (runId) => {
-    setCompareIds((prev) => {
-      if (prev.includes(runId)) return prev.filter((id) => id !== runId);
-      if (prev.length >= 2) return [prev[1], runId];
-      return [...prev, runId];
+  const resetBulkConfirm = () => setConfirmBulkDelete(false);
+
+  const handleHistoryStatusChange = (val) => {
+    setHistoryStatusFilter(val);
+    setSelectedIds([]);
+    setConfirmBulkDelete(false);
+    setHistoryPage(0);
+  };
+
+  const handleHistoryModeChange = (val) => {
+    setHistoryModeFilter(val);
+    setSelectedIds([]);
+    setConfirmBulkDelete(false);
+    setHistoryPage(0);
+  };
+
+  const handleHistorySearchChange = (val) => {
+    setHistorySearch(val);
+    setSelectedIds([]);
+    setConfirmBulkDelete(false);
+    setHistoryPage(0);
+  };
+
+  const handleHistorySortChange = (val) => {
+    setHistorySortBy(val);
+    setHistoryPage(0);
+  };
+
+  const handleClearHistoryFilters = () => {
+    setHistoryStatusFilter('ALL');
+    setHistoryModeFilter('ALL');
+    setHistorySearch('');
+    setHistorySortBy('newest');
+    setSelectedIds([]);
+    setConfirmBulkDelete(false);
+    setHistoryPage(0);
+  };
+
+  const toggleSelectRow = (runId) => {
+    setConfirmBulkDelete(false);
+    setSelectedIds((prev) => (prev.includes(runId) ? prev.filter((id) => id !== runId) : [...prev, runId]));
+  };
+
+  const handleCompareSelected = () => {
+    const bulkSummary = getBulkSelectionSummary(runs, selectedIds);
+    if (!bulkSummary.canCompare) return;
+    setCompareIds(bulkSummary.completedIds.slice(0, 2));
+    setConfirmBulkDelete(false);
+    setInfoMsg(`Comparing ${bulkSummary.completedIds[0]} vs ${bulkSummary.completedIds[1]}.`);
+  };
+
+  const handleBulkDelete = async () => {
+    const bulkSummary = getBulkSelectionSummary(runs, selectedIds);
+    if (!bulkSummary.canDelete || bulkDeleting) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBulkDeleting(true);
+
+    let deletedCount = 0;
+    let skippedActiveCount = bulkSummary.activeIds.length;
+    let failedCount = 0;
+    let firstFailureDetail = '';
+    const deletedIds = [];
+
+    for (const runId of bulkSummary.deletableIds) {
+      if (!mountedRef.current) break;
+      try {
+        const res = await apiFetch(`/api/backtest/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' });
+        if (res.ok) {
+          deletedCount += 1;
+          deletedIds.push(runId);
+        } else if (res.status === 409) {
+          skippedActiveCount += 1;
+        } else {
+          failedCount += 1;
+          if (!firstFailureDetail) {
+            const body = await res.json().catch(() => ({}));
+            firstFailureDetail = body?.error || body?.detail || `HTTP ${res.status}`;
+          }
+        }
+      } catch (err) {
+        failedCount += 1;
+        if (!firstFailureDetail) {
+          firstFailureDetail = err?.message || 'network error';
+        }
+      }
+    }
+
+    if (!mountedRef.current) return;
+
+    const deletedSet = new Set(deletedIds);
+    if (deletedIds.length > 0) {
+      if (selectedRun?.run_id && deletedSet.has(selectedRun.run_id)) {
+        reqSeqRef.current += 1;
+        activeRunIdRef.current = null;
+        clearPoll();
+        setSelectedRun(null);
+      } else if (activeRunIdRef.current && deletedSet.has(activeRunIdRef.current)) {
+        reqSeqRef.current += 1;
+        activeRunIdRef.current = null;
+        clearPoll();
+      }
+      setCompareIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+    }
+    setSelectedIds([]);
+    setConfirmBulkDelete(false);
+    setBulkDeleting(false);
+
+    const parts = [`Deleted ${deletedCount} run(s)`];
+    if (skippedActiveCount > 0) parts.push(`skipped ${skippedActiveCount} active`);
+    if (failedCount > 0) {
+      parts.push(`failed ${failedCount}${firstFailureDetail ? ` (${firstFailureDetail})` : ''}`);
+    }
+    const summaryText = `${parts.join(', ')}.`;
+    if (failedCount > 0) {
+      setErrorMsg(summaryText);
+    } else {
+      setInfoMsg(summaryText);
+    }
+    fetchRuns();
+  };
+
+  const historySummary = useMemo(() => summarizeRuns(runs), [runs]);
+  const filteredRuns = useMemo(
+    () =>
+      filterAndSortRuns(runs, {
+        status: historyStatusFilter,
+        engineMode: historyModeFilter,
+        search: historySearch,
+        sortBy: historySortBy,
+      }),
+    [runs, historyStatusFilter, historyModeFilter, historySearch, historySortBy]
+  );
+  const maxHistoryPage = Math.max(0, Math.ceil(filteredRuns.length / historyRowsPerPage) - 1);
+  const safeHistoryPage = Math.min(historyPage, maxHistoryPage);
+  const pagedRuns = useMemo(() => {
+    const start = safeHistoryPage * historyRowsPerPage;
+    return filteredRuns.slice(start, start + historyRowsPerPage);
+  }, [filteredRuns, safeHistoryPage, historyRowsPerPage]);
+  const pagedRunIds = useMemo(() => pagedRuns.map((r) => r.run_id), [pagedRuns]);
+  const selectedOnPageCount = useMemo(
+    () => pagedRunIds.filter((id) => selectedIds.includes(id)).length,
+    [pagedRunIds, selectedIds]
+  );
+  const allOnPageSelected = pagedRunIds.length > 0 && selectedOnPageCount === pagedRunIds.length;
+  const someOnPageSelected = selectedOnPageCount > 0 && selectedOnPageCount < pagedRunIds.length;
+  const bulkSelection = useMemo(() => getBulkSelectionSummary(runs, selectedIds), [runs, selectedIds]);
+  const hasActiveHistoryFilter =
+    historyStatusFilter !== 'ALL' ||
+    historyModeFilter !== 'ALL' ||
+    historySearch.trim().length > 0 ||
+    historySortBy !== 'newest';
+
+  const toggleSelectAllOnPage = () => {
+    setConfirmBulkDelete(false);
+    if (pagedRunIds.length === 0) return;
+    setSelectedIds((prev) => {
+      if (allOnPageSelected) {
+        const pageSet = new Set(pagedRunIds);
+        return prev.filter((id) => !pageSet.has(id));
+      }
+      const next = new Set(prev);
+      for (const id of pagedRunIds) next.add(id);
+      return [...next];
     });
   };
 
@@ -497,17 +730,6 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       executed: trades.length,
     };
   }, [decisionLogRows, trades.length]);
-
-  const formatRunModeSummary = (params) => {
-    if (!params) return '—';
-    const range = `${params.from_date || '—'} → ${params.to_date || '—'}`;
-    if (params.engine_mode === 'full_system') {
-      const prov = params.data_provider === 'moomoo_subscribed' ? 'Moomoo OpenD' : 'Yahoo';
-      const eng = params.decision_engine === 'llm' ? 'LLM' : 'Rule-Based';
-      return `${range} · Full System · ${prov} · ${eng}`;
-    }
-    return `${range} · Replay · ${params.source || 'orders'} · ${params.trading_mode || 'ALL'}`;
-  };
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
@@ -1135,24 +1357,265 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       )}
 
       {/* Run History Table */}
-      <Paper sx={{ borderRadius: 2.5, border: `1px solid ${theme.palette.divider}`, overflow: 'hidden' }}>
-        <Box sx={{ px: 2, py: 1.5, borderBottom: `1px solid ${theme.palette.divider}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-            Run History ({runs.length})
-          </Typography>
+      <Paper id="backtest-run-history" sx={{ borderRadius: 2.5, border: `1px solid ${theme.palette.divider}`, overflow: 'hidden' }}>
+        {/* Header & Quick Summary Strip */}
+        <Box
+          sx={{
+            px: 2,
+            py: 1.5,
+            borderBottom: `1px solid ${theme.palette.divider}`,
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 1,
+          }}
+        >
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              Run History ({filteredRuns.length}
+              {hasActiveHistoryFilter ? ` / ${runs.length}` : ''}
+              {totalRuns > runs.length ? ` · ${totalRuns} total` : ''})
+            </Typography>
+            <Tooltip title={`${historySummary.profitable} profitable run(s)`}>
+              <Chip size="small" variant="outlined" label={`Completed: ${historySummary.completed}`} color={historySummary.completed > 0 ? 'success' : 'default'} />
+            </Tooltip>
+            {historySummary.active > 0 && (
+              <Chip size="small" variant="outlined" label={`Active: ${historySummary.active}`} color="warning" />
+            )}
+            {historySummary.failed > 0 && (
+              <Chip size="small" variant="outlined" label={`Failed: ${historySummary.failed}`} color="error" />
+            )}
+            {historySummary.bestNetPnl !== null && (
+              <Chip
+                size="small"
+                variant="outlined"
+                color={historySummary.bestNetPnl >= 0 ? 'success' : 'error'}
+                label={`Best P&L: ${formatCurrency(historySummary.bestNetPnl, { signed: true })}`}
+              />
+            )}
+          </Box>
           <Typography variant="caption" color="text.secondary">
-            Select 2 runs to compare KPI deltas
+            Select 2 completed runs to compare KPI deltas
           </Typography>
         </Box>
+
+        {/* Filter, Search & Sort Toolbar */}
+        <Box
+          sx={{
+            px: 2,
+            py: 1.25,
+            borderBottom: `1px solid ${theme.palette.divider}`,
+            bgcolor: isDark ? 'rgba(255,255,255,0.015)' : 'rgba(15,23,42,0.015)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 1.25,
+          }}
+        >
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
+            <SegmentedTabs
+              size="sm"
+              value={historyStatusFilter}
+              onChange={handleHistoryStatusChange}
+              ariaLabel="Filter run history by status"
+              options={[
+                { value: 'ALL', label: `All (${historySummary.total})`, color: 'neutral' },
+                { value: 'COMPLETED', label: `Completed (${historySummary.completed})`, color: 'success' },
+                { value: 'ACTIVE', label: `Active (${historySummary.active})`, color: 'warning' },
+                { value: 'FAILED', label: `Failed (${historySummary.failed})`, color: 'error' },
+              ]}
+            />
+            <TextField
+              select
+              size="small"
+              label="Mode"
+              value={historyModeFilter}
+              onChange={(e) => handleHistoryModeChange(e.target.value)}
+              sx={{ minWidth: 132 }}
+            >
+              <MenuItem value="ALL">All modes</MenuItem>
+              <MenuItem value="full_system">Full System</MenuItem>
+              <MenuItem value="replay">Replay</MenuItem>
+            </TextField>
+            <TextField
+              select
+              size="small"
+              label="Sort"
+              value={historySortBy}
+              onChange={(e) => handleHistorySortChange(e.target.value)}
+              sx={{ minWidth: 155 }}
+            >
+              <MenuItem value="newest">Newest first</MenuItem>
+              <MenuItem value="oldest">Oldest first</MenuItem>
+              <MenuItem value="pnl_desc">Highest Net P&L</MenuItem>
+              <MenuItem value="pnl_asc">Lowest Net P&L</MenuItem>
+              <MenuItem value="trades_desc">Most trades</MenuItem>
+              <MenuItem value="win_rate_desc">Highest win rate</MenuItem>
+            </TextField>
+          </Box>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', flex: { xs: '1 1 100%', md: '0 0 auto' } }}>
+            <TextField
+              size="small"
+              placeholder="Search ID, symbol, date..."
+              value={historySearch}
+              onChange={(e) => handleHistorySearchChange(e.target.value)}
+              sx={{ minWidth: { xs: '100%', sm: 240 } }}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" color="action" />
+                  </InputAdornment>
+                ),
+                endAdornment: historySearch ? (
+                  <InputAdornment position="end">
+                    <IconButton size="small" aria-label="Clear search" onClick={() => handleHistorySearchChange('')}>
+                      <ClearIcon fontSize="small" />
+                    </IconButton>
+                  </InputAdornment>
+                ) : null,
+              }}
+            />
+            {hasActiveHistoryFilter && (
+              <Button
+                size="small"
+                variant="text"
+                startIcon={<FilterListOffIcon fontSize="small" />}
+                onClick={handleClearHistoryFilters}
+              >
+                Clear filters
+              </Button>
+            )}
+          </Box>
+        </Box>
+
+        {/* Contextual Bulk Action Bar */}
+        {bulkSelection.selectedCount > 0 && (
+          <Box
+            id="backtest-bulk-action-bar"
+            sx={{
+              px: 2,
+              py: 1,
+              borderBottom: `1px solid ${theme.palette.divider}`,
+              bgcolor: isDark ? 'rgba(59,130,246,0.12)' : 'rgba(59,130,246,0.08)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1,
+            }}
+          >
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                {bulkSelection.selectedCount} selected
+              </Typography>
+              {bulkSelection.activeIds.length > 0 && (
+                <Chip
+                  size="small"
+                  color="warning"
+                  variant="outlined"
+                  label={`${bulkSelection.activeIds.length} active will be skipped`}
+                />
+              )}
+              {bulkSelection.selectedCount < filteredRuns.length && allOnPageSelected && (
+                <Button
+                  size="small"
+                  variant="text"
+                  sx={{ textTransform: 'none' }}
+                  onClick={() => {
+                    setConfirmBulkDelete(false);
+                    setSelectedIds(filteredRuns.map((r) => r.run_id));
+                  }}
+                >
+                  Select all {filteredRuns.length} filtered
+                </Button>
+              )}
+            </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+              <Tooltip title={bulkSelection.canCompare ? 'Compare the 2 selected completed runs' : 'Select exactly 2 completed runs'}>
+                <span>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<CompareArrowsIcon fontSize="small" />}
+                    disabled={!bulkSelection.canCompare || bulkDeleting}
+                    onClick={handleCompareSelected}
+                  >
+                    {bulkSelection.canCompare
+                      ? 'Compare Selected (2)'
+                      : `Compare (${bulkSelection.completedIds.length}/2)`}
+                  </Button>
+                </span>
+              </Tooltip>
+              {confirmBulkDelete ? (
+                <>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    color="error"
+                    disabled={bulkDeleting || !bulkSelection.canDelete}
+                    startIcon={bulkDeleting ? <CircularProgress size={14} color="inherit" /> : <DeleteOutlineIcon fontSize="small" />}
+                    onClick={handleBulkDelete}
+                  >
+                    {bulkDeleting ? 'Deleting...' : `Confirm Delete (${bulkSelection.deletableIds.length})`}
+                  </Button>
+                  <Button size="small" variant="text" disabled={bulkDeleting} onClick={resetBulkConfirm}>
+                    Cancel
+                  </Button>
+                </>
+              ) : (
+                <Tooltip title={bulkSelection.canDelete ? `Delete ${bulkSelection.deletableIds.length} finished run(s)` : 'Selected runs are active and cannot be deleted'}>
+                  <span>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      color="error"
+                      disabled={!bulkSelection.canDelete || bulkDeleting}
+                      startIcon={<DeleteOutlineIcon fontSize="small" />}
+                      onClick={() => setConfirmBulkDelete(true)}
+                    >
+                      Delete Selected ({bulkSelection.deletableIds.length})
+                    </Button>
+                  </span>
+                </Tooltip>
+              )}
+              <Button
+                size="small"
+                variant="text"
+                disabled={bulkDeleting}
+                onClick={() => {
+                  setSelectedIds([]);
+                  setConfirmBulkDelete(false);
+                }}
+              >
+                Clear
+              </Button>
+            </Box>
+          </Box>
+        )}
+
         <TableContainer>
           <Table size="small">
             <TableHead>
               <TableRow>
-                <TableCell padding="checkbox">Cmp</TableCell>
-                <TableCell>Run ID</TableCell>
+                <TableCell padding="checkbox">
+                  <Tooltip title={allOnPageSelected ? 'Deselect all on this page' : 'Select all on this page'}>
+                    <Checkbox
+                      size="small"
+                      inputProps={{ 'aria-label': 'Select all runs on page' }}
+                      checked={allOnPageSelected}
+                      indeterminate={someOnPageSelected}
+                      disabled={pagedRunIds.length === 0 || bulkDeleting}
+                      onChange={toggleSelectAllOnPage}
+                    />
+                  </Tooltip>
+                </TableCell>
+                <TableCell>Run / Created</TableCell>
                 <TableCell>Status</TableCell>
-                <TableCell>Range / Source</TableCell>
+                <TableCell>Range & Strategy</TableCell>
                 <TableCell align="right">Trades</TableCell>
+                <TableCell align="right">Win Rate</TableCell>
                 <TableCell align="right">Net P&L</TableCell>
                 <TableCell align="right">Actions</TableCell>
               </TableRow>
@@ -1160,61 +1623,244 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             <TableBody>
               {loadingRuns && runs.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} align="center" sx={{ py: 3 }}>
-                    <CircularProgress size={20} />
+                  <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
+                    <CircularProgress size={22} />
                   </TableCell>
                 </TableRow>
               ) : runs.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} align="center" sx={{ py: 3 }}>
+                  <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
                     <Typography variant="body2" color="text.secondary">
                       No backtest runs yet. Submit parameters above to start.
                     </Typography>
                   </TableCell>
                 </TableRow>
+              ) : filteredRuns.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={8} align="center" sx={{ py: 4 }}>
+                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                      No runs match your current filters.
+                    </Typography>
+                    <Button size="small" variant="outlined" startIcon={<FilterListOffIcon fontSize="small" />} onClick={handleClearHistoryFilters}>
+                      Reset filters
+                    </Button>
+                  </TableCell>
+                </TableRow>
               ) : (
-                runs.map((r) => (
-                  <TableRow key={r.run_id} hover selected={selectedRun?.run_id === r.run_id}>
-                    <TableCell padding="checkbox">
-                      <Checkbox
-                        size="small"
-                        checked={compareIds.includes(r.run_id)}
-                        disabled={r.status !== 'COMPLETED'}
-                        onChange={() => toggleCompare(r.run_id)}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Button size="small" variant="text" sx={{ p: 0, textTransform: 'none', fontWeight: 600 }} onClick={() => loadRunDetail(r.run_id)}>
-                        {r.run_id}
-                      </Button>
-                    </TableCell>
-                    <TableCell>
-                      <Chip size="small" label={r.status} color={getStatusChipColor(r.status)} />
-                    </TableCell>
-                    <TableCell>
-                      {formatRunModeSummary(r.params)}
-                    </TableCell>
-                    <TableCell align="right">{r.summary?.executed_trades ?? '—'}</TableCell>
-                    <TableCell align="right">{r.summary ? formatCurrency(r.summary.net_pnl, { signed: true }) : '—'}</TableCell>
-                    <TableCell align="right">
-                      <Tooltip title={r.status === 'PENDING' || r.status === 'RUNNING' ? 'Cannot delete active run' : 'Delete run'}>
-                        <span>
-                          <IconButton
+                pagedRuns.map((r) => {
+                  const active = isRunActive(r.status);
+                  const checked = selectedIds.includes(r.run_id);
+                  const viewing = selectedRun?.run_id === r.run_id;
+                  const compared = compareIds.includes(r.run_id);
+                  const params = r.params || {};
+                  const isFull = params.engine_mode === 'full_system';
+                  const duration = computeRunDuration(r.started_at, r.finished_at);
+                  const relTime = formatRelativeTime(r.created_at);
+                  const hasSummary = Boolean(r.summary && typeof r.summary === 'object');
+                  const netPnlNum = hasSummary ? safeNum(r.summary.net_pnl, 0) : 0;
+                  const feesTotal = hasSummary ? safeNum(r.summary.est_fees, 0) + safeNum(r.summary.interest_fees, 0) : 0;
+                  const symbols = Array.isArray(params.symbols) ? params.symbols : [];
+
+                  return (
+                    <TableRow
+                      key={r.run_id}
+                      hover
+                      selected={checked || viewing}
+                      sx={{
+                        borderLeft: viewing ? `3px solid ${theme.palette.primary.main}` : '3px solid transparent',
+                      }}
+                    >
+                      <TableCell padding="checkbox">
+                        <Checkbox
+                          size="small"
+                          inputProps={{ 'aria-label': `Select run ${r.run_id}` }}
+                          checked={checked}
+                          disabled={bulkDeleting}
+                          onChange={() => toggleSelectRow(r.run_id)}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            <Button
+                              size="small"
+                              variant="text"
+                              sx={{ p: 0, minWidth: 0, textTransform: 'none', fontWeight: 700, fontFamily: 'monospace' }}
+                              onClick={() => loadRunDetail(r.run_id)}
+                            >
+                              {r.run_id}
+                            </Button>
+                            {compared && (
+                              <Chip size="small" label="CMP" color="info" variant="outlined" sx={{ height: 18, fontSize: '0.65rem' }} />
+                            )}
+                          </Box>
+                          <Typography variant="caption" color="text.secondary">
+                            {relTime}
+                            {duration !== '—' ? ` · ${duration}` : ''}
+                          </Typography>
+                        </Box>
+                      </TableCell>
+                      <TableCell>
+                        <Tooltip title={r.status === 'FAILED' && r.error ? String(r.error) : ''} arrow>
+                          <Chip
                             size="small"
-                            disabled={r.status === 'PENDING' || r.status === 'RUNNING'}
-                            onClick={() => handleDelete(r.run_id)}
+                            label={r.status}
+                            color={getStatusChipColor(r.status)}
+                            icon={active ? <CircularProgress size={12} color="inherit" /> : undefined}
+                          />
+                        </Tooltip>
+                      </TableCell>
+                      <TableCell>
+                        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.4 }}>
+                          <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                            {params.from_date || '—'} → {params.to_date || '—'}
+                          </Typography>
+                          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              color={isFull ? 'primary' : 'default'}
+                              label={isFull ? 'Full System' : 'Replay'}
+                              sx={{ height: 20, fontSize: '0.68rem' }}
+                            />
+                            {isFull ? (
+                              <>
+                                <Chip
+                                  size="small"
+                                  variant="outlined"
+                                  label={params.data_provider === 'moomoo_subscribed' ? 'Moomoo' : 'Yahoo'}
+                                  sx={{ height: 20, fontSize: '0.68rem' }}
+                                />
+                                <Chip
+                                  size="small"
+                                  variant="outlined"
+                                  label={params.decision_engine === 'llm' ? 'LLM' : 'Rule-Based'}
+                                  sx={{ height: 20, fontSize: '0.68rem' }}
+                                />
+                              </>
+                            ) : (
+                              <>
+                                <Chip size="small" variant="outlined" label={params.source || 'orders'} sx={{ height: 20, fontSize: '0.68rem' }} />
+                                <Chip size="small" variant="outlined" label={params.trading_mode || 'ALL'} sx={{ height: 20, fontSize: '0.68rem' }} />
+                              </>
+                            )}
+                            {params.interval && (
+                              <Chip size="small" variant="outlined" label={params.interval} sx={{ height: 20, fontSize: '0.68rem' }} />
+                            )}
+                            {symbols.length > 0 && (
+                              <Tooltip title={symbols.join(', ')} arrow>
+                                <Chip size="small" variant="outlined" label={`${symbols.length} sym`} sx={{ height: 20, fontSize: '0.68rem' }} />
+                              </Tooltip>
+                            )}
+                          </Box>
+                        </Box>
+                      </TableCell>
+                      <TableCell align="right">
+                        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                            {hasSummary && r.summary.executed_trades !== null && r.summary.executed_trades !== undefined
+                              ? safeNum(r.summary.executed_trades)
+                              : '—'}
+                          </Typography>
+                          {hasSummary && (safeNum(r.summary.filtered_out) > 0 || safeNum(r.summary.no_data) > 0) && (
+                            <Typography variant="caption" color="text.secondary">
+                              {safeNum(r.summary.filtered_out)} flt · {safeNum(r.summary.no_data)} nd
+                            </Typography>
+                          )}
+                        </Box>
+                      </TableCell>
+                      <TableCell align="right">
+                        <Typography variant="body2">
+                          {hasSummary ? formatPercent(r.summary.win_rate_pct, 1) : '—'}
+                        </Typography>
+                      </TableCell>
+                      <TableCell align="right">
+                        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                          <Typography
+                            variant="body2"
+                            sx={{
+                              fontWeight: 700,
+                              color: hasSummary
+                                ? (netPnlNum > 0 ? tokens.success.main : netPnlNum < 0 ? tokens.error.main : 'text.primary')
+                                : 'text.secondary',
+                            }}
                           >
-                            <DeleteOutlineIcon fontSize="small" />
+                            {hasSummary ? formatCurrency(r.summary.net_pnl, { signed: true }) : '—'}
+                          </Typography>
+                          {hasSummary && (
+                            <Typography variant="caption" color="text.secondary">
+                              Fee {formatCurrency(feesTotal)}
+                              {safeNum(r.summary.max_drawdown_usd) > 0 ? ` · DD ${formatCurrency(r.summary.max_drawdown_usd)}` : ''}
+                            </Typography>
+                          )}
+                        </Box>
+                      </TableCell>
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        <Tooltip title="View run details">
+                          <IconButton size="small" aria-label={`View run ${r.run_id}`} onClick={() => loadRunDetail(r.run_id)}>
+                            <VisibilityIcon fontSize="small" />
                           </IconButton>
-                        </span>
-                      </Tooltip>
-                    </TableCell>
-                  </TableRow>
-                ))
+                        </Tooltip>
+                        <Tooltip title={active ? 'Cannot delete active run' : 'Delete run'}>
+                          <span>
+                            <IconButton
+                              size="small"
+                              aria-label={`Delete run ${r.run_id}`}
+                              disabled={active || bulkDeleting}
+                              onClick={() => handleDelete(r.run_id)}
+                            >
+                              <DeleteOutlineIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
               )}
             </TableBody>
           </Table>
         </TableContainer>
+
+        {/* Pagination & Server Load More */}
+        {(filteredRuns.length > 0 || totalRuns > runs.length) && (
+          <Box
+            sx={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              px: 1,
+              borderTop: `1px solid ${theme.palette.divider}`,
+            }}
+          >
+            <Box sx={{ pl: 1, py: 0.75 }}>
+              {totalRuns > runs.length && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={loadingMore}
+                  startIcon={loadingMore ? <CircularProgress size={14} /> : undefined}
+                  onClick={handleLoadMoreRuns}
+                >
+                  {loadingMore ? 'Loading...' : `Load more (${totalRuns - runs.length} remaining)`}
+                </Button>
+              )}
+            </Box>
+            <TablePagination
+              component="div"
+              count={filteredRuns.length}
+              page={safeHistoryPage}
+              onPageChange={(_, newPage) => setHistoryPage(newPage)}
+              rowsPerPage={historyRowsPerPage}
+              onRowsPerPageChange={(e) => {
+                setHistoryRowsPerPage(parseInt(e.target.value, 10));
+                setHistoryPage(0);
+              }}
+              rowsPerPageOptions={[10, 25, 50]}
+            />
+          </Box>
+        )}
       </Paper>
 
       <KlineDrawer

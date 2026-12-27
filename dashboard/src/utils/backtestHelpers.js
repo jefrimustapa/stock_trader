@@ -7,7 +7,7 @@ export const MAX_DATE_RANGE_DAYS = 90;
 export const MAX_FETCH_LIMIT = 50;
 
 function toFiniteNumber(value) {
-  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
   if (typeof value === 'string' && !value.trim()) return null;
   const num = Number(value);
   return Number.isFinite(num) ? num : null;
@@ -321,4 +321,252 @@ export function hasStrategyOverrides(form, defaults) {
     }
     return a !== b;
   });
+}
+
+const ACTIVE_RUN_STATUSES = new Set(['PENDING', 'RUNNING']);
+
+function normalizeRunStatus(status) {
+  return String(status || '').trim().toUpperCase();
+}
+
+export function isRunActive(status) {
+  return ACTIVE_RUN_STATUSES.has(normalizeRunStatus(status));
+}
+
+/**
+ * Deduplicates incoming run rows by run_id while preserving order.
+ */
+export function dedupeRunsById(existingRuns, incomingRuns) {
+  const seen = new Set();
+  const merged = [];
+  for (const list of [existingRuns, incomingRuns]) {
+    if (!Array.isArray(list)) continue;
+    for (const run of list) {
+      if (!run || typeof run !== 'object') continue;
+      const id = String(run.run_id || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      merged.push(run);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Computes compact overview metrics for the loaded Run History rows.
+ */
+export function summarizeRuns(runs) {
+  const list = Array.isArray(runs) ? runs : [];
+  let completed = 0;
+  let active = 0;
+  let failed = 0;
+  let profitable = 0;
+  let bestNetPnl = null;
+
+  for (const run of list) {
+    if (!run || typeof run !== 'object') continue;
+    const status = normalizeRunStatus(run.status);
+    if (status === 'COMPLETED') {
+      completed += 1;
+      const pnl = toFiniteNumber(run.summary?.net_pnl);
+      if (pnl !== null) {
+        if (pnl > 0) profitable += 1;
+        if (bestNetPnl === null || pnl > bestNetPnl) bestNetPnl = pnl;
+      }
+    } else if (ACTIVE_RUN_STATUSES.has(status)) {
+      active += 1;
+    } else if (status === 'FAILED') {
+      failed += 1;
+    }
+  }
+
+  return {
+    total: list.length,
+    completed,
+    active,
+    failed,
+    profitable,
+    bestNetPnl,
+  };
+}
+
+/**
+ * Filters and sorts Run History rows safely without mutating the input array.
+ * Null/NaN metrics are always sorted last regardless of direction.
+ */
+export function filterAndSortRuns(
+  runs,
+  { status = 'ALL', engineMode = 'ALL', search = '', sortBy = 'newest' } = {}
+) {
+  const list = Array.isArray(runs) ? runs : [];
+  const normStatus = String(status || 'ALL').trim().toUpperCase();
+  const normMode = String(engineMode || 'ALL').trim().toLowerCase();
+  const query = String(search || '').trim().toLowerCase();
+  const normSort = String(sortBy || 'newest').trim().toLowerCase();
+
+  const filtered = list.filter((run) => {
+    if (!run || typeof run !== 'object') return false;
+    const runStatus = normalizeRunStatus(run.status);
+
+    if (normStatus === 'ACTIVE') {
+      if (!ACTIVE_RUN_STATUSES.has(runStatus)) return false;
+    } else if (normStatus !== 'ALL' && runStatus !== normStatus) {
+      return false;
+    }
+
+    const params = run.params && typeof run.params === 'object' ? run.params : {};
+    const runEngineMode = String(params.engine_mode || 'replay').trim().toLowerCase();
+    if (normMode !== 'all' && runEngineMode !== normMode) {
+      return false;
+    }
+
+    if (query) {
+      const symbols = Array.isArray(params.symbols) ? params.symbols.join(' ') : '';
+      const haystackParts = [
+        run.run_id,
+        runStatus,
+        params.from_date,
+        params.to_date,
+        runEngineMode,
+        runEngineMode === 'full_system' ? 'full system' : 'replay',
+        params.trading_mode,
+        params.source,
+        params.interval,
+        symbols,
+      ];
+      if (runEngineMode === 'full_system') {
+        haystackParts.push(
+          params.data_provider,
+          params.data_provider === 'moomoo_subscribed' ? 'moomoo opend' : 'yahoo',
+          params.decision_engine,
+          params.decision_engine === 'llm' ? 'llm' : 'rule-based rule based'
+        );
+      }
+      const haystack = haystackParts.filter(Boolean).join(' ').toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+
+    return true;
+  });
+
+  const parseMs = (iso) => {
+    if (!iso) return null;
+    const ms = Date.parse(String(iso));
+    return Number.isFinite(ms) ? ms : null;
+  };
+
+  const compareNullableNum = (aVal, bVal, desc) => {
+    const aValid = aVal !== null;
+    const bValid = bVal !== null;
+    if (!aValid && !bValid) return 0;
+    if (!aValid) return 1;
+    if (!bValid) return -1;
+    return desc ? bVal - aVal : aVal - bVal;
+  };
+
+  return [...filtered].sort((a, b) => {
+    let cmp = 0;
+    if (normSort === 'oldest') {
+      cmp = compareNullableNum(parseMs(a.created_at), parseMs(b.created_at), false);
+    } else if (normSort === 'pnl_desc') {
+      cmp = compareNullableNum(toFiniteNumber(a.summary?.net_pnl), toFiniteNumber(b.summary?.net_pnl), true);
+    } else if (normSort === 'pnl_asc') {
+      cmp = compareNullableNum(toFiniteNumber(a.summary?.net_pnl), toFiniteNumber(b.summary?.net_pnl), false);
+    } else if (normSort === 'trades_desc') {
+      cmp = compareNullableNum(toFiniteNumber(a.summary?.executed_trades), toFiniteNumber(b.summary?.executed_trades), true);
+    } else if (normSort === 'win_rate_desc') {
+      cmp = compareNullableNum(toFiniteNumber(a.summary?.win_rate_pct), toFiniteNumber(b.summary?.win_rate_pct), true);
+    } else {
+      cmp = compareNullableNum(parseMs(a.created_at), parseMs(b.created_at), true);
+    }
+    if (cmp !== 0) return cmp;
+    return String(b.run_id || '').localeCompare(String(a.run_id || ''));
+  });
+}
+
+/**
+ * Formats a run duration between startedAt and finishedAt as e.g. "45s", "2m 14s", "1h 05m".
+ * Returns "—" for missing, invalid, or negative spans.
+ */
+export function computeRunDuration(startedAt, finishedAt) {
+  if (!startedAt || !finishedAt) return '—';
+  const startMs = Date.parse(String(startedAt));
+  const endMs = Date.parse(String(finishedAt));
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return '—';
+  const totalSec = Math.round((endMs - startMs) / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (totalMin < 60) return `${totalMin}m ${String(remSec).padStart(2, '0')}s`;
+  const hours = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  return `${hours}h ${String(remMin).padStart(2, '0')}m`;
+}
+
+/**
+ * Formats an ISO timestamp into a compact relative label.
+ * Guards against invalid values and future clock skew.
+ */
+export function formatRelativeTime(isoString, nowMs = Date.now()) {
+  if (!isoString) return '—';
+  const ms = Date.parse(String(isoString));
+  if (!Number.isFinite(ms) || !Number.isFinite(nowMs)) return '—';
+  const diffSec = Math.floor((nowMs - ms) / 1000);
+  if (diffSec < 0) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 30) return `${diffDays}d ago`;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * Summarizes the current multi-selection against loaded runs for bulk actions.
+ */
+export function getBulkSelectionSummary(runs, selectedIds) {
+  const list = Array.isArray(runs) ? runs : [];
+  const idSet = new Set(Array.isArray(selectedIds) ? selectedIds.map((id) => String(id)) : []);
+  if (idSet.size === 0) {
+    return {
+      selectedCount: 0,
+      deletableIds: [],
+      activeIds: [],
+      completedIds: [],
+      canCompare: false,
+      canDelete: false,
+    };
+  }
+
+  const deletableIds = [];
+  const activeIds = [];
+  const completedIds = [];
+  let selectedCount = 0;
+
+  for (const run of list) {
+    if (!run || typeof run !== 'object') continue;
+    const id = String(run.run_id || '');
+    if (!idSet.has(id)) continue;
+    selectedCount += 1;
+    const status = normalizeRunStatus(run.status);
+    if (ACTIVE_RUN_STATUSES.has(status)) {
+      activeIds.push(id);
+    } else {
+      deletableIds.push(id);
+    }
+    if (status === 'COMPLETED') {
+      completedIds.push(id);
+    }
+  }
+
+  return {
+    selectedCount,
+    deletableIds,
+    activeIds,
+    completedIds,
+    canCompare: selectedCount === 2 && completedIds.length === 2,
+    canDelete: deletableIds.length > 0,
+  };
 }
