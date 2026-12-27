@@ -197,21 +197,30 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     max_new_fetches: systemDefaults.max_new_fetches,
   });
 
+  const modeTouchedRef = useRef(false);
+  const minRvolTouchedRef = useRef(false);
   const [detailTab, setDetailTab] = useState('chart');
   const [logDecisionFilter, setLogDecisionFilter] = useState('ALL');
   const [logSearch, setLogSearch] = useState('');
 
-  // Always mirror live system defaults (non-live overrides removed from UI).
+  // Mirror live system defaults without overwriting manual edits to Trading Mode or Min RVOL.
   useEffect(() => {
-    setForm((prev) => ({
-      ...prev,
-      trading_mode: systemDefaults.trading_mode,
-      interval: systemDefaults.interval,
-      sl_pct: systemDefaults.sl_pct,
-      tp_pct: systemDefaults.tp_pct,
-      min_rvol: systemDefaults.min_rvol,
-      starting_equity: systemDefaults.starting_equity,
-    }));
+    setForm((prev) => {
+      const nextMode = modeTouchedRef.current ? prev.trading_mode : systemDefaults.trading_mode;
+      const nextInterval = modeTouchedRef.current
+        ? (nextMode === 'SWING' ? 'day' : '15m')
+        : systemDefaults.interval;
+      const nextMinRvol = minRvolTouchedRef.current ? prev.min_rvol : systemDefaults.min_rvol;
+      return {
+        ...prev,
+        trading_mode: nextMode,
+        interval: nextInterval,
+        sl_pct: systemDefaults.sl_pct,
+        tp_pct: systemDefaults.tp_pct,
+        min_rvol: nextMinRvol,
+        starting_equity: systemDefaults.starting_equity,
+      };
+    });
   }, [
     systemDefaults.starting_equity,
     systemDefaults.trading_mode,
@@ -355,7 +364,14 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
 
   const handleField = (key) => (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-    setForm((prev) => ({ ...prev, [key]: val }));
+    if (key === 'trading_mode') modeTouchedRef.current = true;
+    if (key === 'min_rvol') minRvolTouchedRef.current = true;
+    setForm((prev) => {
+      if (key === 'trading_mode') {
+        return { ...prev, trading_mode: val, interval: val === 'SWING' ? 'day' : '15m' };
+      }
+      return { ...prev, [key]: val };
+    });
   };
 
   const handleSubmit = async (e) => {
@@ -583,34 +599,34 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         <Box
           sx={{
             display: 'grid',
-            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: form.engine_mode === 'full_system' ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)' },
+            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: form.engine_mode === 'full_system' ? 'repeat(3, 1fr)' : 'repeat(4, 1fr)' },
             gap: 1.5,
           }}
         >
           <TextField size="small" type="date" label="From (NY)" InputLabelProps={{ shrink: true }} value={form.from_date} onChange={handleField('from_date')} />
           <TextField size="small" type="date" label="To (NY)" InputLabelProps={{ shrink: true }} value={form.to_date} onChange={handleField('to_date')} />
-          {form.engine_mode !== 'full_system' && (
+          <TextField size="small" select label="Trading Mode" value={form.trading_mode} onChange={handleField('trading_mode')}>
+            <MenuItem value="DAY">DAY</MenuItem>
+            <MenuItem value="SWING">SWING</MenuItem>
+          </TextField>
+          {form.engine_mode !== 'full_system' ? (
             <TextField size="small" select label="Source" value={form.source} onChange={handleField('source')}>
               <MenuItem value="orders">orders (paper_orders)</MenuItem>
               <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
             </TextField>
+          ) : (
+            <TextField size="small" label="Min RVOL" value={form.min_rvol} onChange={handleField('min_rvol')} placeholder="0" />
           )}
           {form.engine_mode === 'full_system' && (
             <>
-              <TextField
-                size="small"
-                select
-                label="K-Line Provider"
-                value={form.data_provider}
-                onChange={(e) => {
-                  const nextProvider = e.target.value;
-                  setForm((prev) => ({
-                    ...prev,
-                    data_provider: nextProvider,
-                    allow_fetch: nextProvider === 'yahoo',
-                  }));
-                }}
-              >
+              <TextField size="small" select label="K-Line Provider" value={form.data_provider} onChange={(e) => {
+                const nextProvider = e.target.value;
+                setForm((prev) => ({
+                  ...prev,
+                  data_provider: nextProvider,
+                  allow_fetch: nextProvider === 'yahoo',
+                }));
+              }}>
                 <MenuItem value="yahoo">Yahoo Finance (0 quota)</MenuItem>
                 <MenuItem value="moomoo_subscribed">Moomoo OpenD</MenuItem>
               </TextField>
