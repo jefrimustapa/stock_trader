@@ -177,10 +177,10 @@ All Backtest Lab strategy and risk controls default to the current live settings
 | Parameter | API Field | Default | Bounds / Notes |
 | :--- | :--- | :--- | :--- |
 | **Trading Mode** | `trading_mode` | Live `trading_mode` (`DAY`/`SWING`) | `ALL`, `DAY`, `SWING` |
-| **Interval** | `interval` | `day` (SWING) / `15m` (DAY) | `1m`, `5m`, `15m`, `day` (`day` disallowed for `DAY` mode) |
-| **Stop Loss (%)** | `sl_pct` | Live `day_mode_max_sl_pct` (fraction) | `0 < x < 1` (entered as `%` in UI) |
-| **Take Profit (%)** | `tp_pct` | `2 ×` live SL% (fraction) | `0 < x < 1` (entered as `%` in UI) |
-| **Starting Equity** | `starting_equity` | Live account equity (fallback `$10,000`) | `> 0` USD |
+| **Interval** | `interval` | `day` (SWING) / `15m` (DAY) | `1m`, `5m`, `15m`, `day` (auto-derived from `trading_mode`; not editable in Backtest UI form) |
+| **Stop Loss (%)** | `sl_pct` | Live `day_mode_max_sl_pct` (fraction) | `0 < x < 1` (read-only live default; not editable in Backtest UI form) |
+| **Take Profit (%)** | `tp_pct` | `2 ×` live SL% (fraction) | `0 < x < 1` (read-only live default; not editable in Backtest UI form) |
+| **Starting Equity** | `starting_equity` | Live account equity (fallback `$10,000`) | `> 0` USD (read-only live default; not editable in Backtest UI form) |
 | **Min RVOL** | `min_rvol` | Live `screener_config.min_rvol` | `>= 0` (blank = off) |
 | **Max RVOL** | `max_rvol` | Live `screener_config.max_rvol` | `0.1–100.0` (must satisfy `min_rvol <= max_rvol`; enforced in L0 & entry) |
 | **Min Price ($)** | `min_price` | Live `screener_config.min_price` (clamped `>= $5.00`) | `$5.00–$10,000.00` (Rule 4 penny stock floor for BUY) |

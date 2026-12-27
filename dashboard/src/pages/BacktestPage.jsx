@@ -220,15 +220,6 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     allow_fetch: false,
   });
 
-  const [slPctInput, setSlPctInput] = useState(() => {
-    const n = safeNum(systemDefaults.sl_pct, null);
-    return n !== null ? String(Number((n * 100).toFixed(2))) : '4';
-  });
-  const [tpPctInput, setTpPctInput] = useState(() => {
-    const n = safeNum(systemDefaults.tp_pct, null);
-    return n !== null ? String(Number((n * 100).toFixed(2))) : '8';
-  });
-
   const touchedFieldsRef = useRef(new Set());
   const [detailTab, setDetailTab] = useState('chart');
   const [logDecisionFilter, setLogDecisionFilter] = useState('ALL');
@@ -239,15 +230,15 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     const touched = touchedFieldsRef.current;
     setForm((prev) => {
       const nextMode = touched.has('trading_mode') ? prev.trading_mode : systemDefaults.trading_mode;
-      const nextInterval = touched.has('interval')
-        ? prev.interval
-        : (touched.has('trading_mode') ? (nextMode === 'SWING' ? 'day' : '15m') : systemDefaults.interval);
+      const nextInterval = touched.has('trading_mode')
+        ? (nextMode === 'SWING' ? 'day' : '15m')
+        : systemDefaults.interval;
       return {
         ...prev,
         trading_mode: nextMode,
         interval: nextInterval,
-        sl_pct: touched.has('sl_pct') ? prev.sl_pct : systemDefaults.sl_pct,
-        tp_pct: touched.has('tp_pct') ? prev.tp_pct : systemDefaults.tp_pct,
+        sl_pct: systemDefaults.sl_pct,
+        tp_pct: systemDefaults.tp_pct,
         min_rvol: touched.has('min_rvol') ? prev.min_rvol : systemDefaults.min_rvol,
         max_rvol: touched.has('max_rvol') ? prev.max_rvol : systemDefaults.max_rvol,
         min_price: touched.has('min_price') ? prev.min_price : systemDefaults.min_price,
@@ -255,7 +246,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         max_candidates_per_lane: touched.has('max_candidates_per_lane')
           ? prev.max_candidates_per_lane
           : systemDefaults.max_candidates_per_lane,
-        starting_equity: touched.has('starting_equity') ? prev.starting_equity : systemDefaults.starting_equity,
+        starting_equity: systemDefaults.starting_equity,
         mode_exit_enforcement_enabled: touched.has('mode_exit_enforcement_enabled')
           ? prev.mode_exit_enforcement_enabled
           : systemDefaults.mode_exit_enforcement_enabled,
@@ -266,14 +257,6 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           : systemDefaults.scan_interval_seconds,
       };
     });
-    if (!touched.has('sl_pct')) {
-      const n = safeNum(systemDefaults.sl_pct, null);
-      setSlPctInput(n !== null ? String(Number((n * 100).toFixed(2))) : '4');
-    }
-    if (!touched.has('tp_pct')) {
-      const n = safeNum(systemDefaults.tp_pct, null);
-      setTpPctInput(n !== null ? String(Number((n * 100).toFixed(2))) : '8');
-    }
   }, [
     systemDefaults.starting_equity,
     systemDefaults.trading_mode,
@@ -487,27 +470,11 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     touchedFieldsRef.current.add(key);
     setForm((prev) => {
       if (key === 'trading_mode') {
-        const nextInterval = touchedFieldsRef.current.has('interval')
-          ? (val === 'DAY' && prev.interval === 'day' ? '15m' : prev.interval)
-          : (val === 'SWING' ? 'day' : '15m');
+        const nextInterval = val === 'SWING' ? 'day' : '15m';
         return { ...prev, trading_mode: val, interval: nextInterval };
       }
       return { ...prev, [key]: val };
     });
-  };
-
-  const handlePercentField = (key, setInput) => (e) => {
-    const raw = e.target.value;
-    setInput(raw);
-    touchedFieldsRef.current.add(key);
-    const trimmed = String(raw || '').trim();
-    if (!trimmed) {
-      setForm((prev) => ({ ...prev, [key]: '' }));
-      return;
-    }
-    const pct = Number(trimmed);
-    const frac = Number.isFinite(pct) ? String(Number((pct / 100).toFixed(6))) : '';
-    setForm((prev) => ({ ...prev, [key]: frac }));
   };
 
   const handleResetToLive = () => {
@@ -532,10 +499,6 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       max_buying_power: systemDefaults.max_buying_power,
       scan_interval_seconds: systemDefaults.scan_interval_seconds,
     }));
-    const slN = safeNum(systemDefaults.sl_pct, null);
-    const tpN = safeNum(systemDefaults.tp_pct, null);
-    setSlPctInput(slN !== null ? String(Number((slN * 100).toFixed(2))) : '4');
-    setTpPctInput(tpN !== null ? String(Number((tpN * 100).toFixed(2))) : '8');
   };
 
   const handleSubmit = async (e) => {
@@ -795,12 +758,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     () => hasStrategyOverrides(form, systemDefaults),
     [form, systemDefaults]
   );
-  const equityLabelSuffix = useMemo(() => {
-    const cur = safeNum(form.starting_equity, null);
-    const def = safeNum(systemDefaults.starting_equity, null);
-    if (cur !== null && def !== null && cur.toFixed(2) !== def.toFixed(2)) return 'custom';
-    return systemDefaults.equity_source;
-  }, [form.starting_equity, systemDefaults.starting_equity, systemDefaults.equity_source]);
+  const equityLabelSuffix = systemDefaults.equity_source;
   const decisionLogRows = Array.isArray(selectedRun?.result?.decision_log) ? selectedRun.result.decision_log : [];
   const filteredDecisionLog = useMemo(() => {
     const q = logSearch.trim().toUpperCase();
@@ -923,7 +881,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         <Box
           sx={{
             display: 'grid',
-            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: form.engine_mode === 'full_system' ? 'repeat(3, 1fr)' : 'repeat(4, 1fr)' },
+            gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: form.engine_mode === 'full_system' ? 'repeat(5, 1fr)' : 'repeat(4, 1fr)' },
             gap: 1.5,
           }}
         >
@@ -933,17 +891,10 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             <MenuItem value="DAY">DAY</MenuItem>
             <MenuItem value="SWING">SWING</MenuItem>
           </TextField>
-          {form.engine_mode !== 'full_system' ? (
+          {form.engine_mode !== 'full_system' && (
             <TextField size="small" select label="Source" value={form.source} onChange={handleField('source')}>
               <MenuItem value="orders">orders (paper_orders)</MenuItem>
               <MenuItem value="candidates">candidates (pipeline_candidates)</MenuItem>
-            </TextField>
-          ) : (
-            <TextField size="small" select label="Interval" value={form.interval} onChange={handleField('interval')}>
-              <MenuItem value="1m">1m</MenuItem>
-              <MenuItem value="5m">5m</MenuItem>
-              <MenuItem value="15m">15m</MenuItem>
-              <MenuItem value="day" disabled={form.trading_mode === 'DAY'}>day (SWING only)</MenuItem>
             </TextField>
           )}
           {form.engine_mode === 'full_system' && (
@@ -1033,61 +984,10 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           <Box
             sx={{
               display: 'grid',
-              gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: isFullSystemMode ? 'repeat(5, 1fr)' : 'repeat(6, 1fr)' },
+              gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(3, 1fr)' },
               gap: 1.25,
             }}
           >
-            {!isFullSystemMode && (
-              <TextField
-                id="backtest-input-interval"
-                size="small"
-                select
-                label="Interval"
-                value={form.interval}
-                onChange={handleField('interval')}
-              >
-                <MenuItem value="1m">1m</MenuItem>
-                <MenuItem value="5m">5m</MenuItem>
-                <MenuItem value="15m">15m</MenuItem>
-                <MenuItem value="day" disabled={form.trading_mode === 'DAY'}>day (SWING only)</MenuItem>
-              </TextField>
-            )}
-            <TextField
-              id="backtest-input-sl-pct"
-              size="small"
-              type="number"
-              label="SL (%)"
-              value={slPctInput}
-              onChange={handlePercentField('sl_pct', setSlPctInput)}
-              InputProps={{
-                endAdornment: <InputAdornment position="end">%</InputAdornment>,
-                inputProps: { min: 0.1, max: 99.9, step: 0.1 },
-              }}
-            />
-            <TextField
-              id="backtest-input-tp-pct"
-              size="small"
-              type="number"
-              label="TP (%)"
-              value={tpPctInput}
-              onChange={handlePercentField('tp_pct', setTpPctInput)}
-              InputProps={{
-                endAdornment: <InputAdornment position="end">%</InputAdornment>,
-                inputProps: { min: 0.1, max: 99.9, step: 0.1 },
-              }}
-            />
-            <TextField
-              id="backtest-input-starting-equity"
-              size="small"
-              type="number"
-              label="Starting Equity ($)"
-              value={form.starting_equity}
-              onChange={handleField('starting_equity')}
-              InputProps={{
-                startAdornment: <InputAdornment position="start">$</InputAdornment>,
-                inputProps: { min: 0.01, step: 'any' },
-              }}
-            />
             <TextField
               id="backtest-input-min-rvol"
               size="small"
