@@ -1443,7 +1443,7 @@ def test_smarter_rule_based_sentiment_antichase_and_wick():
     assert _compute_rsi([100.0] * 20, 0) is None
     assert _compute_rsi([100.0] * 10 + [True, float("nan"), float("inf"), 10**400] + [101.0] * 4, 14) is None
 
-    # 7. _compute_pre_cutoff_indicators VWAP daily vs intraday + higher_low invalid prev low guard
+    # 8. _compute_pre_cutoff_indicators VWAP daily vs intraday + higher_low invalid prev low guard
     t0 = datetime(2026, 12, 22, 10, 0)
     t1 = datetime(2026, 12, 22, 10, 15)
     b0_bad = {"open": 100.0, "high": 101.0, "low": 0.0, "close": 100.5, "volume": 1000}

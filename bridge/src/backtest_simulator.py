@@ -80,12 +80,14 @@ def _is_valid_num(val: Any) -> bool:
 
 def _compute_rsi(closes: List[Any], period: int = 14) -> Optional[float]:
     """Compute Wilder-smoothed RSI from finite non-bool closes; None when len < period + 1."""
-    if period <= 0:
+    if isinstance(period, bool) or not isinstance(period, int) or period <= 0:
         return None
     valid = [float(c) for c in closes if _is_valid_num(c)]
     if len(valid) < period + 1:
         return None
     deltas = [valid[i] - valid[i - 1] for i in range(1, len(valid))]
+    if any(not math.isfinite(d) for d in deltas):
+        return None
     gains = [max(0.0, d) for d in deltas]
     losses = [max(0.0, -d) for d in deltas]
     avg_gain = sum(gains[:period]) / period
@@ -349,9 +351,12 @@ def _compute_pre_cutoff_indicators(
     closes = [float(b["close"]) for _, b in pre_bars if _is_valid_num(b.get("close"))]
     vols = [float(b["volume"]) if _is_valid_num(b.get("volume")) and float(b["volume"]) >= 0 else 0.0 for _, b in pre_bars]
     entry_price = float(entry_bar["close"])
-    entry_open = float(entry_bar.get("open", entry_price) or entry_price)
-    entry_high = float(entry_bar.get("high", max(entry_open, entry_price)) or max(entry_open, entry_price))
-    entry_low = float(entry_bar.get("low", min(entry_open, entry_price)) or min(entry_open, entry_price))
+    raw_open = entry_bar.get("open")
+    entry_open = float(raw_open) if _is_valid_num(raw_open) else entry_price
+    raw_high = entry_bar.get("high")
+    entry_high = float(raw_high) if _is_valid_num(raw_high) else max(entry_open, entry_price)
+    raw_low = entry_bar.get("low")
+    entry_low = float(raw_low) if _is_valid_num(raw_low) else min(entry_open, entry_price)
     first_open = float(pre_bars[0][1]["open"]) if pre_bars else entry_price
     pct_change = ((entry_price - first_open) / first_open * 100.0) if first_open > 0 else 0.0
     avg_vol = (sum(vols[:-1]) / max(1, len(vols) - 1)) if len(vols) > 1 else (vols[-1] if vols else 0.0)
@@ -386,8 +391,9 @@ def _compute_pre_cutoff_indicators(
                 pv_sum += typical * float(bv)
                 v_sum += float(bv)
         if v_sum > 0:
-            vwap = round(pv_sum / v_sum, 4)
-            above_vwap = entry_price >= vwap
+            raw_vwap = pv_sum / v_sum
+            above_vwap = entry_price >= raw_vwap
+            vwap = round(raw_vwap, 4)
 
     rsi_14 = _compute_rsi(closes, 14)
 
