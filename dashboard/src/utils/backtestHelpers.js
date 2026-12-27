@@ -208,7 +208,7 @@ export function buildBacktestPayload(form = {}) {
     return { payload: null, error: 'Engine mode must be replay or full_system.' };
   }
 
-    const dataProvider = String(form.data_provider || 'moomoo_subscribed').trim().toLowerCase();
+  const dataProvider = String(form.data_provider || 'moomoo_subscribed').trim().toLowerCase();
   if (dataProvider !== 'moomoo_subscribed') {
     return { payload: null, error: 'Data provider must be moomoo_subscribed.' };
   }
@@ -623,7 +623,7 @@ export function filterAndSortRuns(
       if (runEngineMode === 'full_system') {
         haystackParts.push(
           params.data_provider,
-          'moomoo opend',
+          String(params.data_provider || '').trim().toLowerCase() === 'moomoo_subscribed' ? 'moomoo opend' : 'yahoo',
           params.decision_engine,
           params.decision_engine === 'llm' ? 'llm' : 'rule-based rule based'
         );

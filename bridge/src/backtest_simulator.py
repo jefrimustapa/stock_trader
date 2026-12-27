@@ -111,7 +111,7 @@ def resolve_effective_base_interval(
     """
     mode = str(trading_mode or "DAY").strip().upper()
     req = str(requested_interval or "").strip().lower()
-    provider = str(data_provider or "yahoo").strip().lower()
+    provider = str(data_provider or "moomoo_subscribed").strip().lower()
     ref_today = today or datetime.now(NY_TZ).date()
     try:
         start_d = datetime.strptime(from_date, "%Y-%m-%d").date()
@@ -1044,7 +1044,7 @@ def run_full_system_backtest(
             l0_data_source = "moomoo_live_watchlist_and_db"
         pool: List[str] = []
         seen_pool = set()
-        for src_list in (wl_syms, db_syms, scr_syms, DEFAULT_UNIVERSE):
+        for src_list in (db_syms, scr_syms, DEFAULT_UNIVERSE):
             for s in src_list:
                 norm = normalize_us_symbol(s)
                 if norm and norm not in seen_pool:
@@ -1060,25 +1060,29 @@ def run_full_system_backtest(
         if spark_fetcher is not None:
             daily_map = spark_fetcher(spark_pool)
         else:
-            # Moomoo-only: read cached daily bars from backtest_cache.sqlite (zero Yahoo HTTP calls).
+            # Moomoo-only: STRICT read-only cache lookup (never calls cache.get_bars() or fetcher()).
             daily_start = (datetime.strptime(config.from_date, "%Y-%m-%d").date() - timedelta(days=45)).strftime("%Y-%m-%d")
             daily_map = {}
-            for s_sym in spark_pool:
-                raw_d = cache.get_bars(s_sym, "day", daily_start, config.to_date)
-                d_norm = []
-                for b in raw_d:
-                    t_str = str(b.get("time") or "").strip()
-                    if len(t_str) >= 10:
-                        d_norm.append({
-                            "date": t_str[:10],
-                            "open": float(b.get("open") or b.get("close") or 0.0),
-                            "high": float(b.get("high") or b.get("close") or 0.0),
-                            "low": float(b.get("low") or b.get("close") or 0.0),
-                            "close": float(b.get("close") or 0.0),
-                            "volume": float(b.get("volume") or 0.0),
-                        })
-                if d_norm:
-                    daily_map[s_sym] = d_norm
+            read_cached_fn = getattr(cache, "read_cached_bars", None)
+            if callable(read_cached_fn):
+                for s_sym in spark_pool:
+                    raw_d = read_cached_fn(s_sym, "day", daily_start, config.to_date)
+                    d_norm = []
+                    for b in raw_d:
+                        t_str = str(b.get("time") or "").strip()
+                        if len(t_str) >= 10:
+                            d_norm.append({
+                                "date": t_str[:10],
+                                "open": float(b.get("open") or b.get("close") or 0.0),
+                                "high": float(b.get("high") or b.get("close") or 0.0),
+                                "low": float(b.get("low") or b.get("close") or 0.0),
+                                "close": float(b.get("close") or 0.0),
+                                "volume": float(b.get("volume") or 0.0),
+                            })
+                    if d_norm:
+                        daily_map[s_sym] = d_norm
+            else:
+                logger.warning("Cache object lacks read_cached_bars(); skipping L0 daily bar lookup to protect Moomoo quota")
         # Cache true daily ADV20 per symbol sorted by date (never use intraday bar volume).
         for s_sym, s_bars in daily_map.items():
             pre_dated = sorted(
@@ -1121,6 +1125,7 @@ def run_full_system_backtest(
             "spark_range": spark_range,
             "sources": {
                 "moomoo_watchlist": len(wl_syms),
+                "injected_broad_pool": len(scr_syms) if broad_pool_fetcher is not None else 0,
                 "db_history": len(db_syms),
                 "seed_defaults": len(DEFAULT_UNIVERSE),
             },
