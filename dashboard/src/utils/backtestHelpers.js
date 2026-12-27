@@ -157,7 +157,7 @@ export function buildBacktestPayload(form = {}) {
       slippage_bps: slippageBps,
       default_quantity: defaultQtyRaw,
       starting_equity: startingEquity,
-      allow_fetch: Boolean(form.allow_fetch),
+      allow_fetch: engineMode === 'full_system' && dataProvider === 'yahoo' ? true : Boolean(form.allow_fetch),
       max_new_fetches: maxNewFetchesRaw,
     },
   };

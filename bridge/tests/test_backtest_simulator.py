@@ -730,3 +730,247 @@ def test_yahoo_screener_spark_429_and_db_symbols(tmp_path: Path):
     assert funnel["spark_returned"] == 0
     assert funnel["pool_size"] >= 4
     assert funnel["stage4_kline_selected"] == len(out["meta"]["symbols_scanned"])
+
+
+def test_kline_cache_force_refresh_bypasses_hit_falls_back_and_respects_budget(tmp_path: Path):
+    cache_db = tmp_path / "refresh_cache.sqlite"
+    seed_cache = BacktestKlineCache(cache_db_path=cache_db, allow_fetch=False)
+    seed_cache.store_bars(
+        "US.NVDA",
+        "5m",
+        [{"time": "2026-12-22 09:35:00", "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.5, "volume": 1000}],
+        "2026-12-22",
+        "2026-12-22",
+        is_complete=True,
+    )
+
+    # 1. force_refresh=True bypasses cache hit and returns fresh data
+    calls = []
+
+    def fresh_fetcher(sym, interval, s, e):
+        calls.append((sym, interval, s, e))
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                {"time": "2026-12-22 09:35:00", "open": 105.0, "high": 106.0, "low": 104.5, "close": 105.5, "volume": 2000}
+            ],
+        }
+
+    fresh_cache = BacktestKlineCache(
+        cache_db_path=cache_db,
+        fetcher=fresh_fetcher,
+        max_new_fetches=5,
+        allow_fetch=True,
+        force_refresh=True,
+    )
+    bars = fresh_cache.get_bars("US.NVDA", "5m", "2026-12-22", "2026-12-22")
+    assert len(calls) == 1
+    assert bars[0]["close"] == 105.5
+
+    # 2. force_refresh=True falls back to cached bars when fetcher fails
+    err_cache = BacktestKlineCache(
+        cache_db_path=cache_db,
+        fetcher=lambda *a: {"status": "ERROR", "candles": [], "is_complete": False, "error": "boom"},
+        max_new_fetches=5,
+        allow_fetch=True,
+        force_refresh=True,
+    )
+    bars_err = err_cache.get_bars("US.NVDA", "5m", "2026-12-22", "2026-12-22")
+    assert len(bars_err) == 1
+    assert bars_err[0]["close"] == 105.5
+
+    # 3. force_refresh=True with max_new_fetches=0 skips fetcher and returns cached bars
+    budget_calls = []
+
+    def should_not_call(*a):
+        budget_calls.append(a)
+        return {"status": "OK", "candles": [], "is_complete": True, "error": None}
+
+    capped_cache = BacktestKlineCache(
+        cache_db_path=cache_db,
+        fetcher=should_not_call,
+        max_new_fetches=0,
+        allow_fetch=True,
+        force_refresh=True,
+    )
+    bars_capped = capped_cache.get_bars("US.NVDA", "5m", "2026-12-22", "2026-12-22")
+    assert budget_calls == []
+    assert bars_capped[0]["close"] == 105.5
+
+    # 4. Non-boolean force_refresh MUST fail loudly with ValueError
+    for bad_val in ("false", "true", 1, 0, None):
+        try:
+            BacktestKlineCache(cache_db_path=cache_db, force_refresh=bad_val)
+            raise AssertionError(f"Expected ValueError for force_refresh={bad_val!r}")
+        except ValueError:
+            pass
+
+
+def test_store_kline_fetch_policy_yahoo_fresh_and_moomoo_off_on(tmp_path: Path):
+    from bridge.src.backtest_store import BacktestRunStore
+
+    source_db = tmp_path / "source.sqlite"
+    cache_db = tmp_path / "cache.sqlite"
+    runs_db = tmp_path / "runs.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
+
+    class FakeClient:
+        def get_cur_kline_with_sub(self, symbol, interval, num):
+            return {"status": "OK", "candles": []}
+
+        def get_history_kline(self, symbol, interval, num, start_date, end_date):
+            return {"status": "OK", "candles": [], "is_complete": True}
+
+        def get_kline_quota(self):
+            return {"status": "HEALTHY", "connected": True, "remain_quota": 100}
+
+    store = BacktestRunStore(
+        runs_db_path=runs_db,
+        source_db_path=source_db,
+        cache_db_path=cache_db,
+        client_provider=lambda: FakeClient(),
+        recover_stale=False,
+    )
+    try:
+        cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="orders", trading_mode="DAY", interval="5m")
+
+        # 1. Yahoo full_system forces allow_fetch=True and force_refresh=True in serialized params
+        with patch.object(store._executor, "submit") as mock_submit:
+            submitted_yahoo = store.submit_run(
+                cfg,
+                allow_fetch=False,
+                max_new_fetches=5,
+                engine_mode="full_system",
+                data_provider="yahoo",
+                symbols=["US.NVDA"],
+            )
+            assert submitted_yahoo["params"]["allow_fetch"] is True
+            assert submitted_yahoo["params"]["force_refresh"] is True
+            assert mock_submit.call_args.args[3] is True  # eff_allow_fetch forwarded to _execute_job
+
+        # 2. Moomoo OFF calls build_moomoo_subscribed_fetcher (never build_opend_fetcher)
+        conn = store._connect()
+        with conn:
+            conn.execute(
+                "INSERT INTO backtest_runs (run_id, status, params_json, caller, created_at) VALUES (?, 'PENDING', '{}', '', '2026-12-22T00:00:00Z')",
+                ("bt-test-off",),
+            )
+            conn.execute(
+                "INSERT INTO backtest_runs (run_id, status, params_json, caller, created_at) VALUES (?, 'PENDING', '{}', '', '2026-12-22T00:00:00Z')",
+                ("bt-test-on",),
+            )
+            conn.execute(
+                "INSERT INTO backtest_runs (run_id, status, params_json, caller, created_at) VALUES (?, 'PENDING', '{}', '', '2026-12-22T00:00:00Z')",
+                ("bt-test-yahoo",),
+            )
+        conn.close()
+
+        called = []
+        with patch("bridge.src.backtest_providers.build_moomoo_subscribed_fetcher") as mock_sub, \
+             patch("bridge.src.backtest_store.build_opend_fetcher") as mock_opend, \
+             patch("bridge.src.backtest_simulator.run_full_system_backtest") as mock_sim:
+            mock_sub.return_value = lambda *a: {"status": "OK", "candles": [], "is_complete": True}
+            mock_sim.side_effect = lambda src, cache, c, **kw: called.append(
+                ("moomoo_off", cache.allow_fetch, cache.force_refresh)
+            ) or {"summary": {}, "meta": {}}
+            store._execute_job(
+                "bt-test-off",
+                cfg,
+                allow_fetch=False,
+                max_new_fetches=5,
+                engine_mode="full_system",
+                data_provider="moomoo_subscribed",
+                symbols=["US.NVDA"],
+            )
+            assert mock_sub.called
+            assert not mock_opend.called
+            assert called == [("moomoo_off", True, False)]
+
+        # 3. Moomoo ON calls build_opend_fetcher (never build_moomoo_subscribed_fetcher)
+        called.clear()
+        with patch("bridge.src.backtest_providers.build_moomoo_subscribed_fetcher") as mock_sub, \
+             patch("bridge.src.backtest_store.build_opend_fetcher") as mock_opend, \
+             patch("bridge.src.backtest_simulator.run_full_system_backtest") as mock_sim:
+            mock_opend.return_value = lambda *a: {"status": "OK", "candles": [], "is_complete": True}
+            mock_sim.side_effect = lambda src, cache, c, **kw: called.append(
+                ("moomoo_on", cache.allow_fetch, cache.force_refresh)
+            ) or {"summary": {}, "meta": {}}
+            store._execute_job(
+                "bt-test-on",
+                cfg,
+                allow_fetch=True,
+                max_new_fetches=5,
+                engine_mode="full_system",
+                data_provider="moomoo_subscribed",
+                symbols=["US.NVDA"],
+            )
+            assert mock_opend.called
+            assert not mock_sub.called
+            assert called == [("moomoo_on", True, False)]
+
+        # 4. Yahoo _execute_job calls build_yahoo_fetcher with allow_fetch=True, force_refresh=True
+        called.clear()
+        with patch("bridge.src.backtest_providers.build_yahoo_fetcher") as mock_yahoo, \
+             patch("bridge.src.backtest_simulator.run_full_system_backtest") as mock_sim:
+            mock_yahoo.return_value = lambda *a: {"status": "OK", "candles": [], "is_complete": True}
+            mock_sim.side_effect = lambda src, cache, c, **kw: called.append(
+                ("yahoo_exec", cache.allow_fetch, cache.force_refresh)
+            ) or {"summary": {}, "meta": {}}
+            store._execute_job(
+                "bt-test-yahoo",
+                cfg,
+                allow_fetch=True,
+                max_new_fetches=5,
+                engine_mode="full_system",
+                data_provider="yahoo",
+                symbols=["US.NVDA"],
+            )
+            assert mock_yahoo.called
+            assert called == [("yahoo_exec", True, True)]
+    finally:
+        store.shutdown(wait=True, cancel_futures=False)
+
+
+def test_broad_l0_funnel_runs_for_moomoo_when_symbols_omitted(tmp_path: Path):
+    source_db = tmp_path / "moomoo_l0.sqlite"
+    cache_db = tmp_path / "moomoo_cache.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
+
+    spark_seen = []
+    kline_seen = []
+
+    def fake_spark(pool):
+        spark_seen.extend(pool)
+        return {
+            "US.AMD": [
+                {"date": "2026-12-19", "open": 120.0, "high": 125.0, "low": 119.0, "close": 124.0, "volume": 50000},
+                {"date": "2026-12-21", "open": 124.0, "high": 130.0, "low": 123.0, "close": 129.0, "volume": 120000},
+            ],
+            "US.PENNY": [
+                {"date": "2026-12-21", "open": 2.0, "high": 2.2, "low": 1.9, "close": 2.1, "volume": 500000},
+            ],
+        }
+
+    def fake_kline(sym, interval, s, e):
+        kline_seen.append(sym)
+        return {"status": "OK", "candles": [], "is_complete": False, "error": None}
+
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=fake_kline, max_new_fetches=5, allow_fetch=True)
+    cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="orders", trading_mode="DAY", interval="5m")
+    out = run_full_system_backtest(
+        source_db,
+        cache,
+        cfg,
+        data_provider="moomoo_subscribed",
+        broad_pool_fetcher=lambda: ["US.AMD", "US.PENNY"],
+        spark_fetcher=fake_spark,
+    )
+    assert "US.AMD" in spark_seen
+    assert "US.PENNY" in spark_seen
+    # Only L0 survivor enters L1 K-line fetch
+    assert kline_seen == ["US.AMD"]
+    assert out["meta"]["l0_funnel"] is not None
+    assert out["meta"]["l0_funnel"]["stage4_kline_selected"] == 1
+    assert out["meta"]["l0_funnel"]["fallback_used"] is False

@@ -340,11 +340,11 @@ def run_full_system_backtest(
     eff_max_price = float(screener_cfg["max_price"])
     win_start, win_cutoff = config.effective_window(effective_mode)
 
-    # 2-Stage Broad L0 Funnel when user omits explicit tickers on Yahoo provider
+    # 2-Stage Broad L0 Funnel when user omits explicit tickers (both Yahoo and Moomoo)
     l0_funnel: Optional[Dict[str, Any]] = None
     if symbols:
         universe = resolve_universe(symbols)
-    elif data_provider == "yahoo":
+    else:
         db_syms = load_historical_db_symbols(source_db_path, limit=100)
         scr_syms = broad_pool_fetcher() if broad_pool_fetcher is not None else fetch_yahoo_screener_symbols(count_per_screener=100)
         pool: List[str] = []
@@ -384,8 +384,6 @@ def run_full_system_backtest(
                 "seed_defaults": len(DEFAULT_UNIVERSE),
             },
         }
-    else:
-        universe = resolve_universe(None)
 
     news_fn = news_fetcher or fetch_point_in_time_news
     llm_fn = llm_caller or call_stateless_llm

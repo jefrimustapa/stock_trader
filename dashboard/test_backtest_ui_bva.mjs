@@ -177,4 +177,43 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   assert.equal(tooMany.payload, null);
 }
 
+// 8. K-line fetch policy payload BVA
+{
+  const yahooForced = buildBacktestPayload({
+    engine_mode: 'full_system',
+    data_provider: 'yahoo',
+    allow_fetch: false,
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+  });
+  assert.equal(yahooForced.error, null);
+  assert.equal(yahooForced.payload.allow_fetch, true);
+
+  const moomooOff = buildBacktestPayload({
+    engine_mode: 'full_system',
+    data_provider: 'moomoo_subscribed',
+    allow_fetch: false,
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+  });
+  assert.equal(moomooOff.error, null);
+  assert.equal(moomooOff.payload.allow_fetch, false);
+
+  const moomooOn = buildBacktestPayload({
+    engine_mode: 'full_system',
+    data_provider: 'moomoo_subscribed',
+    allow_fetch: true,
+    from_date: '2026-12-20',
+    to_date: '2026-12-24',
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+  });
+  assert.equal(moomooOn.error, null);
+  assert.equal(moomooOn.payload.allow_fetch, true);
+}
+
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');
