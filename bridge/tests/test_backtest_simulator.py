@@ -1366,39 +1366,92 @@ def test_live_parity_max_bp_max_rvol_min_volume_and_legacy_defaults(tmp_path: Pa
 
 
 def test_smarter_rule_based_sentiment_antichase_and_wick():
-    from bridge.src.backtest_simulator import _score_rule_based
+    from datetime import datetime
+    from bridge.src.backtest_simulator import _compute_pre_cutoff_indicators, _compute_rsi, _score_rule_based
 
     strong = {
         "trend_up": True,
+        "above_vwap": True,
+        "rsi_14": 58.0,
         "pct_change_pct": 1.2,
         "broke_prev_high": True,
         "body_bullish": True,
+        "higher_low": True,
         "rvol": 2.0,
         "ext_from_sma_slow_pct": 1.1,
         "upper_wick_ratio": 0.15,
     }
-    # 1. Strong breakout passes BUY
-    act, score, _ = _score_rule_based(strong, [], 0.0)
+    # 1. Strong breakout passes BUY with rich audit tags
+    act, score, reason = _score_rule_based(strong, [], 0.0)
     assert act == "BUY"
     assert score >= 0.65
+    assert "vwap+" in reason
+    assert "rsi58" in reason
+    assert "hl" in reason
 
-    # 2. Negative news vetoes BUY
-    act_neg, score_neg, reason_neg = _score_rule_based(strong, [{"title": "Company announces secondary offering"}], 0.0)
-    assert act_neg == "SKIP"
-    assert score_neg == 0.0
-    assert "offering" in reason_neg
+    # 2. Negative news vetoes BUY (including expanded lexicon)
+    for bad_title, expected_tok in [
+        ("Company announces secondary offering", "offering"),
+        ("DOJ issues subpoena to firm", "subpoena"),
+        ("Board announces guidance cut", "guidance cut"),
+        ("CFO resigned unexpectedly", "cfo resigned"),
+        ("Auto maker announces product recall", "product recall"),
+    ]:
+        act_neg, score_neg, reason_neg = _score_rule_based(strong, [{"title": bad_title}], 0.0)
+        assert act_neg == "SKIP", f"expected veto for {bad_title!r}"
+        assert score_neg == 0.0
+        assert expected_tok in reason_neg
 
     # 3. Word-boundary control: "sector" and "second" MUST NOT trigger "sec" veto
     act_wb, _, _ = _score_rule_based(strong, [{"title": "Strong sector rotation in second quarter"}], 0.0)
     assert act_wb == "BUY"
 
-    # 4. Positive news boosts borderline setup into BUY
-    border = {**strong, "broke_prev_high": False, "rvol": 1.3}  # 0.25 + 0.15 + 0.15 = 0.55 < 0.65
+    # 4. Positive news boosts borderline setup into BUY (including expanded positive lexicon)
+    border = {**strong, "above_vwap": None, "rsi_14": None, "broke_prev_high": False, "higher_low": False, "rvol": 1.3}  # 0.20+0.10+0.10 = 0.40 -> +0.15 = 0.55
+    border_near = {**strong, "above_vwap": None, "rsi_14": None, "broke_prev_high": True, "higher_low": True, "rvol": 1.3}  # 0.20+0.10+0.10+0.10+0.10 = 0.60 < 0.65
     assert _score_rule_based(border, [], 0.0)[0] == "SKIP"
-    assert _score_rule_based(border, [{"title": "Q4 earnings beat estimates"}], 0.0)[0] == "BUY"
+    assert _score_rule_based(border_near, [], 0.0)[0] == "SKIP"
+    for good_title in ("Q4 earnings beat estimates", "Firm signs strategic partnership", "Analyst raises outlook to outperform"):
+        assert _score_rule_based(border_near, [{"title": good_title}], 0.0)[0] == "BUY", f"expected BUY for {good_title!r}"
 
-    # 5. Anti-chase (> 3%) and upper-wick (> 0.55) block weak entries
-    chase = {**strong, "ext_from_sma_slow_pct": 4.5}
-    assert _score_rule_based(chase, [], 0.0)[0] == "SKIP"
-    wick = {**strong, "upper_wick_ratio": 0.70}
-    assert _score_rule_based(wick, [], 0.0)[0] == "SKIP"
+    # 5. Exact 0.65 IEEE-754 boundary (0.20 + 0.15 + 0.10 + 0.10 + 0.10 = 0.6499999999999999 unrounded)
+    exact_65 = {**strong, "rsi_14": None, "rvol": 1.0}
+    act_65, sc_65, _ = _score_rule_based(exact_65, [], 0.0)
+    assert act_65 == "BUY" and sc_65 == 0.65
+
+    # 6. Anti-chase (> 3%), upper-wick (> 0.55), isolated below VWAP, overbought/weak RSI
+    assert _score_rule_based({**strong, "ext_from_sma_slow_pct": 4.5, "rsi_14": 78.0}, [], 0.0)[0] == "SKIP"
+    assert _score_rule_based({**strong, "upper_wick_ratio": 0.70, "above_vwap": False}, [], 0.0)[0] == "SKIP"
+    _, s_vwap_neg, r_vwap_neg = _score_rule_based({**strong, "above_vwap": False}, [], 0.0)
+    assert "vwap-" in r_vwap_neg and s_vwap_neg < score
+    _, s_ob, r_ob = _score_rule_based({**strong, "rsi_14": 80.0}, [], 0.0)
+    assert "rsi_ob" in r_ob and s_ob < score
+    _, s_wk, r_wk = _score_rule_based({**strong, "rsi_14": 32.0}, [], 0.0)
+    assert "rsi_wk" in r_wk and s_wk < score
+    # bool / NaN / explicit None must be safely treated as neutral (no crash)
+    assert _score_rule_based({**strong, "rsi_14": True}, [], 0.0)[0] == "BUY"
+    assert _score_rule_based({**strong, "rsi_14": float("nan")}, [], 0.0)[0] == "BUY"
+    assert _score_rule_based({**strong, "pct_change_pct": None, "rvol": None, "ext_from_sma_slow_pct": None, "upper_wick_ratio": None}, [], 0.0)[0] == "BUY"
+
+    # 7. _compute_rsi BVA (< 15, exact 15, Wilder len >= 16, flat, all gains, all losses, invalid period, bool/NaN/Overflow)
+    assert _compute_rsi([100.0] * 14, 14) is None
+    assert _compute_rsi([100.0] * 15, 14) == 50.0
+    assert _compute_rsi([100.0 + i for i in range(15)], 14) == 100.0
+    assert _compute_rsi([100.0 - i for i in range(15)], 14) == 0.0
+    wilder_rsi = _compute_rsi([100.0 + i * 0.5 + (0.4 if i % 2 == 0 else -0.2) for i in range(20)], 14)
+    assert wilder_rsi is not None and 50.0 < wilder_rsi < 100.0
+    assert _compute_rsi([100.0] * 20, 0) is None
+    assert _compute_rsi([100.0] * 10 + [True, float("nan"), float("inf"), 10**400] + [101.0] * 4, 14) is None
+
+    # 7. _compute_pre_cutoff_indicators VWAP daily vs intraday + higher_low invalid prev low guard
+    t0 = datetime(2026, 12, 22, 10, 0)
+    t1 = datetime(2026, 12, 22, 10, 15)
+    b0_bad = {"open": 100.0, "high": 101.0, "low": 0.0, "close": 100.5, "volume": 1000}
+    b0_nan = {"open": 100.0, "high": float("nan"), "low": 99.0, "close": 100.0, "volume": 1000}
+    b1 = {"open": 100.5, "high": 103.0, "low": 100.2, "close": 102.5, "volume": 2000}
+    ind_bad_low = _compute_pre_cutoff_indicators([(t0, b0_bad), (t1, b1)], b1, is_daily=False)
+    assert ind_bad_low["higher_low"] is False  # invalid 0.0 prev low MUST NOT award higher_low
+    ind_daily = _compute_pre_cutoff_indicators([(t0, b0_nan), (t1, b1)], b1, is_daily=True)
+    assert ind_daily["vwap"] is None and ind_daily["above_vwap"] is None
+    ind_nan_vwap = _compute_pre_cutoff_indicators([(t0, b0_nan), (t1, b1)], b1, is_daily=False)
+    assert ind_nan_vwap["vwap"] is not None and ind_nan_vwap["above_vwap"] is True

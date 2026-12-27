@@ -60,13 +60,43 @@ DEFAULT_UNIVERSE = [
 
 
 _NEG_NEWS_RE = re.compile(
-    r"\b(?:offering|dilution|lawsuit|sec|downgrade|miss|cut guidance|halt|bankruptcy|fraud|investigation)\b",
+    r"\b(?:offering|dilution|lawsuit|sec|downgrade|miss|cut guidance|guidance cut|halt|bankrupt\w*|fraud|investigation|restatement|subpoena|(?:product|safety|vehicle|fda)\s+recall|cfo resign\w*)\b",
     re.IGNORECASE,
 )
 _POS_NEWS_RE = re.compile(
-    r"\b(?:beat|upgrade|raise guidance|contract|approval|buyback|surge|record revenue)\b",
+    r"\b(?:beat|upgrade|raise guidance|raises outlook|contract|approval|buyback|surge|record revenue|record profit|partnership|acquisition|bullish|outperform)\b",
     re.IGNORECASE,
 )
+
+
+def _is_valid_num(val: Any) -> bool:
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
+
+
+def _compute_rsi(closes: List[Any], period: int = 14) -> Optional[float]:
+    """Compute Wilder-smoothed RSI from finite non-bool closes; None when len < period + 1."""
+    if period <= 0:
+        return None
+    valid = [float(c) for c in closes if _is_valid_num(c)]
+    if len(valid) < period + 1:
+        return None
+    deltas = [valid[i] - valid[i - 1] for i in range(1, len(valid))]
+    gains = [max(0.0, d) for d in deltas]
+    losses = [max(0.0, -d) for d in deltas]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for i in range(period, len(deltas)):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+    if avg_loss == 0.0:
+        return 100.0 if avg_gain > 0.0 else 50.0
+    rs = avg_gain / avg_loss
+    return round(100.0 - (100.0 / (1.0 + rs)), 2)
 
 
 def _safe_cfg_float(raw: Any, default: Optional[float], *, min_val: float = 0.0) -> Optional[float]:
@@ -312,10 +342,12 @@ def _iter_weekdays(from_date: str, to_date: str) -> List[str]:
 def _compute_pre_cutoff_indicators(
     pre_bars: List[Tuple[datetime, Dict[str, Any]]],
     entry_bar: Dict[str, Any],
+    *,
+    is_daily: bool = False,
 ) -> Dict[str, Any]:
-    """Compute strictly point-in-time momentum/volume/candle-quality indicators from bars <= cutoff."""
-    closes = [float(b["close"]) for _, b in pre_bars if b.get("close") is not None]
-    vols = [float(b.get("volume") or 0) for _, b in pre_bars]
+    """Compute strictly point-in-time momentum/volume/VWAP/RSI/candle indicators from bars <= cutoff."""
+    closes = [float(b["close"]) for _, b in pre_bars if _is_valid_num(b.get("close"))]
+    vols = [float(b["volume"]) if _is_valid_num(b.get("volume")) and float(b["volume"]) >= 0 else 0.0 for _, b in pre_bars]
     entry_price = float(entry_bar["close"])
     entry_open = float(entry_bar.get("open", entry_price) or entry_price)
     entry_high = float(entry_bar.get("high", max(entry_open, entry_price)) or max(entry_open, entry_price))
@@ -333,6 +365,32 @@ def _compute_pre_cutoff_indicators(
     upper_wick_ratio = max(0.0, (entry_high - max(entry_open, entry_price)) / bar_range)
     broke_prev_high = len(pre_bars) >= 2 and entry_price > float(pre_bars[-2][1].get("high") or entry_price)
     body_bullish = entry_price >= entry_open
+
+    # Higher-low check strictly requires a valid finite positive previous bar low.
+    higher_low = False
+    if len(pre_bars) >= 2:
+        prev_low_raw = pre_bars[-2][1].get("low")
+        if _is_valid_num(prev_low_raw) and float(prev_low_raw) > 0:
+            higher_low = entry_low >= float(prev_low_raw)
+
+    # Intraday VWAP (daily mode stays neutral None).
+    vwap: Optional[float] = None
+    above_vwap: Optional[bool] = None
+    if not is_daily:
+        pv_sum = 0.0
+        v_sum = 0.0
+        for _, b in pre_bars:
+            bh, bl, bc, bv = b.get("high"), b.get("low"), b.get("close"), b.get("volume")
+            if _is_valid_num(bh) and _is_valid_num(bl) and _is_valid_num(bc) and _is_valid_num(bv) and float(bv) >= 0:
+                typical = (float(bh) + float(bl) + float(bc)) / 3.0
+                pv_sum += typical * float(bv)
+                v_sum += float(bv)
+        if v_sum > 0:
+            vwap = round(pv_sum / v_sum, 4)
+            above_vwap = entry_price >= vwap
+
+    rsi_14 = _compute_rsi(closes, 14)
+
     return {
         "price": round(entry_price, 4),
         "pct_change_pct": round(pct_change, 2),
@@ -340,6 +398,10 @@ def _compute_pre_cutoff_indicators(
         "sma_fast": round(sma_fast, 4),
         "sma_slow": round(sma_slow, 4),
         "trend_up": trend_up,
+        "vwap": vwap,
+        "above_vwap": above_vwap,
+        "rsi_14": rsi_14,
+        "higher_low": higher_low,
         "ext_from_sma_slow_pct": round(ext_from_sma_slow_pct, 2),
         "upper_wick_ratio": round(upper_wick_ratio, 3),
         "broke_prev_high": broke_prev_high,
@@ -353,7 +415,7 @@ def _score_rule_based(
     news_items: Optional[List[Dict[str, Any]]] = None,
     min_rvol: float = 0.0,
 ) -> Tuple[str, float, str]:
-    """Multi-factor L1-L3 scorer using sentiment regex, anti-chase, rejection wick, and breakout."""
+    """Multi-factor L1-L3 scorer (VWAP, RSI-14, higher-low, breakout, RVOL, sentiment, anti-chase, wick)."""
     reasons: List[str] = []
     pos_hit = False
     for item in (news_items or []):
@@ -370,34 +432,57 @@ def _score_rule_based(
 
     score = 0.0
     if indicators.get("trend_up"):
-        score += 0.25
+        score += 0.20
         reasons.append("trend_up")
-    if float(indicators.get("pct_change_pct", 0.0)) >= 0.3:
+    above_vwap = indicators.get("above_vwap")
+    if above_vwap is True:
         score += 0.15
-        reasons.append(f"mom+{indicators['pct_change_pct']}%")
+        reasons.append("vwap+")
+    elif above_vwap is False:
+        score -= 0.15
+        reasons.append("vwap-")
+    raw_rsi = indicators.get("rsi_14")
+    if _is_valid_num(raw_rsi):
+        rsi = float(raw_rsi)
+        if 50.0 <= rsi <= 70.0:
+            score += 0.15
+            reasons.append(f"rsi{int(round(rsi))}")
+        elif rsi > 75.0:
+            score -= 0.20
+            reasons.append(f"rsi_ob({rsi:.0f})")
+        elif rsi < 40.0:
+            score -= 0.15
+            reasons.append(f"rsi_wk({rsi:.0f})")
+    pct_chg = float(indicators["pct_change_pct"]) if _is_valid_num(indicators.get("pct_change_pct")) else 0.0
+    if pct_chg >= 0.3:
+        score += 0.10
+        reasons.append(f"mom+{pct_chg}%")
     if indicators.get("broke_prev_high") and indicators.get("body_bullish"):
-        score += 0.15
-        reasons.append("breakout")
-    rvol = float(indicators.get("rvol", 0.0))
+        score += 0.10
+        reasons.append("brk")
+    if indicators.get("higher_low"):
+        score += 0.10
+        reasons.append("hl")
+    rvol = float(indicators["rvol"]) if _is_valid_num(indicators.get("rvol")) else 0.0
     if rvol >= max(1.8, min_rvol):
-        score += 0.25
+        score += 0.20
         reasons.append(f"rvol{rvol}x++")
     elif rvol >= max(1.2, min_rvol):
-        score += 0.15
+        score += 0.10
         reasons.append(f"rvol{rvol}x")
     if pos_hit:
         score += 0.15
         reasons.append("pos_news")
-    ext_pct = float(indicators.get("ext_from_sma_slow_pct", 0.0))
+    ext_pct = float(indicators["ext_from_sma_slow_pct"]) if _is_valid_num(indicators.get("ext_from_sma_slow_pct")) else 0.0
     if ext_pct > 3.0:
         score -= 0.25
         reasons.append(f"chase({ext_pct:.1f}%)")
-    wick = float(indicators.get("upper_wick_ratio", 0.0))
+    wick = float(indicators["upper_wick_ratio"]) if _is_valid_num(indicators.get("upper_wick_ratio")) else 0.0
     if wick > 0.55:
         score -= 0.20
         reasons.append(f"wick({wick:.2f})")
 
-    score = max(0.0, min(1.0, score))
+    score = round(max(0.0, min(1.0, score)), 4)
     if score >= 0.65:
         return "BUY", round(score, 2), f"Rule pass ({', '.join(reasons)})"
     return "SKIP", round(score, 2), f"Score {score:.2f} < 0.65 ({', '.join(reasons) or 'weak setup'})"
@@ -709,7 +794,7 @@ def run_full_system_backtest(
                     continue
 
                 entry_dt_ny, entry_bar = pre_bars[-1]
-                indicators = _compute_pre_cutoff_indicators(pre_bars, entry_bar)
+                indicators = _compute_pre_cutoff_indicators(pre_bars, entry_bar, is_daily=True)
                 price = indicators["price"]
 
                 if price < eff_min_price:
@@ -928,7 +1013,7 @@ def run_full_system_backtest(
                         if elapsed_s < cooldown_minutes * 60:
                             continue
 
-                    indicators = _compute_pre_cutoff_indicators(pre_bars, bar)
+                    indicators = _compute_pre_cutoff_indicators(pre_bars, bar, is_daily=False)
                     price = indicators["price"]
                     if price < eff_min_price:
                         _emit_skip(ny_date, sym, "L0/RULE4", f"Price ${price:.2f} < min ${eff_min_price:.2f}", t_iso, dedup_key="PRICE_LOW")
