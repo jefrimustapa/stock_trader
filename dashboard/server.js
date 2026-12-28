@@ -2411,6 +2411,13 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
             closedTodayPositions.reduce((sum, p) => sum + (Number(p.pl_val) || 0), 0).toFixed(2)
         );
 
+        const coercePositivePrice = (val) => {
+            if (typeof val !== 'number' && typeof val !== 'string') return null;
+            if (typeof val === 'string' && val.trim() === '') return null;
+            const num = Number(val);
+            return Number.isFinite(num) && num > 0 ? num : null;
+        };
+
         const positions = activePositionsList.map(p => {
             const rawQty = Number(p.qty) || 0;
             const side = rawQty < 0 ? 'SHORT' : 'LONG';
@@ -2449,6 +2456,9 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
             totalTodayUnrealizedPl += todayPlVal;
             totalEstimatedFees += estimatedFees;
 
+            const slPrice = coercePositivePrice(p.stop_loss_price);
+            const tpPrice = coercePositivePrice(p.take_profit_price);
+
             return {
                 position_id: p.position_id,
                 symbol: p.code,
@@ -2460,6 +2470,10 @@ function calculateMoomooRoundtripFees(boughtPrice, currentPrice, qty, usdMyrRate
                 can_sell_qty: p.can_sell_qty !== undefined ? p.can_sell_qty : rawQty,
                 bought_price: costPrice,
                 current_price: currentPrice,
+                stop_loss_price: slPrice,
+                take_profit_price: tpPrice,
+                tp1_hit: p.tp1_hit === true,
+                trading_mode: p.trading_mode || null,
                 total_cost: totalCost,
                 market_value: marketValue,
                 unrealized_pl: plVal,

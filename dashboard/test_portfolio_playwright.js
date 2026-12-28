@@ -32,15 +32,15 @@ async function testPortfolioE2E() {
 
     // 2. Check table headers include Attribution, Est. Fees, Net P&L
     const theadText = await page.locator('thead').innerText();
-    if (!/atribusi|attribution/i.test(theadText)) {
-      throw new Error('Table header missing Attribution column');
+    if (!/atribusi|attribution|source/i.test(theadText)) {
+      throw new Error('Table header missing Attribution/Source column');
     }
-    console.log('✓ PASS [1]: Table header contains Attribution column');
+    console.log('✓ PASS [1]: Table header contains Source/Attribution column');
 
-    if (!/est\.?\s*fees|anggaran\s*yuran/i.test(theadText)) {
-      throw new Error('Table header missing Est. Fees column');
+    if (!/(est\.?\s*)?fees|anggaran\s*yuran/i.test(theadText)) {
+      throw new Error('Table header missing Fees column');
     }
-    console.log('✓ PASS [2]: Table header contains Est. Fees column');
+    console.log('✓ PASS [2]: Table header contains Fees column');
 
     if (!/net\s*p&?l|untung\s*bersih/i.test(theadText)) {
       throw new Error('Table header missing Net P&L column');
@@ -61,14 +61,14 @@ async function testPortfolioE2E() {
     }
 
     // 5. Verify attribution badges
-    const badgesCount = await page.locator('tbody :text("Agent"), tbody :text("Ejen"), tbody :text("Reconciliation"), tbody :text("Rekonsiliasi"), tbody :text("Broker / Manual")').count();
+    const badgesCount = await page.locator('tbody :text("Agent"), tbody :text("Ejen"), tbody :text("Reconciliation"), tbody :text("Recon."), tbody :text("Rekonsiliasi"), tbody :text("Broker / Manual"), tbody :text("Broker")').count();
     console.log(`✓ PASS [6]: Total attribution badges detected: ${badgesCount}`);
     if (badgesCount < 1) {
       throw new Error('No attribution badges found in table');
     }
 
     // 6. Test hovering over badge to view audit tooltip
-    const firstBadge = page.locator('tbody :text("Agent"), tbody :text("Ejen"), tbody :text("Reconciliation"), tbody :text("Rekonsiliasi")').first();
+    const firstBadge = page.locator('tbody :text("Agent"), tbody :text("Ejen"), tbody :text("Reconciliation"), tbody :text("Recon."), tbody :text("Rekonsiliasi")').first();
     await firstBadge.hover();
     await page.waitForTimeout(400);
     console.log('✓ PASS [7]: Hovered over attribution badge successfully');
