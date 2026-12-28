@@ -1,7 +1,7 @@
 import json
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -310,8 +310,39 @@ def trigger_kill_switch(caller: str = Depends(authenticate_request)):
     return result
 
 
+def _coerce_positive_price(val: Any) -> Optional[float]:
+    """Coerce a price field to a finite positive float, or None."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num <= 0:
+        return None
+    return num
+
+
+def _parse_utc_timestamp(val: Any) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime, or None."""
+    if not val or not isinstance(val, str):
+        return None
+    raw = val.strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _build_positions_response(caller: str, force_refresh: bool = False):
-    """Returns open positions with honest gateway connection status and transaction attribution."""
+    """Returns open positions with honest gateway connection status, attribution, and TP1/SL targets."""
     client = get_moomoo_client()
     raw_positions = client.query_positions(force_refresh=force_refresh)
     opend_status = client.get_connection_status()
@@ -320,12 +351,28 @@ def _build_positions_response(caller: str, force_refresh: bool = False):
     from ..agent_pipeline import get_agent_pipeline
     pipeline = get_agent_pipeline()
 
+    include_broker_import = BridgeConfig.get_exit_sentinel_include_broker_import()
     enriched_positions = []
     with pipeline._get_connection() as conn:
         for p in raw_positions:
             pos_dict = dict(p)
             code = str(pos_dict.get("code", "")).strip()
             clean_sym = code.split(".")[-1] if "." in code else code
+            raw_qty_val = pos_dict.get("qty")
+            if raw_qty_val is None or isinstance(raw_qty_val, bool):
+                raw_qty = 0.0
+            else:
+                try:
+                    raw_qty = float(raw_qty_val)
+                    if not math.isfinite(raw_qty):
+                        raw_qty = 0.0
+                except (TypeError, ValueError):
+                    raw_qty = 0.0
+            is_short = raw_qty < 0 or str(pos_dict.get("side") or "").strip().upper() == "SHORT"
+            entry_side = "SELL" if is_short else "BUY"
+            exit_side = "BUY" if is_short else "SELL"
+            pos_side = "SHORT" if is_short else "LONG"
+
             order_row = conn.execute("""
                 SELECT order_id, cycle_id, source, trading_mode, created_at
                 FROM paper_orders
@@ -345,6 +392,119 @@ def _build_positions_response(caller: str, force_refresh: bool = False):
                 pos_dict["cycle_id"] = None
                 pos_dict["trading_mode"] = None
                 pos_dict["attribution_date"] = None
+
+            entry_row = conn.execute("""
+                SELECT id, quantity, stop_loss_price, take_profit_price, trading_mode, source, created_at
+                FROM paper_orders
+                WHERE (symbol = ? OR symbol = ?)
+                  AND order_side = ?
+                  AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                  AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                  AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED', 'FAILED')
+                ORDER BY CASE WHEN status = 'FILLED' THEN 0 ELSE 1 END, id DESC LIMIT 1
+            """, (code, clean_sym, entry_side)).fetchone()
+
+            if (
+                entry_row
+                and not include_broker_import
+                and str(entry_row["source"] or "").strip().upper() == "BROKER_IMPORT"
+            ):
+                entry_row = None
+
+            if entry_row:
+                closing_row = conn.execute("""
+                    SELECT id FROM paper_orders
+                    WHERE (symbol = ? OR symbol = ?)
+                      AND order_side = ?
+                      AND id > ?
+                      AND status = 'FILLED'
+                      AND (
+                        (COALESCE(source, '') LIKE 'EXIT_SENTINEL%' AND COALESCE(source, '') != 'EXIT_SENTINEL_TP1')
+                        OR COALESCE(source, '') IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                      )
+                    LIMIT 1
+                """, (code, clean_sym, exit_side, entry_row["id"])).fetchone()
+                if closing_row:
+                    entry_row = None
+                else:
+                    last_close = conn.execute("""
+                        SELECT COALESCE(MAX(id), 0) AS max_id
+                        FROM paper_orders
+                        WHERE (symbol = ? OR symbol = ?)
+                          AND order_side = ?
+                          AND id < ?
+                          AND status = 'FILLED'
+                          AND (
+                            (COALESCE(source, '') LIKE 'EXIT_SENTINEL%' AND COALESCE(source, '') != 'EXIT_SENTINEL_TP1')
+                            OR COALESCE(source, '') IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                          )
+                    """, (code, clean_sym, exit_side, entry_row["id"])).fetchone()
+                    leg_start_id = int(last_close["max_id"] or 0) if last_close else 0
+                    first_entry = conn.execute("""
+                        SELECT COALESCE(MIN(id), 0) AS min_id
+                        FROM paper_orders
+                        WHERE (symbol = ? OR symbol = ?)
+                          AND order_side = ?
+                          AND id > ?
+                          AND status = 'FILLED'
+                          AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                          AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                    """, (code, clean_sym, entry_side, leg_start_id)).fetchone()
+                    first_entry_id = int(first_entry["min_id"] or 0) if first_entry else 0
+                    if first_entry_id > 0:
+                        leg_totals = conn.execute("""
+                            SELECT
+                                COALESCE(SUM(CASE WHEN order_side = ? THEN COALESCE(quantity, 0) ELSE 0 END), 0) AS entered_qty,
+                                COALESCE(SUM(CASE WHEN order_side = ? AND id > ? THEN COALESCE(quantity, 0) ELSE 0 END), 0) AS exited_qty
+                            FROM paper_orders
+                            WHERE (symbol = ? OR symbol = ?)
+                              AND id >= ?
+                              AND status = 'FILLED'
+                        """, (entry_side, exit_side, first_entry_id, code, clean_sym, first_entry_id)).fetchone()
+                        entered_qty = int(leg_totals["entered_qty"] or 0) if leg_totals else 0
+                        exited_qty = int(leg_totals["exited_qty"] or 0) if leg_totals else 0
+                        if entered_qty > 0 and exited_qty >= entered_qty:
+                            entry_row = None
+
+            sl_price = _coerce_positive_price(entry_row["stop_loss_price"]) if entry_row else None
+            tp_price = _coerce_positive_price(entry_row["take_profit_price"]) if entry_row else None
+            tp1_hit = False
+
+            if entry_row:
+                if entry_row["trading_mode"]:
+                    pos_dict["trading_mode"] = entry_row["trading_mode"]
+
+                tp1_order_row = conn.execute("""
+                    SELECT id FROM paper_orders
+                    WHERE (symbol = ? OR symbol = ?)
+                      AND order_side = ?
+                      AND id > ?
+                      AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
+                      AND status = 'FILLED'
+                    LIMIT 1
+                """, (code, clean_sym, exit_side, entry_row["id"])).fetchone()
+
+                if tp1_order_row:
+                    tp1_hit = True
+                else:
+                    wm_rows = conn.execute("""
+                        SELECT updated_at FROM exit_sentinel_watermarks
+                        WHERE (symbol = ? OR symbol = ?)
+                          AND position_side = ?
+                          AND phase = 'POST_TP1'
+                        ORDER BY updated_at DESC
+                    """, (code, clean_sym, pos_side)).fetchall()
+                    entry_dt = _parse_utc_timestamp(entry_row["created_at"])
+                    if entry_dt is not None:
+                        for wm_row in wm_rows:
+                            wm_dt = _parse_utc_timestamp(wm_row["updated_at"])
+                            if wm_dt is not None and wm_dt >= entry_dt:
+                                tp1_hit = True
+                                break
+
+            pos_dict["stop_loss_price"] = sl_price
+            pos_dict["take_profit_price"] = tp_price
+            pos_dict["tp1_hit"] = tp1_hit
             enriched_positions.append(pos_dict)
 
     return {

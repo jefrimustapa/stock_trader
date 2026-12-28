@@ -76,6 +76,22 @@ export function isShortPosition(position) {
   return String(position.side || '').toUpperCase() === 'SHORT' || safeNumber(position.qty, 0) < 0;
 }
 
+export function computeTargetDistancePct(currentPrice, targetPrice, isShort = false) {
+  if (!isValidNumber(currentPrice) || !isValidNumber(targetPrice)) {
+    return null;
+  }
+  const current = Number(currentPrice);
+  const target = Number(targetPrice);
+  if (current <= 0 || target <= 0) {
+    return null;
+  }
+  const pct = isShort
+    ? ((current - target) / current) * 100
+    : ((target - current) / current) * 100;
+  const rounded = Number(pct.toFixed(1));
+  return Math.abs(rounded) < 0.05 ? 0 : rounded;
+}
+
 export function computeGrossExposure(positions = []) {
   if (!Array.isArray(positions)) return 0;
   const total = positions.reduce((sum, pos) => {
@@ -263,6 +279,8 @@ export function activePositionsToCsv(positions = [], grossExposure = 0) {
     'Qty',
     'Buy Price',
     'Current Market Price (Live)',
+    'TP1 ($)',
+    'SL ($)',
     'Total Cost ($)',
     'Market Value ($)',
     'Weight (%)',
@@ -298,6 +316,13 @@ export function activePositionsToCsv(positions = [], grossExposure = 0) {
       ? 'Broker / Manual'
       : 'Reconciliation';
 
+    const tp1Val = isValidNumber(pos.take_profit_price) && Number(pos.take_profit_price) > 0
+      ? Number(pos.take_profit_price).toFixed(3)
+      : '-';
+    const slVal = isValidNumber(pos.stop_loss_price) && Number(pos.stop_loss_price) > 0
+      ? Number(pos.stop_loss_price).toFixed(3)
+      : '-';
+
     return [
       pos.symbol || '',
       pos.stock_name || '',
@@ -306,6 +331,8 @@ export function activePositionsToCsv(positions = [], grossExposure = 0) {
       absQty,
       safeNumber(pos.bought_price, 0).toFixed(3),
       safeNumber(pos.current_price, 0).toFixed(3),
+      tp1Val,
+      slVal,
       totalCost.toFixed(2),
       marketValue.toFixed(2),
       allocPct.toFixed(1),
