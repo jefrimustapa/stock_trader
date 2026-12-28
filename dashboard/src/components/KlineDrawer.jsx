@@ -24,9 +24,10 @@ import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import FullscreenIcon from '@mui/icons-material/Fullscreen';
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
 import axios from 'axios';
-import { createChart, ColorType, CandlestickSeries, HistogramSeries, CrosshairMode, LineStyle } from 'lightweight-charts';
+import { createChart, createSeriesMarkers, ColorType, CandlestickSeries, HistogramSeries, CrosshairMode, LineStyle } from 'lightweight-charts';
 import { getMoomooTokens, sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
+import { buildTradeMarkers, parseNyTimestampToUnix } from '../utils/klineTradeMarkers';
 import SegmentedTabs from './SegmentedTabs';
 
 function formatVol(val) {
@@ -59,9 +60,16 @@ export function KlineDrawer({ open, onClose, stock }) {
   const [isMaximized, setIsMaximized] = useState(false);
   const [zoomMode, setZoomMode] = useState('40');
   const [visibleCandleCount, setVisibleCandleCount] = useState(40);
+  const [filledOrders, setFilledOrders] = useState([]);
+  const [showTrades, setShowTrades] = useState(true);
+  const [tradeMarkerMeta, setTradeMarkerMeta] = useState({ matchedCount: 0, outOfRangeCount: 0 });
 
   const chartContainerRef = useRef(null);
   const chartInstanceRef = useRef(null);
+  const seriesMarkersRef = useRef(null);
+  const formattedCandlesRef = useRef([]);
+  const ordersReqIdRef = useRef(0);
+  const markersDataRef = useRef({ markers: [], byCandleTime: new Map() });
   const activeSubRef = useRef({ symbol: null, interval: null });
   const programmaticModeRef = useRef('40');
 
@@ -181,6 +189,45 @@ export function KlineDrawer({ open, onClose, stock }) {
       setLoading(false);
     }
   };
+
+  const fetchFilledOrders = async (sym) => {
+    const reqId = ++ordersReqIdRef.current;
+    if (!sym) {
+      setFilledOrders([]);
+      return;
+    }
+    try {
+      const params = new URLSearchParams({
+        symbol: sym,
+        status: 'FILLED',
+        limit: '500',
+      });
+      const res = await apiFetch(`/api/agents/orders?${params.toString()}`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (ordersReqIdRef.current !== reqId) return;
+      const list = Array.isArray(data?.orders) ? data.orders : [];
+      setFilledOrders(list);
+    } catch (err) {
+      if (ordersReqIdRef.current !== reqId) return;
+      console.warn(`[KlineDrawer] Failed to fetch filled orders for ${sym}:`, err.message);
+      setFilledOrders([]);
+    }
+  };
+
+  useEffect(() => {
+    if (open && symbol) {
+      setFilledOrders([]);
+      setTradeMarkerMeta({ matchedCount: 0, outOfRangeCount: 0 });
+      fetchFilledOrders(symbol);
+    } else if (!open) {
+      ordersReqIdRef.current += 1;
+      setFilledOrders([]);
+      setTradeMarkerMeta({ matchedCount: 0, outOfRangeCount: 0 });
+    }
+  }, [open, symbol]);
 
   useEffect(() => {
     if (open && symbol) {
@@ -392,7 +439,9 @@ export function KlineDrawer({ open, onClose, stock }) {
         if (interval === 'day' && timeVal.includes(' ')) {
           timeVal = timeVal.split(' ')[0];
         } else if (interval !== 'day' && timeVal.includes(' ')) {
-          timeVal = Math.floor(new Date(timeVal).getTime() / 1000);
+          const parsedUnix = parseNyTimestampToUnix(timeVal);
+          if (parsedUnix === null) continue;
+          timeVal = parsedUnix;
         }
       }
       const timeKey = String(timeVal);
@@ -417,6 +466,28 @@ export function KlineDrawer({ open, onClose, stock }) {
 
     candleSeries.setData(formattedCandles);
     volumeSeries.setData(formattedVolumes);
+    formattedCandlesRef.current = formattedCandles;
+
+    // Initialize series markers plugin; marker data syncs in dedicated effect
+    // so async order fetches never tear down the chart or reset user zoom.
+    const tokensBuy = tokens.success.main;
+    const tokensSell = tokens.error.main;
+    const initialMarkers = buildTradeMarkers(
+      formattedCandles,
+      filledOrders,
+      symbol,
+      interval,
+      { buyColor: tokensBuy, sellColor: tokensSell }
+    );
+    markersDataRef.current = initialMarkers;
+    setTradeMarkerMeta({
+      matchedCount: initialMarkers.matchedCount,
+      outOfRangeCount: initialMarkers.outOfRangeCount,
+    });
+    seriesMarkersRef.current = createSeriesMarkers(
+      candleSeries,
+      showTrades ? initialMarkers.markers : []
+    );
 
     // Initial comfortable zoom showing the latest 40 candles (or natural spacing if < 10 candles)
     const totalBars = formattedCandles.length;
@@ -471,6 +542,7 @@ export function KlineDrawer({ open, onClose, stock }) {
       const vol = param.seriesData.get(volumeSeries);
       if (candle) {
         const isUp = Number(candle.close) >= Number(candle.open);
+        const candleTrades = markersDataRef.current.byCandleTime.get(String(param.time)) || [];
         setHoverOhlc({
           open: Number(candle.open),
           high: Number(candle.high),
@@ -478,6 +550,7 @@ export function KlineDrawer({ open, onClose, stock }) {
           close: Number(candle.close),
           volume: vol?.value || 0,
           color: isUp ? tokens.success.main : tokens.error.main,
+          trades: candleTrades,
           timeStr: typeof param.time === 'number'
             ? new Date(param.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             : String(param.time).replace(/\s*00:00:00$/, ''),
@@ -503,13 +576,42 @@ export function KlineDrawer({ open, onClose, stock }) {
 
     return () => {
       resizeObserver.disconnect();
+      formattedCandlesRef.current = [];
+      if (seriesMarkersRef.current) {
+        seriesMarkersRef.current.detach();
+        seriesMarkersRef.current = null;
+      }
       if (chartInstanceRef.current) {
         chartInstanceRef.current.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
         chartInstanceRef.current.remove();
         chartInstanceRef.current = null;
       }
     };
-  }, [open, loading, klineData, isDark, interval, isSmallHeight, isMobileLandscape, isMobilePortrait]);
+  }, [open, loading, klineData, isDark, interval, isSmallHeight, isMobileLandscape, isMobilePortrait, symbol]);
+
+  // Sync BUY/SELL markers when orders load or toggle changes without recreating the chart
+  useEffect(() => {
+    if (!seriesMarkersRef.current || formattedCandlesRef.current.length === 0) return;
+    const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
+    const markerResult = buildTradeMarkers(
+      formattedCandlesRef.current,
+      filledOrders,
+      symbol,
+      interval,
+      {
+        buyColor: tokens.success.main,
+        sellColor: tokens.error.main,
+      }
+    );
+    markersDataRef.current = markerResult;
+    setTradeMarkerMeta({
+      matchedCount: markerResult.matchedCount,
+      outOfRangeCount: markerResult.outOfRangeCount,
+    });
+    seriesMarkersRef.current.setMarkers(
+      showTrades ? markerResult.markers : []
+    );
+  }, [filledOrders, showTrades, symbol, interval, isDark]);
 
   const isHealthy = !loading && klineData?.status === 'HEALTHY' && Array.isArray(klineData.candles) && klineData.candles.length > 0;
   const isOtc = !loading && (
@@ -673,7 +775,10 @@ export function KlineDrawer({ open, onClose, stock }) {
           <Tooltip title="Reload chart">
             <IconButton
               size="small"
-              onClick={() => fetchKline(symbol, interval)}
+              onClick={() => {
+              fetchKline(symbol, interval);
+              fetchFilledOrders(symbol);
+            }}
               disabled={loading}
               title="Reload chart"
               aria-label="Reload chart"
@@ -771,6 +876,25 @@ export function KlineDrawer({ open, onClose, stock }) {
                   { value: 'out', label: '-', onClick: handleZoomOut, active: false, tooltip: 'Zoom out: more candles', testId: 'kline-zoom-out', minWidth: 32, color: 'neutral', sx: { fontSize: '0.82rem', px: 1.25 } },
                 ]}
               />
+              {tradeMarkerMeta.matchedCount > 0 && (
+                <Tooltip title={showTrades ? 'Hide BUY/SELL trade markers' : 'Show BUY/SELL trade markers'}>
+                  <Chip
+                    data-testid="kline-trades-toggle"
+                    size="small"
+                    clickable
+                    label={`Trades (${tradeMarkerMeta.matchedCount})`}
+                    onClick={() => setShowTrades((prev) => !prev)}
+                    sx={{
+                      height: isSmallHeight ? 22 : 24,
+                      fontSize: '0.7rem',
+                      fontWeight: 700,
+                      backgroundColor: showTrades ? sneatTokens.success.soft : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(67, 89, 113, 0.08)'),
+                      color: showTrades ? sneatTokens.success.main : 'text.secondary',
+                      border: `1px solid ${showTrades ? sneatTokens.success.main : 'transparent'}`,
+                    }}
+                  />
+                </Tooltip>
+              )}
               {klineData?.cached && (
                 <Chip
                   size="small"
@@ -962,7 +1086,10 @@ export function KlineDrawer({ open, onClose, stock }) {
                       <Button
                         variant="outlined"
                         size="small"
-                        onClick={() => fetchKline(symbol, interval)}
+                        onClick={() => {
+              fetchKline(symbol, interval);
+              fetchFilledOrders(symbol);
+            }}
                         sx={{ textTransform: 'none', fontWeight: 600 }}
                       >
                         Retry
@@ -982,7 +1109,10 @@ export function KlineDrawer({ open, onClose, stock }) {
                       <Button
                         variant="contained"
                         size="small"
-                        onClick={() => fetchKline(symbol, interval)}
+                        onClick={() => {
+              fetchKline(symbol, interval);
+              fetchFilledOrders(symbol);
+            }}
                         sx={{
                           backgroundColor: sneatTokens.primary.main,
                           color: '#fff',
@@ -1032,7 +1162,10 @@ export function KlineDrawer({ open, onClose, stock }) {
                       <Button
                         variant="contained"
                         size="small"
-                        onClick={() => fetchKline(symbol, interval)}
+                        onClick={() => {
+              fetchKline(symbol, interval);
+              fetchFilledOrders(symbol);
+            }}
                         sx={{
                           backgroundColor: sneatTokens.primary.main,
                           color: '#fff',
@@ -1120,6 +1253,29 @@ export function KlineDrawer({ open, onClose, stock }) {
                       {formatVol(displayOhlc.volume)}
                     </Typography>
                   </Box>
+                  {Array.isArray(displayOhlc.trades) && displayOhlc.trades.length > 0 && (
+                    <Box data-testid="kline-ohlcv-trades" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
+                      {displayOhlc.trades.map((tr) => {
+                        const isBuy = tr.side === 'BUY';
+                        const qtyLabel = Number.isInteger(tr.qty) ? String(tr.qty) : tr.qty.toFixed(2);
+                        return (
+                          <Chip
+                            key={tr.id}
+                            size="small"
+                            label={`${tr.side} ${qtyLabel} @ $${tr.price.toFixed(2)}`}
+                            sx={{
+                              height: 20,
+                              fontSize: '0.66rem',
+                              fontWeight: 800,
+                              fontFamily: 'monospace',
+                              backgroundColor: isBuy ? sneatTokens.success.soft : sneatTokens.error.soft,
+                              color: isBuy ? sneatTokens.success.main : sneatTokens.error.main,
+                            }}
+                          />
+                        );
+                      })}
+                    </Box>
+                  )}
                 </Box>
               ) : (
                 <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 600 }}>
@@ -1127,6 +1283,39 @@ export function KlineDrawer({ open, onClose, stock }) {
                 </Typography>
               )}
             </Box>
+
+            {/* Contextual Notice for Filled Trades Outside Loaded Timeframe */}
+            {tradeMarkerMeta.outOfRangeCount > 0 && interval !== 'day' && (
+              <Box
+                data-testid="kline-trades-out-of-range"
+                sx={{
+                  mb: isSmallHeight || isMobilePortrait ? 0.75 : 1,
+                  px: isSmallHeight ? 1.25 : 1.75,
+                  py: isSmallHeight || isMobilePortrait ? 0.4 : 0.65,
+                  borderRadius: 1.5,
+                  backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(67, 89, 113, 0.05)',
+                  border: (t) => `1px solid ${t.palette.divider}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 1,
+                  flexShrink: 0,
+                }}
+              >
+                <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                  {tradeMarkerMeta.outOfRangeCount} filled trade{tradeMarkerMeta.outOfRangeCount === 1 ? '' : 's'} outside this {interval.toUpperCase()} window.
+                </Typography>
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={() => setInterval('day')}
+                  sx={{ py: 0, px: 1, fontSize: '0.68rem', fontWeight: 700, textTransform: 'none' }}
+                >
+                  Switch to 1D
+                </Button>
+              </Box>
+            )}
 
             {/* Contextual Notice for Newly Listed Stocks (<= 3 daily candles) */}
             {interval === 'day' && klineData?.candles?.length <= 3 && (
