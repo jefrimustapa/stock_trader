@@ -377,6 +377,75 @@ def load_live_watchlist_symbols(watchlist_path: Path | str, limit: int = 100) ->
         return []
 
 
+def load_l0_snapshot_for_date(
+    snapshot_db_path: Path | str,
+    trade_date: str,
+    trading_mode: str = "DAY",
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Read persisted live L0 snapshot rows for exact (trade_date, trading_mode) (strictly read-only)."""
+    from urllib.parse import quote
+
+    path = Path(snapshot_db_path)
+    if not path.exists() or not str(trade_date or "").strip():
+        return [], None
+    mode_upper = str(trading_mode or "DAY").strip().upper()
+    if mode_upper not in ("DAY", "SWING"):
+        mode_upper = "DAY"
+    try:
+        ro_uri = f"file:{quote(str(path.resolve()), safe='/')}?mode=ro"
+        conn = sqlite3.connect(ro_uri, uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            # Wrap both SELECTs in a single read transaction to prevent torn reads under WAL writer.
+            conn.execute("BEGIN")
+            try:
+                run_row = conn.execute(
+                    """
+                    SELECT * FROM l0_snapshot_runs
+                    WHERE trade_date = ? AND trading_mode = ?
+                      AND UPPER(TRIM(market_status)) = 'OPEN'
+                      AND is_live = 1
+                      AND UPPER(TRIM(source)) = 'REAL'
+                    """,
+                    (str(trade_date).strip(), mode_upper),
+                ).fetchone()
+                if run_row is None:
+                    conn.execute("COMMIT")
+                    return [], None
+                rows = conn.execute(
+                    """
+                    SELECT * FROM l0_daily_snapshots
+                    WHERE trade_date = ? AND trading_mode = ?
+                    ORDER BY in_watchlist DESC, lane_score DESC, symbol ASC
+                    """,
+                    (str(trade_date).strip(), mode_upper),
+                ).fetchall()
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            if not rows:
+                return [], (dict(run_row) if run_row else None)
+            return [dict(r) for r in rows], (dict(run_row) if run_row else None)
+        except sqlite3.OperationalError as exc:
+            logger.warning(
+                "Operational error reading L0 snapshot DB %s for %s (%s): %s",
+                path,
+                trade_date,
+                mode_upper,
+                exc,
+            )
+            return [], None
+        finally:
+            conn.close()
+    except Exception as exc:
+        logger.warning("Could not read L0 snapshot DB %s: %s", path, exc)
+        return [], None
+
+
 def load_historical_db_symbols(source_db_path: Path | str, limit: int = 100) -> List[str]:
     """Read distinct historical US symbols from paper_orders / pipeline_candidates (read-only)."""
     path = Path(source_db_path)
@@ -1000,9 +1069,15 @@ def run_full_system_backtest(
     }
     win_start, win_cutoff = config.effective_window(effective_mode)
 
-    # 2-Stage Broad L0 Funnel when user omits explicit tickers (both Yahoo and Moomoo)
+    # 2-Stage Broad L0 Funnel when user omits explicit tickers
     l0_funnel: Optional[Dict[str, Any]] = None
+    no_l0_data_reason: Optional[str] = None
     daily_adv20_by_sym: Dict[str, float] = {}
+    daily_adv20_by_date_sym: Dict[Tuple[str, str], float] = {}
+    snapshot_universe_by_date: Optional[Dict[str, set]] = None
+    date_range_label = (
+        config.from_date if config.from_date == config.to_date else f"{config.from_date}..{config.to_date}"
+    )
     if symbols:
         universe = resolve_universe(symbols)
         if spark_fetcher is not None:
@@ -1032,104 +1107,238 @@ def run_full_system_backtest(
                 len(universe),
             )
     else:
-        db_syms = load_historical_db_symbols(source_db_path, limit=100)
-        wl_syms: List[str] = []
-        if broad_pool_fetcher is not None:
-            scr_syms = broad_pool_fetcher()
-            l0_data_source = "injected_broad_pool"
+        snapshot_db_path = Path(source_db_path).parent / "l0_snapshots.sqlite"
+        snap_rows: List[Dict[str, Any]] = []
+        snap_run: Optional[Dict[str, Any]] = None
+        snap_dates_loaded: List[str] = []
+        snap_dates_missing: List[str] = []
+        if spark_fetcher is None and broad_pool_fetcher is None:
+            eval_days = _iter_weekdays(config.from_date, config.to_date) or [config.from_date]
+            per_day_snap: Dict[str, List[Dict[str, Any]]] = {}
+            seen_snap_syms = set()
+            for td in eval_days:
+                td_rows, td_run = load_l0_snapshot_for_date(
+                    snapshot_db_path, td, trading_mode=effective_mode
+                )
+                if td_rows:
+                    snap_dates_loaded.append(td)
+                    per_day_snap[td] = td_rows
+                    if snap_run is None:
+                        snap_run = td_run
+                    for r in td_rows:
+                        sym_key = normalize_us_symbol(r.get("symbol"))
+                        adv_val = r.get("adv_20")
+                        if sym_key and _is_valid_num(adv_val) and float(adv_val) >= 0:
+                            daily_adv20_by_date_sym[(td, sym_key)] = float(adv_val)
+                        if sym_key and sym_key not in seen_snap_syms:
+                            seen_snap_syms.add(sym_key)
+                            snap_rows.append(r)
+                else:
+                    snap_dates_missing.append(td)
+            if snap_dates_loaded and snap_dates_missing:
+                logger.warning(
+                    "L0 snapshots missing for %d/%d trading day(s) in %s (%s): %s",
+                    len(snap_dates_missing),
+                    len(eval_days),
+                    date_range_label,
+                    effective_mode,
+                    ",".join(snap_dates_missing[:5]),
+                )
+
+        if snap_rows:
+            def _safe_sort_score(val: Any) -> float:
+                try:
+                    f = float(val)
+                    return f if math.isfinite(f) else 0.0
+                except (TypeError, ValueError, OverflowError):
+                    return 0.0
+
+            def _select_day_snapshot_symbols(rows_for_day: List[Dict[str, Any]], cap: int) -> Tuple[List[str], int, int]:
+                mom_r = [r for r in rows_for_day if str(r.get("lane") or "").upper() == "MOMENTUM"]
+                setup_r = [r for r in rows_for_day if str(r.get("lane") or "").upper() == "SETUP"]
+                key_fn = lambda r: (
+                    -int(bool(r.get("in_watchlist"))),
+                    -_safe_sort_score(r.get("lane_score")),
+                    str(r.get("symbol") or ""),
+                )
+                mom_r.sort(key=key_fn)
+                setup_r.sort(key=key_fn)
+                tm = mom_r[:cap]
+                ts = setup_r[:cap]
+                ord_lanes = (ts, tm) if effective_mode == "SWING" else (tm, ts)
+                sel: List[str] = []
+                seen_sel = set()
+                for bucket in ord_lanes:
+                    for r in bucket:
+                        sym = normalize_us_symbol(r.get("symbol"))
+                        if sym and sym not in seen_sel:
+                            seen_sel.add(sym)
+                            sel.append(sym)
+                if not sel:
+                    for r in rows_for_day:
+                        if int(bool(r.get("in_watchlist"))):
+                            sym = normalize_us_symbol(r.get("symbol"))
+                            if sym and sym not in seen_sel:
+                                seen_sel.add(sym)
+                                sel.append(sym)
+                return sel, len(tm), len(ts)
+
+            lane_cap = max(1, min(20, int(eff_max_candidates_per_lane)))
+            snapshot_universe_by_date = {}
+            universe = []
+            seen_u = set()
+            total_mom_cnt = 0
+            total_setup_cnt = 0
+            for td, td_rows in per_day_snap.items():
+                td_sel, td_m_cnt, td_s_cnt = _select_day_snapshot_symbols(td_rows, lane_cap)
+                snapshot_universe_by_date[td] = set(td_sel)
+                total_mom_cnt = max(total_mom_cnt, td_m_cnt)
+                total_setup_cnt = max(total_setup_cnt, td_s_cnt)
+                for sym in td_sel:
+                    if sym not in seen_u:
+                        seen_u.add(sym)
+                        universe.append(sym)
+
+            snap_source_label = "l0_daily_snapshot"
+            if not universe:
+                snap_source_label = "no_l0_data"
+                no_l0_data_reason = (
+                    f"NO_L0_DATA_FOR_DATE: L0 snapshot for {date_range_label} ({effective_mode}) "
+                    f"had {len(snap_rows)} Stage 1 rows but 0 lane-tagged or watchlist symbols"
+                )
+                logger.warning(no_l0_data_reason)
+
+            l0_funnel = {
+                "pool_size": len(snap_rows),
+                "spark_returned": len(snap_rows),
+                "stage2_quality_passed": int((snap_run or {}).get("stage0_count") or len(snap_rows)),
+                "max_candidates_per_lane": lane_cap,
+                "momentum_lane_count": total_mom_cnt,
+                "setup_lane_count": total_setup_cnt,
+                "stage4_kline_selected": len(universe),
+                "fallback_used": False,
+                "l0_data_source": snap_source_label,
+                "spark_range": "snapshot",
+                "snapshot_dates_loaded": snap_dates_loaded,
+                "snapshot_dates_missing": snap_dates_missing,
+                "sources": {
+                    "l0_daily_snapshot": len(snap_rows),
+                    "moomoo_watchlist": 0,
+                    "injected_broad_pool": 0,
+                    "db_history": 0,
+                    "seed_defaults": 0,
+                },
+            }
+            if no_l0_data_reason:
+                l0_funnel["no_data_reason"] = no_l0_data_reason
         else:
-            wl_path = Path(source_db_path).parent / "watchlist.json"
-            wl_syms = load_live_watchlist_symbols(wl_path, limit=100)
-            scr_syms = wl_syms
-            l0_data_source = "moomoo_live_watchlist_and_db"
-        pool: List[str] = []
-        seen_pool = set()
-        for src_list in (db_syms, scr_syms, DEFAULT_UNIVERSE):
-            for s in src_list:
-                norm = normalize_us_symbol(s)
-                if norm and norm not in seen_pool:
-                    seen_pool.add(norm)
-                    pool.append(norm)
-                    if len(pool) >= MAX_BROAD_POOL_SYMBOLS:
-                        break
-            if len(pool) >= MAX_BROAD_POOL_SYMBOLS:
-                break
-        spark_range = _resolve_spark_range(config.from_date)
-        spy_in_pool = "US.SPY" in pool
-        spark_pool = list(pool) if spy_in_pool else (["US.SPY"] + list(pool))
-        if spark_fetcher is not None:
-            daily_map = spark_fetcher(spark_pool)
-        else:
-            # Moomoo-only: STRICT read-only cache lookup (never calls cache.get_bars() or fetcher()).
-            daily_start = (datetime.strptime(config.from_date, "%Y-%m-%d").date() - timedelta(days=45)).strftime("%Y-%m-%d")
-            daily_map = {}
-            read_cached_fn = getattr(cache, "read_cached_bars", None)
-            if callable(read_cached_fn):
-                for s_sym in spark_pool:
-                    raw_d = read_cached_fn(s_sym, "day", daily_start, config.to_date)
-                    d_norm = []
-                    for b in raw_d:
-                        t_str = str(b.get("time") or "").strip()
-                        if len(t_str) >= 10:
-                            d_norm.append({
-                                "date": t_str[:10],
-                                "open": float(b.get("open") or b.get("close") or 0.0),
-                                "high": float(b.get("high") or b.get("close") or 0.0),
-                                "low": float(b.get("low") or b.get("close") or 0.0),
-                                "close": float(b.get("close") or 0.0),
-                                "volume": float(b.get("volume") or 0.0),
-                            })
-                    if d_norm:
-                        daily_map[s_sym] = d_norm
+            db_syms = load_historical_db_symbols(source_db_path, limit=100)
+            wl_syms: List[str] = []
+            if broad_pool_fetcher is not None:
+                scr_syms = broad_pool_fetcher()
+                l0_data_source = "injected_broad_pool"
             else:
-                logger.warning("Cache object lacks read_cached_bars(); skipping L0 daily bar lookup to protect Moomoo quota")
-        # Cache true daily ADV20 per symbol sorted by date (never use intraday bar volume).
-        for s_sym, s_bars in daily_map.items():
-            pre_dated = sorted(
-                [
-                    (str(b.get("date") or "").strip(), float(b["volume"]))
-                    for b in s_bars
-                    if isinstance(b, dict)
-                    and str(b.get("date") or "").strip()
-                    and str(b.get("date") or "").strip() < config.from_date
-                    and _is_valid_num(b.get("volume"))
-                    and float(b.get("volume")) >= 0
-                ],
-                key=lambda item: item[0],
+                wl_path = Path(source_db_path).parent / "watchlist.json"
+                wl_syms = load_live_watchlist_symbols(wl_path, limit=100)
+                scr_syms = wl_syms
+                l0_data_source = "moomoo_live_watchlist_and_db"
+            pool: List[str] = []
+            seen_pool = set()
+            for src_list in (db_syms, scr_syms):
+                for s in src_list:
+                    norm = normalize_us_symbol(s)
+                    if norm and norm not in seen_pool:
+                        seen_pool.add(norm)
+                        pool.append(norm)
+                        if len(pool) >= MAX_BROAD_POOL_SYMBOLS:
+                            break
+                if len(pool) >= MAX_BROAD_POOL_SYMBOLS:
+                    break
+            spark_range = _resolve_spark_range(config.from_date)
+            spy_in_pool = "US.SPY" in pool
+            spark_pool = list(pool) if spy_in_pool else (["US.SPY"] + list(pool)) if pool else []
+            if spark_fetcher is not None:
+                daily_map = spark_fetcher(spark_pool)
+            else:
+                # Moomoo-only: STRICT read-only cache lookup (never calls cache.get_bars() or fetcher()).
+                daily_start = (datetime.strptime(config.from_date, "%Y-%m-%d").date() - timedelta(days=45)).strftime("%Y-%m-%d")
+                daily_map = {}
+                read_cached_fn = getattr(cache, "read_cached_bars", None)
+                if callable(read_cached_fn):
+                    for s_sym in spark_pool:
+                        raw_d = read_cached_fn(s_sym, "day", daily_start, config.to_date)
+                        d_norm = []
+                        for b in raw_d:
+                            t_str = str(b.get("time") or "").strip()
+                            if len(t_str) >= 10:
+                                d_norm.append({
+                                    "date": t_str[:10],
+                                    "open": float(b.get("open") or b.get("close") or 0.0),
+                                    "high": float(b.get("high") or b.get("close") or 0.0),
+                                    "low": float(b.get("low") or b.get("close") or 0.0),
+                                    "close": float(b.get("close") or 0.0),
+                                    "volume": float(b.get("volume") or 0.0),
+                                })
+                        if d_norm:
+                            daily_map[s_sym] = d_norm
+                else:
+                    logger.warning("Cache object lacks read_cached_bars(); skipping L0 daily bar lookup to protect Moomoo quota")
+            # Cache true daily ADV20 per symbol sorted by date (never use intraday bar volume).
+            for s_sym, s_bars in daily_map.items():
+                pre_dated = sorted(
+                    [
+                        (str(b.get("date") or "").strip(), float(b["volume"]))
+                        for b in s_bars
+                        if isinstance(b, dict)
+                        and str(b.get("date") or "").strip()
+                        and str(b.get("date") or "").strip() < config.from_date
+                        and _is_valid_num(b.get("volume"))
+                        and float(b.get("volume")) >= 0
+                    ],
+                    key=lambda item: item[0],
+                )
+                pre_vols = [v for _, v in pre_dated]
+                win_vols = pre_vols[-20:]
+                if win_vols:
+                    daily_adv20_by_sym[s_sym] = sum(win_vols) / len(win_vols)
+            selected, counts = screen_broad_universe_l0(
+                daily_map,
+                as_of_date=config.from_date,
+                min_price=eff_min_price,
+                max_price=eff_max_price,
+                min_rvol=eff_min_rvol,
+                max_rvol=eff_max_rvol,
+                min_volume=eff_min_volume,
+                max_candidates_per_lane=eff_max_candidates_per_lane,
+                trading_mode=effective_mode,
+                exclude_symbols=None if spy_in_pool else {"US.SPY"},
             )
-            pre_vols = [v for _, v in pre_dated]
-            win_vols = pre_vols[-20:]
-            if win_vols:
-                daily_adv20_by_sym[s_sym] = sum(win_vols) / len(win_vols)
-        selected, counts = screen_broad_universe_l0(
-            daily_map,
-            as_of_date=config.from_date,
-            min_price=eff_min_price,
-            max_price=eff_max_price,
-            min_rvol=eff_min_rvol,
-            max_rvol=eff_max_rvol,
-            min_volume=eff_min_volume,
-            max_candidates_per_lane=eff_max_candidates_per_lane,
-            trading_mode=effective_mode,
-            exclude_symbols=None if spy_in_pool else {"US.SPY"},
-        )
-        fallback_used = not bool(selected)
-        universe = selected if selected else resolve_universe(None)
-        l0_funnel = {
-            **counts,
-            "pool_size": len(pool),
-            "spark_returned": len(daily_map),
-            "stage4_kline_selected": len(universe),
-            "fallback_used": fallback_used,
-            "l0_data_source": l0_data_source,
-            "spark_range": spark_range,
-            "sources": {
-                "moomoo_watchlist": len(wl_syms),
-                "injected_broad_pool": len(scr_syms) if broad_pool_fetcher is not None else 0,
-                "db_history": len(db_syms),
-                "seed_defaults": len(DEFAULT_UNIVERSE),
-            },
-        }
+            universe = selected
+            if not universe:
+                l0_data_source = "no_l0_data"
+                no_l0_data_reason = (
+                    f"NO_L0_DATA_FOR_DATE: No saved L0 snapshot or cached daily bars "
+                    f"found for {date_range_label} ({effective_mode})"
+                )
+                logger.warning(no_l0_data_reason)
+            l0_funnel = {
+                **counts,
+                "pool_size": len(pool),
+                "spark_returned": len(daily_map),
+                "stage4_kline_selected": len(universe),
+                "fallback_used": False,
+                "l0_data_source": l0_data_source,
+                "spark_range": spark_range,
+                "sources": {
+                    "l0_daily_snapshot": 0,
+                    "moomoo_watchlist": len(wl_syms),
+                    "injected_broad_pool": len(scr_syms) if broad_pool_fetcher is not None else 0,
+                    "db_history": len(db_syms),
+                    "seed_defaults": 0,
+                },
+            }
+            if no_l0_data_reason:
+                l0_funnel["no_data_reason"] = no_l0_data_reason
 
     news_fn = news_fetcher or fetch_point_in_time_news
     llm_fn = llm_caller or call_stateless_llm
@@ -1192,6 +1401,22 @@ def run_full_system_backtest(
         if confidence is not None:
             row["confidence"] = confidence
         decision_log.append(row)
+
+    if no_l0_data_reason:
+        sim_open_iso = (
+            datetime.strptime(config.from_date, "%Y-%m-%d")
+            .replace(hour=9, minute=30, tzinfo=NY_TZ)
+            .isoformat()
+        )
+        _emit_skip(
+            config.from_date,
+            "ALL",
+            "L0",
+            no_l0_data_reason,
+            sim_open_iso,
+            decision="NO_DATA",
+            dedup_key="NO_L0_DATA_FOR_DATE",
+        )
 
     def _get_news(ny_date: str, sym: str, cutoff_utc: datetime) -> Tuple[List[Dict[str, Any]], int]:
         if not include_news:
@@ -1321,7 +1546,25 @@ def run_full_system_backtest(
             day_limits = _position_limits()
             day_cap = min(equity_state, float(eff_max_buying_power)) if eff_max_buying_power is not None and eff_max_buying_power > 0 else equity_state
 
+            day_snap_allowed = (
+                snapshot_universe_by_date.get(ny_date, set())
+                if snapshot_universe_by_date is not None
+                else None
+            )
+            if day_snap_allowed is not None and not day_snap_allowed:
+                _emit_skip(
+                    ny_date,
+                    "ALL",
+                    "L0",
+                    f"NO_L0_DATA_FOR_DATE: No saved L0 snapshot for {ny_date} ({effective_mode})",
+                    sim_cutoff_ny.isoformat(),
+                    decision="NO_DATA",
+                    dedup_key="NO_L0_DATA_FOR_DATE",
+                )
+                continue
             for sym in universe:
+                if day_snap_allowed is not None and sym not in day_snap_allowed:
+                    continue
                 all_sym_bars = bars_by_symbol.get(sym, [])
                 pre_bars = [(dt, b) for dt, b in all_sym_bars if dt.strftime("%Y-%m-%d") < ny_date]
                 post_bars = [(dt, b) for dt, b in all_sym_bars if dt.strftime("%Y-%m-%d") >= ny_date]
@@ -1384,7 +1627,14 @@ def run_full_system_backtest(
                     risk_pct=eff_risk_pct,
                     risk_equity=day_cap,
                 )
-                adv_val = float(daily_adv20_by_sym.get(sym) or indicators.get("avg_vol") or 0.0)
+                adv_val = float(
+                    (
+                        daily_adv20_by_date_sym.get((ny_date, sym))
+                        if snapshot_universe_by_date is not None
+                        else (daily_adv20_by_sym.get(sym) or indicators.get("avg_vol"))
+                    )
+                    or 0.0
+                )
                 if adv_val > 0 and qty > 0:
                     adv_cap_qty = int(adv_val * RULE5_MAX_ADV_PCT)
                     qty = min(qty, adv_cap_qty) if adv_cap_qty > 0 else 0
@@ -1522,7 +1772,26 @@ def run_full_system_backtest(
             day_bar_map_by_sym: Dict[str, Dict[datetime, Dict[str, Any]]] = {}
             cursor_by_sym: Dict[str, int] = {}
             ts_set: set = set()
+            day_snap_allowed = (
+                snapshot_universe_by_date.get(ny_date, set())
+                if snapshot_universe_by_date is not None
+                else None
+            )
+            if day_snap_allowed is not None and not day_snap_allowed and not open_positions:
+                fallback_iso = datetime.combine(day_d, d_win_start, tzinfo=NY_TZ).isoformat()
+                _emit_skip(
+                    ny_date,
+                    "ALL",
+                    "L0",
+                    f"NO_L0_DATA_FOR_DATE: No saved L0 snapshot for {ny_date} ({effective_mode})",
+                    fallback_iso,
+                    decision="NO_DATA",
+                    dedup_key="NO_L0_DATA_FOR_DATE",
+                )
+                continue
             for sym in universe:
+                if day_snap_allowed is not None and sym not in day_snap_allowed and sym not in open_positions:
+                    continue
                 d_bars = [(dt, b) for dt, b in bars_by_symbol.get(sym, []) if dt.strftime("%Y-%m-%d") == ny_date]
                 day_bars_by_sym[sym] = d_bars
                 day_bar_map_by_sym[sym] = {dt: b for dt, b in d_bars}
@@ -1532,7 +1801,12 @@ def run_full_system_backtest(
 
             if not ts_set:
                 fallback_iso = datetime.combine(day_d, d_win_start, tzinfo=NY_TZ).isoformat()
-                for sym in universe:
+                empty_targets = (
+                    [s for s in universe if s in day_snap_allowed or s in open_positions]
+                    if day_snap_allowed is not None
+                    else universe
+                )
+                for sym in empty_targets:
                     _emit_skip(ny_date, sym, "L0", "NO_DATA_BEFORE_CUTOFF", fallback_iso, decision="NO_DATA")
                 continue
 
@@ -1694,6 +1968,8 @@ def run_full_system_backtest(
 
                 limits = _position_limits()
                 for sym in syms_at_t:
+                    if day_snap_allowed is not None and sym not in day_snap_allowed:
+                        continue
                     bar = day_bar_map_by_sym[sym][t]
                     pre_bars = day_bars_by_sym[sym][: cursor_by_sym[sym]]
                     if not pre_bars:
@@ -1795,7 +2071,14 @@ def run_full_system_backtest(
                     if existing_lots and risk_per_share > 0:
                         qty = min(qty, int(remaining_risk_budget // risk_per_share))
                     # Rule 5 uses verified DAILY ADV20 only (never intraday bar volume).
-                    adv_val = float(daily_adv20_by_sym.get(sym) or 0.0)
+                    adv_val = float(
+                        (
+                            daily_adv20_by_date_sym.get((ny_date, sym))
+                            if snapshot_universe_by_date is not None
+                            else daily_adv20_by_sym.get(sym)
+                        )
+                        or 0.0
+                    )
                     if adv_val > 0 and qty > 0:
                         adv_cap_qty = int(adv_val * RULE5_MAX_ADV_PCT)
                         qty = min(qty, adv_cap_qty) if adv_cap_qty > 0 else 0

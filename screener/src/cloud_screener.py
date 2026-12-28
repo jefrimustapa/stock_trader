@@ -14,6 +14,7 @@ from .schemas import (
     LaneEnum
 )
 from .quota_tracker import QuotaTracker, QuotaExceededError
+from .l0_snapshot_store import DEFAULT_SNAPSHOT_DB_NAME, save_l0_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -27,10 +28,21 @@ class CloudScreener:
     Stage 3: Top-tier K-line enrichment gate with quota budgeting (Top 3-5 candidates per lane).
     """
 
-    def __init__(self, quota_tracker: QuotaTracker, output_file: Path, trading_mode: str = "DAY"):
+    def __init__(
+        self,
+        quota_tracker: QuotaTracker,
+        output_file: Path,
+        trading_mode: str = "DAY",
+        snapshot_db_path: Optional[Path] = None,
+    ):
         self.quota_tracker = quota_tracker
-        self.output_file = output_file
+        self.output_file = Path(output_file)
         self.trading_mode = trading_mode.upper() if trading_mode else "DAY"
+        self.snapshot_db_path = (
+            Path(snapshot_db_path)
+            if snapshot_db_path is not None
+            else (self.output_file.parent / DEFAULT_SNAPSHOT_DB_NAME)
+        )
 
     def filter_stage0_quality(
         self,
@@ -661,6 +673,9 @@ class CloudScreener:
 
         if source == "OPEND_UNAVAILABLE":
             watchlist_stocks = []
+            enriched: List[Dict[str, Any]] = []
+            momentum_candidates: List[Dict[str, Any]] = []
+            setup_candidates: List[Dict[str, Any]] = []
         else:
             # Stage 0: Coarse Quality Filter
             stage0 = self.filter_stage0_quality(raw_stocks, funnel)
@@ -679,6 +694,26 @@ class CloudScreener:
                 funnel,
                 quote_ctx=quote_ctx
             )
+
+        if source == "REAL" and is_live:
+            try:
+                save_l0_snapshot(
+                    self.snapshot_db_path,
+                    enriched_stocks=enriched,
+                    momentum_candidates=momentum_candidates,
+                    setup_candidates=setup_candidates,
+                    watchlist_symbols=[w.symbol for w in watchlist_stocks],
+                    trading_mode=self.trading_mode,
+                    spy_change_pct=spy_change_pct,
+                    generated_at=ts.isoformat(),
+                    data_as_of=effective_data_as_of,
+                    fallback_ts=ts,
+                    source=source,
+                    is_live=is_live,
+                    market_status=market_status,
+                )
+            except Exception as exc:
+                logger.warning("Failed to persist L0 daily snapshot to %s: %s", self.snapshot_db_path, exc)
 
         quota_summary = self.quota_tracker.get_quota_summary(ts)
         quota_status = QuotaStatus(**quota_summary)

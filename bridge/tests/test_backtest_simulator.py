@@ -729,10 +729,14 @@ def test_yahoo_screener_spark_429_and_db_symbols(tmp_path: Path):
         spark_fetcher=lambda pool: {},
     )
     funnel = out["meta"]["l0_funnel"]
-    assert funnel["fallback_used"] is True
+    assert funnel["fallback_used"] is False
+    assert funnel["l0_data_source"] == "no_l0_data"
     assert funnel["spark_returned"] == 0
-    assert funnel["pool_size"] >= 4
-    assert funnel["stage4_kline_selected"] == len(out["meta"]["symbols_scanned"])
+    assert funnel["pool_size"] >= 3
+    assert funnel["sources"]["seed_defaults"] == 0
+    assert funnel["stage4_kline_selected"] == 0
+    assert out["meta"]["symbols_scanned"] == []
+    assert any("NO_L0_DATA_FOR_DATE" in str(r.get("reason") or "") for r in out["decision_log"])
 
 
 def test_kline_cache_force_refresh_bypasses_hit_falls_back_and_respects_budget(tmp_path: Path):
