@@ -28,6 +28,7 @@ import { createChart, createSeriesMarkers, ColorType, CandlestickSeries, Histogr
 import { getMoomooTokens, sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
 import { buildTradeMarkers, parseNyTimestampToUnix } from '../utils/klineTradeMarkers';
+import { computeDailyChangeFromCandles, computeKlineHeaderMetrics } from '../utils/klineHeaderMetrics';
 import SegmentedTabs from './SegmentedTabs';
 
 function formatVol(val) {
@@ -63,12 +64,14 @@ export function KlineDrawer({ open, onClose, stock }) {
   const [filledOrders, setFilledOrders] = useState([]);
   const [showTrades, setShowTrades] = useState(true);
   const [tradeMarkerMeta, setTradeMarkerMeta] = useState({ matchedCount: 0, outOfRangeCount: 0 });
+  const [dailyChangeCache, setDailyChangeCache] = useState({ symbol: null, changePct: null });
 
   const chartContainerRef = useRef(null);
   const chartInstanceRef = useRef(null);
   const seriesMarkersRef = useRef(null);
   const formattedCandlesRef = useRef([]);
   const ordersReqIdRef = useRef(0);
+  const klineReqIdRef = useRef(0);
   const markersDataRef = useRef({ markers: [], byCandleTime: new Map() });
   const activeSubRef = useRef({ symbol: null, interval: null });
   const programmaticModeRef = useRef('40');
@@ -138,9 +141,15 @@ export function KlineDrawer({ open, onClose, stock }) {
 
   const symbol = stock?.symbol || '';
   const companyName = stock?.name || stock?.company_name || 'US Equities';
-  const price = stock?.price ?? stock?.close ?? 0;
-  const changePct = stock?.change_pct ?? stock?.change ?? 0;
-  const isPositive = Number(changePct) >= 0;
+  const headerMetrics = computeKlineHeaderMetrics({
+    stock,
+    klineData,
+    interval,
+    cachedDailyChangePct: dailyChangeCache.symbol === symbol ? dailyChangeCache.changePct : null,
+  });
+  const price = headerMetrics.price;
+  const changePct = headerMetrics.changePct;
+  const isPositive = headerMetrics.isPositive;
 
   // Release subscription when closing or changing stock/timeframe
   const releaseActiveSubscription = async (sym, intv) => {
@@ -156,6 +165,7 @@ export function KlineDrawer({ open, onClose, stock }) {
   };
 
   const fetchKline = async (sym, intv) => {
+    const reqId = ++klineReqIdRef.current;
     if (!sym) return;
     setLoading(true);
     setErrorMsg(null);
@@ -168,14 +178,20 @@ export function KlineDrawer({ open, onClose, stock }) {
           num: 150,
         },
       });
+      if (klineReqIdRef.current !== reqId) return;
       const data = res.data;
       setKlineData(data);
       activeSubRef.current = { symbol: sym, interval: intv };
+      if (intv === 'day' && data.status === 'HEALTHY' && Array.isArray(data.candles)) {
+        const computedDailyPct = computeDailyChangeFromCandles(data.candles);
+        setDailyChangeCache({ symbol: sym, changePct: computedDailyPct });
+      }
 
       if (data.status !== 'HEALTHY') {
         setErrorMsg(data.error || 'Moomoo K-Line Chart Data Unavailable');
       }
     } catch (err) {
+      if (klineReqIdRef.current !== reqId) return;
       const msg = err.response?.data?.error || err.message || 'Server connection error';
       setErrorMsg(msg);
       setKlineData({
@@ -186,7 +202,9 @@ export function KlineDrawer({ open, onClose, stock }) {
         error: msg,
       });
     } finally {
-      setLoading(false);
+      if (klineReqIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -221,11 +239,13 @@ export function KlineDrawer({ open, onClose, stock }) {
     if (open && symbol) {
       setFilledOrders([]);
       setTradeMarkerMeta({ matchedCount: 0, outOfRangeCount: 0 });
+      setDailyChangeCache((prev) => (prev.symbol === symbol ? prev : { symbol: null, changePct: null }));
       fetchFilledOrders(symbol);
     } else if (!open) {
       ordersReqIdRef.current += 1;
       setFilledOrders([]);
       setTradeMarkerMeta({ matchedCount: 0, outOfRangeCount: 0 });
+      setDailyChangeCache({ symbol: null, changePct: null });
     }
   }, [open, symbol]);
 
@@ -236,17 +256,23 @@ export function KlineDrawer({ open, onClose, stock }) {
         activeSubRef.current.symbol &&
         (activeSubRef.current.symbol !== symbol || activeSubRef.current.interval !== interval)
       ) {
+        if (activeSubRef.current.symbol !== symbol) {
+          setKlineData(null);
+        }
         releaseActiveSubscription(activeSubRef.current.symbol, activeSubRef.current.interval);
         activeSubRef.current = { symbol: null, interval: null };
       }
       fetchKline(symbol, interval);
     } else if (!open && activeSubRef.current.symbol) {
-      // Release subscription when drawer closes
+      // Invalidate any in-flight kline fetch and release subscription when drawer closes
+      klineReqIdRef.current += 1;
       releaseActiveSubscription(activeSubRef.current.symbol, activeSubRef.current.interval);
       activeSubRef.current = { symbol: null, interval: null };
       setKlineData(null);
       setErrorMsg(null);
       setInterval('day');
+    } else if (!open) {
+      klineReqIdRef.current += 1;
     }
   }, [open, symbol, interval]);
 
@@ -293,11 +319,14 @@ export function KlineDrawer({ open, onClose, stock }) {
 
   // Handle drawer close
   const handleClose = () => {
+    klineReqIdRef.current += 1;
+    ordersReqIdRef.current += 1;
     if (activeSubRef.current.symbol) {
       releaseActiveSubscription(activeSubRef.current.symbol, activeSubRef.current.interval);
       activeSubRef.current = { symbol: null, interval: null };
     }
     setKlineData(null);
+    setDailyChangeCache({ symbol: null, changePct: null });
     setErrorMsg(null);
     setInterval('day');
     setZoomMode('40');
@@ -827,21 +856,28 @@ export function KlineDrawer({ open, onClose, stock }) {
         }}
       >
         <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
-          <Typography variant={isSmallHeight ? "h6" : isMobilePortrait ? "h6" : "h5"} sx={{ fontWeight: 800 }}>
+          <Typography
+            data-testid="kline-header-price"
+            variant={isSmallHeight ? "h6" : isMobilePortrait ? "h6" : "h5"}
+            sx={{ fontWeight: 800 }}
+          >
             ${Number(price).toFixed(2)}
           </Typography>
-          <Chip
-            size="small"
-            label={`${isPositive ? '+' : ''}${Number(changePct).toFixed(2)}%`}
-            sx={{
-              fontWeight: 700,
-              fontSize: '0.72rem',
-              backgroundColor: isPositive ? sneatTokens.success.soft : sneatTokens.error.soft,
-              color: isPositive ? sneatTokens.success.main : sneatTokens.error.main,
-              borderRadius: 1,
-              height: isSmallHeight ? 20 : 24,
-            }}
-          />
+          {changePct !== null && (
+            <Chip
+              data-testid="kline-header-change"
+              size="small"
+              label={`${isPositive ? '+' : ''}${Number(changePct).toFixed(2)}%`}
+              sx={{
+                fontWeight: 700,
+                fontSize: '0.72rem',
+                backgroundColor: isPositive ? sneatTokens.success.soft : sneatTokens.error.soft,
+                color: isPositive ? sneatTokens.success.main : sneatTokens.error.main,
+                borderRadius: 1,
+                height: isSmallHeight ? 20 : 24,
+              }}
+            />
+          )}
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
