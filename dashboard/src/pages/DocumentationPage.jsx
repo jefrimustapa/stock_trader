@@ -192,7 +192,7 @@ export const DOC_TOPICS = [
           headers: ['Sidebar Page', 'Everyday Purpose'],
           rows: [
             ['Overview & Metrics', 'The home snapshot: Total Equity, open positions count, today’s mode, and system health at a glance.'],
-            ['Portfolio Holdings', 'Every stock you currently hold (buy price, live price, cost basis, unrealized P&L) plus Closed Trades History.'],
+            ['Portfolio Holdings', 'Every stock you currently hold (buy price, live price, TP1/SL targets, cost basis, unrealized P&L) plus Closed Trades History.'],
             ['K-Line Chart Drawer', 'Click any symbol chart icon to view real-time Moomoo candles (1D/15M/5M/1M) with filled BUY (green ↑ below bar) and SELL (red ↓ above bar) markers from /api/agents/orders, aligned to America/New_York time. Use the Trades toggle chip to show/hide markers and hover any marked candle for fill details.'],
             ['P/L Analytics', 'Visual profit/loss charts, win rate, fee impact, and complete trade ledger.'],
             ['L0: Screening & Watchlist', 'Shows the stocks the Morning Scout (Screener) found in the MOMENTUM and SETUP lanes.'],

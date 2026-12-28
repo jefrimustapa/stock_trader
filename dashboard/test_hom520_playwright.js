@@ -48,10 +48,10 @@ async function run() {
     await page.goto(`${TARGET_URL}/#/portfolio`, { waitUntil: 'networkidle', timeout: 30000 });
     await page.waitForTimeout(2000);
 
-    // Open Positions table header
-    const liveHeader = page.locator('th:has-text("Current Market Price (Live) ($)")');
+    // Open Positions table header (compact visible label; full terminology in tooltip/aria-label)
+    const liveHeader = page.locator('th[aria-label="Current Market Price (Live) ($)"], th:has-text("Live ($)")').first();
     if ((await liveHeader.count()) > 0) {
-      check('Open Positions table displays "Current Market Price (Live) ($)"', true);
+      check('Open Positions table displays "Live ($)" with full terminology tooltip', true);
     } else {
       console.log('  [INFO] Open Positions table not rendered (0 open positions); checking Closed Trades.');
     }
@@ -82,7 +82,7 @@ async function run() {
     }
 
     // Open Positions row -> Agent Orders Breakdown modal
-    const drilldownBtn = page.locator('table:has-text("Current Market Price (Live) ($)") tbody tr button').first();
+    const drilldownBtn = page.locator('table:has(th:has-text("Live ($)")) tbody tr button').first();
     if ((await drilldownBtn.count()) > 0) {
       await drilldownBtn.click();
       await page.waitForTimeout(1500);

@@ -160,7 +160,7 @@ async function auditTableEdgePadding(page, label, tableLocator, options = {}) {
   await page.waitForSelector('table', { timeout: 15000 });
   await page.waitForTimeout(800);
 
-  const openPositionsTable = page.locator('table').filter({ hasText: /Symbol & Company/i }).first();
+  const openPositionsTable = page.locator('table').filter({ hasText: /TP1 \/ SL|Symbol & Company/i }).first();
   await auditTableEdgePadding(page, 'Portfolio Open Positions', openPositionsTable, {
     checkInnerMixedThTd: true,
   });

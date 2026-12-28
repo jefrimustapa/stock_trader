@@ -66,6 +66,7 @@ import {
   isShortPosition,
   computeGrossExposure,
   computeAllocationPct,
+  computeTargetDistancePct,
   computeFilterCounts,
   computePositionsTotals,
   closedTradesToCsv,
@@ -331,6 +332,19 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
       if (filterType === 'LOSERS') return safeNumber(p.unrealized_pl, 0) < 0;
       return true;
     }).sort((a, b) => {
+      if (orderBy === 'take_profit_price') {
+        const hasA = isValidNumber(a.take_profit_price) && Number(a.take_profit_price) > 0;
+        const hasB = isValidNumber(b.take_profit_price) && Number(b.take_profit_price) > 0;
+        if (!hasA && !hasB) return 0;
+        if (!hasA) return 1;
+        if (!hasB) return -1;
+        const numA = Number(a.take_profit_price);
+        const numB = Number(b.take_profit_price);
+        if (numA < numB) return orderDir === 'asc' ? -1 : 1;
+        if (numA > numB) return orderDir === 'asc' ? 1 : -1;
+        return 0;
+      }
+
       let valA = a[orderBy];
       let valB = b[orderBy];
 
@@ -408,8 +422,8 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
     const label = pos.source === 'AGENT_PIPELINE'
       ? 'Agent'
       : pos.source === 'BROKER_IMPORT'
-      ? 'Broker / Manual'
-      : 'Reconciliation';
+      ? 'Broker'
+      : 'Recon.';
     const title = pos.source === 'AGENT_PIPELINE'
       ? `Source: Agent Pipeline | Cycle: ${pos.cycle_id || '-'} | Order: ${pos.order_id || '-'}${pos.attribution_date ? ` | Date: ${pos.attribution_date}` : ''}`
       : pos.source === 'BROKER_IMPORT'
@@ -976,113 +990,131 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
               <Table
                 size="small"
                 stickyHeader
+                data-testid="open-positions-table"
                 sx={{
-                  '& th, & td': { px: 0.6, py: 0.85, fontSize: '0.73rem' },
-                  '& th': { fontSize: '0.63rem', lineHeight: 1.2 },
+                  '& th, & td': { px: 0.4, py: 0.8, fontSize: '0.70rem', fontVariantNumeric: 'tabular-nums' },
+                  '& th': { fontSize: '0.62rem', lineHeight: 1.2, whiteSpace: 'normal', verticalAlign: 'bottom' },
                   '& th:first-child, & td:first-child': { pl: 2 },
                   '& th:last-child, & td:last-child': { pr: 2 },
-                  '& .MuiTableSortLabel-icon': { fontSize: 13, ml: 0.2 },
+                  '& .MuiTableSortLabel-icon': { fontSize: 12, ml: 0.1 },
                 }}
               >
                 <TableHead>
                   <TableRow>
-                    <TableCell sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell sx={{ fontWeight: 700 }}>
                       <TableSortLabel
                         active={orderBy === 'symbol'}
                         direction={orderBy === 'symbol' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('symbol')}
                       >
-                        Symbol &amp; Company
+                        Symbol
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="center" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="center" sx={{ fontWeight: 700 }}>
                       <TableSortLabel
                         active={orderBy === 'source'}
                         direction={orderBy === 'source' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('source')}
                       >
-                        Attribution
+                        Source
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="right" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                       <TableSortLabel
                         active={orderBy === 'qty'}
                         direction={orderBy === 'qty' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('qty')}
                       >
-                        Units (Qty)
+                        Qty / Side
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
                       <TableSortLabel
                         active={orderBy === 'bought_price'}
                         direction={orderBy === 'bought_price' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('bought_price')}
                       >
-                        Buy Price ($)
+                        Buy ($)
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
-                      <TableSortLabel
-                        active={orderBy === 'current_price'}
-                        direction={orderBy === 'current_price' ? orderDir : 'asc'}
-                        onClick={() => handleRequestSort('current_price')}
-                      >
-                        Current Market Price (Live) ($)
-                      </TableSortLabel>
+                    <TableCell
+                      align="right"
+                      aria-label="Current Market Price (Live) ($)"
+                      sx={{ fontWeight: 700, maxWidth: 88 }}
+                    >
+                      <Tooltip title="Current Market Price (Live) ($)" arrow placement="top">
+                        <TableSortLabel
+                          active={orderBy === 'current_price'}
+                          direction={orderBy === 'current_price' ? orderDir : 'asc'}
+                          onClick={() => handleRequestSort('current_price')}
+                        >
+                          Live ($)
+                        </TableSortLabel>
+                      </Tooltip>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 108 }}>
+                      <Tooltip title="Take Profit 1 (TP1) & Stop Loss (SL) targets from active entry order" arrow placement="top">
+                        <TableSortLabel
+                          active={orderBy === 'take_profit_price'}
+                          direction={orderBy === 'take_profit_price' ? orderDir : 'asc'}
+                          onClick={() => handleRequestSort('take_profit_price')}
+                        >
+                          TP1 / SL ($)
+                        </TableSortLabel>
+                      </Tooltip>
+                    </TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
                       <TableSortLabel
                         active={orderBy === 'total_cost'}
                         direction={orderBy === 'total_cost' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('total_cost')}
                       >
-                        Total Cost ($)
+                        Cost ($)
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="right" sx={{ fontWeight: 700, maxWidth: 92 }}>
                       <TableSortLabel
                         active={orderBy === 'market_value'}
                         direction={orderBy === 'market_value' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('market_value')}
                       >
-                        Market Value / Weight
+                        Value / Wt.
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
                       <TableSortLabel
                         active={orderBy === 'today_pl_val'}
                         direction={orderBy === 'today_pl_val' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('today_pl_val')}
                       >
-                        Today P&amp;L ($)
+                        Today
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
                       <TableSortLabel
                         active={orderBy === 'unrealized_pl'}
                         direction={orderBy === 'unrealized_pl' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('unrealized_pl')}
                       >
-                        Gross P&amp;L ($ / %)
+                        Gross P&amp;L
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
                       <TableSortLabel
                         active={orderBy === 'estimated_fees'}
                         direction={orderBy === 'estimated_fees' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('estimated_fees')}
                       >
-                        Est. Fees ($)
+                        Fees
                       </TableSortLabel>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
                       <TableSortLabel
                         active={orderBy === 'net_unrealized_pl'}
                         direction={orderBy === 'net_unrealized_pl' ? orderDir : 'asc'}
                         onClick={() => handleRequestSort('net_unrealized_pl')}
                       >
-                        Net P&amp;L ($ / %)
+                        Net P&amp;L
                       </TableSortLabel>
                     </TableCell>
                   </TableRow>
@@ -1103,6 +1135,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                         <TableCell align="right"><Skeleton variant="text" width={50} sx={{ ml: 'auto' }} /></TableCell>
                         <TableCell align="right"><Skeleton variant="text" width={60} sx={{ ml: 'auto' }} /></TableCell>
                         <TableCell align="right"><Skeleton variant="text" width={60} sx={{ ml: 'auto' }} /></TableCell>
+                        <TableCell align="right"><Skeleton variant="text" width={72} sx={{ ml: 'auto' }} /></TableCell>
                         <TableCell align="right"><Skeleton variant="text" width={70} sx={{ ml: 'auto' }} /></TableCell>
                         <TableCell align="right"><Skeleton variant="text" width={70} sx={{ ml: 'auto' }} /></TableCell>
                         <TableCell align="right"><Skeleton variant="text" width={60} sx={{ ml: 'auto' }} /></TableCell>
@@ -1115,7 +1148,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                     ))
                   ) : filteredPositions.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={11} align="center" sx={{ py: 6 }}>
+                      <TableCell colSpan={12} align="center" sx={{ py: 6 }}>
                         <Typography variant="body1" sx={{ fontWeight: 600, color: 'text.secondary' }}>
                           No active positions found
                         </Typography>
@@ -1151,6 +1184,26 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                       const isPos = grossPl >= 0;
                       const isNetPos = netPl >= 0;
                       const isTodayPos = todayPl >= 0;
+                      const buyPriceNum = isValidNumber(pos.bought_price) && Number(pos.bought_price) > 0 ? Number(pos.bought_price) : null;
+                      const livePriceNum = isValidNumber(pos.current_price) && Number(pos.current_price) > 0 ? Number(pos.current_price) : null;
+                      const rawPriceDelta = (buyPriceNum !== null && livePriceNum !== null)
+                        ? (isShort ? (buyPriceNum - livePriceNum) : (livePriceNum - buyPriceNum))
+                        : null;
+                      const priceDelta = rawPriceDelta !== null && Math.abs(rawPriceDelta) < 0.0005 ? 0 : rawPriceDelta;
+                      const rawPriceDeltaPct = (priceDelta !== null && buyPriceNum > 0)
+                        ? ((priceDelta / buyPriceNum) * 100)
+                        : null;
+                      const priceDeltaPct = rawPriceDeltaPct !== null && Math.abs(rawPriceDeltaPct) < 0.05 ? 0 : rawPriceDeltaPct;
+                      const hasTp1 = isValidNumber(pos.take_profit_price) && Number(pos.take_profit_price) > 0;
+                      const hasSl = isValidNumber(pos.stop_loss_price) && Number(pos.stop_loss_price) > 0;
+                      const tp1Val = hasTp1 ? Number(pos.take_profit_price) : null;
+                      const slVal = hasSl ? Number(pos.stop_loss_price) : null;
+                      const tp1DistPct = hasTp1 ? computeTargetDistancePct(pos.current_price, tp1Val, isShort) : null;
+                      const slDistPct = hasSl ? computeTargetDistancePct(pos.current_price, slVal, isShort) : null;
+                      const tp1Hit = Boolean(pos.tp1_hit);
+                      const tp1Tooltip = hasTp1 || hasSl
+                        ? `Mode: ${pos.trading_mode || '-'} | Entry: ${formatPortfolioPrice(pos.bought_price, 3)} | Live: ${formatPortfolioPrice(pos.current_price, 3)}${hasTp1 ? ` | TP1: ${formatPortfolioPrice(tp1Val, 3)}${tp1Hit ? ' (HIT)' : tp1DistPct !== null ? ` (${tp1DistPct >= 0 ? '+' : ''}${tp1DistPct.toFixed(1)}% away)` : ''}` : ''}${hasSl ? ` | SL: ${formatPortfolioPrice(slVal, 3)}${slDistPct !== null ? ` (${slDistPct >= 0 ? '+' : ''}${slDistPct.toFixed(1)}%)` : ''}` : ''}`
+                        : 'No active agent entry order (no TP1/SL target recorded)';
 
                       return (
                         <TableRow
@@ -1186,16 +1239,16 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                                   <OpenInNewIcon sx={{ fontSize: 13, color: 'text.secondary', opacity: 0.7 }} />
                                 </Tooltip>
                               </Box>
-                              <Typography variant="caption" sx={{ fontWeight: 500, color: 'text.secondary', lineHeight: 1.2, maxWidth: 165 }} noWrap>
+                              <Typography variant="caption" title={pos.stock_name} sx={{ fontWeight: 500, color: 'text.secondary', lineHeight: 1.2, maxWidth: 105 }} noWrap>
                                 {pos.stock_name}
                               </Typography>
                             </Box>
                           </TableCell>
                           <TableCell align="center">{renderAttributionChip(pos)}</TableCell>
                           <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.4 }}>
-                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.35 }}>
+                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.45 }}>
+                                <Typography variant="body2" sx={{ fontWeight: 600, fontSize: '0.74rem' }}>
                                   {absQty.toLocaleString('en-US')}
                                 </Typography>
                                 {isShort ? (
@@ -1208,8 +1261,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                                       label="SHORT"
                                       sx={{
                                         fontWeight: 700,
-                                        fontSize: '0.68rem',
-                                        height: 19,
+                                        fontSize: '0.60rem',
+                                        height: 17,
+                                        '& .MuiChip-label': { px: 0.65 },
                                         backgroundColor: sneatTokens.warning.soft,
                                         color: sneatTokens.warning.main,
                                         cursor: 'help',
@@ -1222,8 +1276,9 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                                     label="LONG"
                                     sx={{
                                       fontWeight: 700,
-                                      fontSize: '0.68rem',
-                                      height: 19,
+                                      fontSize: '0.60rem',
+                                      height: 17,
+                                      '& .MuiChip-label': { px: 0.65 },
                                       backgroundColor: sneatTokens.primary.soft,
                                       color: sneatTokens.primary.main,
                                     }}
@@ -1243,9 +1298,78 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                             </Typography>
                           </TableCell>
                           <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                            <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 700 }}>
-                              {formatPortfolioPrice(pos.current_price, 3)}
-                            </Typography>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                              <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '0.76rem' }}>
+                                {formatPortfolioPrice(pos.current_price, 3)}
+                              </Typography>
+                              {priceDelta !== null && priceDeltaPct !== null && (
+                                <Typography
+                                  variant="caption"
+                                  sx={{
+                                    fontFamily: 'monospace',
+                                    fontSize: '0.64rem',
+                                    lineHeight: 1.15,
+                                    color: priceDelta >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
+                                  }}
+                                >
+                                  {priceDelta > 0 ? '+' : ''}{priceDelta.toFixed(3)} ({priceDeltaPct > 0 ? '+' : ''}{priceDeltaPct.toFixed(1)}%)
+                                </Typography>
+                              )}
+                            </Box>
+                          </TableCell>
+                          <TableCell align="right" sx={{ whiteSpace: 'nowrap' }} data-testid={`portfolio-tp1-${pos.symbol}`}>
+                            <Tooltip title={tp1Tooltip} arrow>
+                              <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.2 }}>
+                                {hasTp1 ? (
+                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.45 }}>
+                                    <Typography
+                                      variant="body2"
+                                      sx={{
+                                        fontFamily: 'monospace',
+                                        fontWeight: 600,
+                                        fontSize: '0.74rem',
+                                        color: sneatTokens.success.main,
+                                      }}
+                                    >
+                                      {formatPortfolioPrice(tp1Val, 3)}
+                                    </Typography>
+                                    {tp1Hit ? (
+                                      <Chip
+                                        size="small"
+                                        label="HIT"
+                                        sx={{
+                                          height: 16,
+                                          fontSize: '0.58rem',
+                                          fontWeight: 700,
+                                          px: 0.25,
+                                          bgcolor: sneatTokens.success.soft,
+                                          color: sneatTokens.success.main,
+                                        }}
+                                      />
+                                    ) : tp1DistPct !== null ? (
+                                      <Typography
+                                        variant="caption"
+                                        sx={{ fontFamily: 'monospace', fontSize: '0.62rem', color: 'text.secondary' }}
+                                      >
+                                        {tp1DistPct > 0 ? `+${tp1DistPct.toFixed(1)}%` : `${tp1DistPct.toFixed(1)}%`}
+                                      </Typography>
+                                    ) : null}
+                                  </Box>
+                                ) : (
+                                  <Typography variant="body2" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>
+                                    —
+                                  </Typography>
+                                )}
+                                {hasSl && (
+                                  <Typography
+                                    variant="caption"
+                                    sx={{ fontFamily: 'monospace', fontSize: '0.62rem', color: sneatTokens.error.main, opacity: 0.85, lineHeight: 1.15 }}
+                                  >
+                                    SL {formatPortfolioPrice(slVal, 3)}
+                                  </Typography>
+                                )}
+                              </Box>
+                            </Tooltip>
                           </TableCell>
                           <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                             <Typography variant="body2" sx={{ fontFamily: 'monospace' }}>
@@ -1261,8 +1385,8 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                                 <Typography variant="body2" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
                                   {formatPortfolioCurrency(marketValue)}
                                 </Typography>
-                                <Typography variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>
-                                  {allocPct.toFixed(1)}% weight
+                                <Typography variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums', fontSize: '0.64rem' }}>
+                                  {allocPct.toFixed(1)}%
                                 </Typography>
                               </Box>
                             </Tooltip>
@@ -1349,7 +1473,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                       data-testid="portfolio-totals-row"
                       sx={{ backgroundColor: 'action.hover', '& td': { fontWeight: 700, borderTop: '2px solid', borderColor: 'divider' } }}
                     >
-                      <TableCell colSpan={5}>
+                      <TableCell colSpan={6}>
                         Filtered Totals ({filteredPositions.length} {filteredPositions.length === 1 ? 'position' : 'positions'})
                       </TableCell>
                       <TableCell align="right" sx={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
@@ -1411,7 +1535,14 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                           color: filteredTotals.totalNetPl >= 0 ? sneatTokens.success.main : sneatTokens.error.main,
                         }}
                       >
-                        {formatPortfolioCurrency(filteredTotals.totalNetPl, true)} ({formatPortfolioPct(filteredTotals.totalNetPlPct)})
+                        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.15 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700, fontFamily: 'monospace', fontSize: '0.74rem', color: 'inherit' }}>
+                            {formatPortfolioCurrency(filteredTotals.totalNetPl, true)}
+                          </Typography>
+                          <Typography variant="caption" sx={{ fontWeight: 700, fontFamily: 'monospace', fontSize: '0.65rem', color: 'inherit' }}>
+                            ({formatPortfolioPct(filteredTotals.totalNetPlPct)})
+                          </Typography>
+                        </Box>
                       </TableCell>
                     </TableRow>
                   </TableFooter>
@@ -1517,6 +1648,16 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
                           <Typography variant="caption" color="text.secondary" display="block">Mkt Val ({allocPct.toFixed(1)}%)</Typography>
                           <Typography variant="body2" sx={{ fontWeight: 600, fontFamily: 'monospace' }}>{formatPortfolioCurrency(marketValue)}</Typography>
                         </Box>
+                      </Box>
+
+                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mt: 0.75 }}>
+                        <Typography variant="caption" sx={{ fontFamily: 'monospace', color: isValidNumber(pos.take_profit_price) && Number(pos.take_profit_price) > 0 ? sneatTokens.success.main : 'text.secondary', fontWeight: 600 }}>
+                          TP1: {isValidNumber(pos.take_profit_price) && Number(pos.take_profit_price) > 0 ? formatPortfolioPrice(pos.take_profit_price, 3) : '—'}
+                          {(isValidNumber(pos.take_profit_price) && Number(pos.take_profit_price) > 0 && pos.tp1_hit === true) ? ' (HIT)' : ''}
+                        </Typography>
+                        <Typography variant="caption" sx={{ fontFamily: 'monospace', color: isValidNumber(pos.stop_loss_price) && Number(pos.stop_loss_price) > 0 ? sneatTokens.error.main : 'text.secondary' }}>
+                          SL: {isValidNumber(pos.stop_loss_price) && Number(pos.stop_loss_price) > 0 ? formatPortfolioPrice(pos.stop_loss_price, 3) : '—'}
+                        </Typography>
                       </Box>
 
                       <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 1, fontSize: '0.75rem' }}>
