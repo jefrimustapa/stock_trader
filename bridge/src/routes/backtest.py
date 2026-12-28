@@ -49,7 +49,6 @@ class BacktestRunRequest(BaseModel):
     sl_pct: float = Field(0.02, gt=0.0, lt=1.0, description="Fallback stop-loss fraction (0 < x < 1)")
     tp_pct: float = Field(0.04, gt=0.0, lt=1.0, description="Fallback take-profit fraction (0 < x < 1)")
     slippage_bps: float = Field(0.0, ge=0.0, lt=10000.0, description="Conservative slippage in bps")
-    default_quantity: int = Field(10, gt=0, description="Default shares for candidate replay")
     starting_equity: float = Field(10000.0, gt=0.0, description="Starting equity in USD")
     mode_exit_enforcement_enabled: Optional[bool] = Field(
         None,
@@ -135,7 +134,6 @@ def start_backtest_run(
             sl_pct=req.sl_pct,
             tp_pct=req.tp_pct,
             slippage_bps=req.slippage_bps,
-            default_quantity=req.default_quantity,
             starting_equity=req.starting_equity,
             mode_exit_enforcement_enabled=req.mode_exit_enforcement_enabled,
             allow_scale_in=req.allow_scale_in,

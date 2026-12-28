@@ -29,13 +29,13 @@ import {
     tp_pct: '0.04',
     min_rvol: '',
     slippage_bps: '5',
-    default_quantity: '10',
     starting_equity: '10000',
     allow_fetch: false,
     max_new_fetches: '20',
   });
   assert.equal(error, null);
   assert.equal(payload.from_date, '2026-12-20');
+  assert.equal('default_quantity' in payload, false);
   assert.equal(payload.min_rvol, null);
   assert.equal(payload.allow_fetch, false);
   assert.equal(payload.slippage_bps, 5);
@@ -56,7 +56,7 @@ const badCases = [
   { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: -1 },
   { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: true },
   { from_date: '2026-12-20', to_date: '2026-12-20', max_new_fetches: 2.5 },
-  { from_date: '2026-12-20', to_date: '2026-12-20', default_quantity: 0 },
+  { from_date: '2026-12-20', to_date: '2026-12-20', sl_pct: '0.02', tp_pct: '0.04', starting_equity: 0 },
   { from_date: '2026-12-20', to_date: '2026-12-20', starting_equity: 0 },
 ];
 for (const tc of badCases) {
@@ -185,7 +185,6 @@ assert.equal(formatProfitFactor(1.456), '1.46');
     sl_pct: '0.02',
     tp_pct: '0.04',
     slippage_bps: '0',
-    default_quantity: '10',
     starting_equity: '1000',
     max_new_fetches: '20',
   });

@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 from .backtest_cache import BacktestKlineCache, _normalize_interval, _parse_bar_timestamp_ny, _parse_finite_float
 from .fee_model import MoomooFeeModel
+from .trading_engine import compute_position_sizing
 from .hard_rules import (
     DEFAULT_DAY_EOD_CUTOFF,
     DEFAULT_DAY_ENTRY_CUTOFF,
@@ -143,7 +144,6 @@ class BacktestConfig:
     sl_pct: float = 0.02
     tp_pct: float = 0.04
     slippage_bps: float = 0.0
-    default_quantity: int = 10
     starting_equity: float = 10000.0
     mode_exit_enforcement_enabled: Optional[bool] = None
     allow_scale_in: Optional[bool] = None
@@ -217,9 +217,6 @@ class BacktestConfig:
         if bps is None or bps < 0.0 or bps >= 10000.0:
             raise ValueError(f"slippage_bps must be finite and in [0, 10000), got {self.slippage_bps!r}")
         self.slippage_bps = bps
-
-        if isinstance(self.default_quantity, bool) or not isinstance(self.default_quantity, int) or self.default_quantity <= 0:
-            raise ValueError(f"default_quantity must be a positive int, got {self.default_quantity!r}")
 
         eq = _parse_finite_float(self.starting_equity)
         if eq is None or eq <= 0.0:
@@ -548,6 +545,20 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tu
             if malformed
             else ("UNKNOWN_FLOW" if unknown_flow else str(item.get("status") or "").strip().upper())
         )
+        # Dynamic Rule 1 + resolve_position_limits sizing for candidates (no hardcoded default_quantity).
+        eff_equity = (
+            min(float(cfg.starting_equity), float(cfg.max_buying_power))
+            if cfg.max_buying_power is not None and float(cfg.max_buying_power) > 0
+            else float(cfg.starting_equity)
+        )
+        cand_qty = 0
+        cand_sizing_reason = "INVALID_PRICE"
+        is_terminal_err = rec_status in CANCELLED_STATUSES or rec_status in ("MALFORMED_JSON", "UNKNOWN_FLOW", "UNKNOWN_SIDE")
+        if not is_terminal_err and entry_px is not None and float(entry_px) > 0:
+            cand_sl = float(entry_px) * (1.0 + cfg.sl_pct if pos_side == "SHORT" else 1.0 - cfg.sl_pct)
+            sizing_res = compute_position_sizing(float(entry_px), cand_sl, eff_equity, eff_equity)
+            cand_qty = int(sizing_res.get("qty") or 0)
+            cand_sizing_reason = str(sizing_res.get("reason") or "RULE1_ZERO_QTY")
         records.append(
             {
                 "ref_id": f"cand-{item.get('id')}",
@@ -555,10 +566,10 @@ def _load_candidate_records(conn: sqlite3.Connection, cfg: BacktestConfig) -> Tu
                 "symbol": str(item.get("symbol") or payload.get("symbol") or "").strip().upper(),
                 "position_side": pos_side,
                 "trading_mode": mode,
-                "status": rec_status,
+                "status": rec_status if (is_terminal_err or cand_qty > 0) else f"FILTERED_OUT:{cand_sizing_reason}",
                 "created_at": item.get("created_at"),
                 "ny_date": ny_date,
-                "quantity": cfg.default_quantity,
+                "quantity": cand_qty if cand_qty > 0 else 0,
                 "entry_price": entry_px,
                 "stop_loss_price": None,
                 "take_profit_price": None,
@@ -600,6 +611,9 @@ def _check_entry_eligibility(
     cfg: BacktestConfig,
 ) -> Tuple[Optional[str], Optional[Tuple[datetime, float, float, float]]]:
     """Evaluate all deterministic entry filters before touching K-line cache or OpenD quota."""
+    if isinstance(rec["status"], str) and rec["status"].startswith("FILTERED_OUT:"):
+        return rec["status"], None
+
     if rec["status"] in CANCELLED_STATUSES or rec["status"] in ("MALFORMED_JSON", "UNKNOWN_FLOW", "UNKNOWN_SIDE"):
         return f"FILTERED_OUT:{rec['status']}", None
 
@@ -969,7 +983,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sl-pct", type=float, default=0.02, help="Fallback stop-loss fraction (0 < x < 1).")
     parser.add_argument("--tp-pct", type=float, default=0.04, help="Fallback take-profit fraction (0 < x < 1).")
     parser.add_argument("--slippage-bps", type=float, default=0.0, help="Conservative slippage in basis points.")
-    parser.add_argument("--default-qty", type=int, default=10, help="Default shares for candidate replay.")
     parser.add_argument("--starting-equity", type=float, default=10000.0, help="Starting equity in USD.")
     parser.add_argument("--no-fetch", action="store_true", help="Disable live OpenD K-line fetches (cache only).")
     parser.add_argument("--max-fetches", type=int, default=None, help="Optional maximum new K-line fetches allowed (default: unlimited).")
@@ -998,7 +1011,6 @@ def main(
             sl_pct=args.sl_pct,
             tp_pct=args.tp_pct,
             slippage_bps=args.slippage_bps,
-            default_quantity=args.default_qty,
             starting_equity=args.starting_equity,
         )
         _assert_distinct_paths(args.db, args.cache_db, args.out)
