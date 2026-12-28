@@ -253,11 +253,136 @@ def test_l0_read_cached_bars_never_burns_quota():
         assert calls == []
         assert cache.new_fetches_used == 0
 
-        # Run full_system L0 with allow_fetch=True and empty cache => ZERO L0 fetcher calls.
+        # Run full_system L0 with allow_fetch=True and empty cache => ZERO L0 fetcher calls & fail-closed.
         cfg = BacktestConfig(from_date="2026-12-24", to_date="2026-12-24", trading_mode="DAY", interval="1m")
         res = run_full_system_backtest(Path(tmp) / "src.sqlite", cache, cfg, data_provider="moomoo_subscribed")
         assert all(iv != "day" for _, iv, _, _ in calls), f"L0 burned quota fetching daily bars: {calls}"
-        assert res["meta"]["l0_funnel"]["l0_data_source"] == "moomoo_live_watchlist_and_db"
+        assert res["meta"]["l0_funnel"]["l0_data_source"] == "no_l0_data"
+        assert res["meta"]["l0_funnel"]["fallback_used"] is False
+        assert res["meta"]["symbols_scanned"] == []
+        assert any("NO_L0_DATA_FOR_DATE" in str(r.get("reason") or "") for r in res["decision_log"])
+
+
+def test_l0_snapshot_first_and_mode_isolation():
+    from datetime import datetime, timezone
+    from screener.src.l0_snapshot_store import save_l0_snapshot
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src_db = Path(tmp) / "src.sqlite"
+        snap_db = Path(tmp) / "l0_snapshots.sqlite"
+        save_l0_snapshot(
+            snap_db,
+            enriched_stocks=[
+                {
+                    "symbol": "US.AVGO",
+                    "name": "Broadcom",
+                    "price": 220.0,
+                    "change_pct": 3.5,
+                    "adv_20": 25_000_000,
+                    "market_cap": 900_000_000_000,
+                    "rvol_15m": 2.1,
+                    "rs_spy": 2.4,
+                },
+                {
+                    "symbol": "US.CRWD",
+                    "name": "CrowdStrike",
+                    "price": 350.0,
+                    "change_pct": 0.4,
+                    "adv_20": 4_000_000,
+                    "market_cap": 80_000_000_000,
+                    "rvol_15m": 0.8,
+                    "rs_spy": 0.3,
+                },
+            ],
+            momentum_candidates=[{"symbol": "US.AVGO", "lane": "MOMENTUM", "lane_score": 88.5}],
+            setup_candidates=[{"symbol": "US.CRWD", "lane": "SETUP", "lane_score": 71.0}],
+            watchlist_symbols=["US.AVGO"],
+            trading_mode="DAY",
+            spy_change_pct=1.1,
+            generated_at="2026-12-23T15:30:00+00:00",
+            data_as_of="2026-12-23T15:30:00+00:00",
+            fallback_ts=datetime(2026, 12, 23, 15, 30, tzinfo=timezone.utc),
+            source="REAL",
+            is_live=True,
+            market_status="OPEN",
+        )
+
+        # Matching date + mode selects snapshot symbols (no quota burn).
+        calls = []
+        cache = BacktestKlineCache(
+            Path(tmp) / "cache.sqlite",
+            fetcher=lambda sym, iv, s, e: (calls.append((sym, iv)) or {"status": "OK", "candles": [], "is_complete": True}),
+            allow_fetch=True,
+        )
+        cfg_day = BacktestConfig(from_date="2026-12-23", to_date="2026-12-23", trading_mode="DAY", interval="5m")
+        res_day = run_full_system_backtest(src_db, cache, cfg_day, data_provider="moomoo_subscribed")
+        assert res_day["meta"]["l0_funnel"]["l0_data_source"] == "l0_daily_snapshot"
+        assert res_day["meta"]["l0_funnel"]["fallback_used"] is False
+        assert res_day["meta"]["l0_funnel"]["sources"]["l0_daily_snapshot"] == 2
+        assert res_day["meta"]["l0_funnel"]["sources"]["seed_defaults"] == 0
+        assert res_day["meta"]["symbols_scanned"] == ["US.AVGO", "US.CRWD"]
+        assert all(iv != "day" for _, iv in calls)
+
+        # Wrong trading_mode must NOT leak DAY snapshot rows.
+        cfg_swing = BacktestConfig(from_date="2026-12-23", to_date="2026-12-23", trading_mode="SWING", interval="5m")
+        res_swing = run_full_system_backtest(src_db, cache, cfg_swing, data_provider="moomoo_subscribed")
+        assert res_swing["meta"]["l0_funnel"]["l0_data_source"] == "no_l0_data"
+        assert res_swing["meta"]["symbols_scanned"] == []
+
+        # Wrong date must NOT leak 2026-12-23 snapshot rows.
+        cfg_other_date = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", trading_mode="DAY", interval="5m")
+        res_other = run_full_system_backtest(src_db, cache, cfg_other_date, data_provider="moomoo_subscribed")
+        assert res_other["meta"]["l0_funnel"]["l0_data_source"] == "no_l0_data"
+        assert res_other["meta"]["symbols_scanned"] == []
+
+
+def test_l0_snapshot_daily_mode_none_adv20_no_crash():
+    from datetime import datetime, timezone
+    from screener.src.l0_snapshot_store import save_l0_snapshot
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src_db = Path(tmp) / "src.sqlite"
+        snap_db = Path(tmp) / "l0_snapshots.sqlite"
+        save_l0_snapshot(
+            snap_db,
+            enriched_stocks=[
+                {
+                    "symbol": "US.NVDA",
+                    "name": "NVIDIA",
+                    "price": 130.0,
+                    "change_pct": 2.0,
+                    "adv_20": None,
+                    "market_cap": 3_000_000_000_000.0,
+                    "rvol_15m": 1.8,
+                    "rs_spy": 1.2,
+                }
+            ],
+            momentum_candidates=[{"symbol": "US.NVDA", "lane": "MOMENTUM", "lane_score": 80.0}],
+            setup_candidates=[],
+            watchlist_symbols=["US.NVDA"],
+            trading_mode="SWING",
+            spy_change_pct=0.5,
+            generated_at="2026-12-23T15:30:00+00:00",
+            data_as_of="2026-12-23T15:30:00+00:00",
+            fallback_ts=datetime(2026, 12, 23, 15, 30, tzinfo=timezone.utc),
+            source="REAL",
+            is_live=True,
+            market_status="OPEN",
+        )
+        # Seed minimal daily bars prior to 2026-12-23 and on 2026-12-23.
+        bars = [
+            {"time": f"2026-12-{d:02d} 00:00:00", "open": 120.0 + i, "high": 122.0 + i, "low": 119.0 + i, "close": 121.0 + i, "volume": 1_000_000}
+            for i, d in enumerate([1, 2, 3, 4, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23])
+        ]
+        cache = BacktestKlineCache(
+            Path(tmp) / "cache.sqlite",
+            fetcher=lambda sym, iv, s, e: {"status": "OK", "candles": bars, "is_complete": True},
+            allow_fetch=True,
+        )
+        cfg = BacktestConfig(from_date="2026-12-23", to_date="2026-12-23", trading_mode="SWING", interval="day")
+        res = run_full_system_backtest(src_db, cache, cfg, data_provider="moomoo_subscribed")
+        assert res["meta"]["l0_funnel"]["l0_data_source"] == "l0_daily_snapshot"
+        assert res["meta"]["symbols_scanned"] == ["US.NVDA"]
 
 
 if __name__ == "__main__":
