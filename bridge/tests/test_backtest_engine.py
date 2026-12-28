@@ -231,9 +231,29 @@ class TestBacktestEngine(unittest.TestCase):
         with self.assertRaises(ValueError):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", min_rvol=-0.5)
         with self.assertRaises(ValueError):
-            BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", default_quantity=0)
-        with self.assertRaises(ValueError):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", entry_start="14:45:00", entry_cutoff="14:45:00")
+
+    def test_candidate_dynamic_sizing_rule1_zero_qty_filtered(self) -> None:
+        from bridge.src.backtest_engine import _check_entry_eligibility, _load_records
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "src.sqlite"
+            _create_source_db(db)
+            conn = sqlite3.connect(str(db))
+            conn.execute(
+                "INSERT INTO pipeline_candidates (cycle_id, symbol, flow_type, status, candidate_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("c1", "US.HIGH", "BUY", "APPROVED", json.dumps({"price": 500.0, "trading_mode": "DAY"}), "2026-12-22T15:00:00Z"),
+            )
+            conn.commit()
+            conn.close()
+            # $100 equity @ 1% = $1 max risk; $500 * 2% SL = $10/sh risk => qty_by_risk=0 => FILTERED_OUT:RULE1_ZERO_QTY.
+            cfg = BacktestConfig(from_date="2026-12-22", to_date="2026-12-22", source="candidates", starting_equity=100.0, sl_pct=0.02)
+            recs, _ = _load_records(db, cfg)
+            high_rec = [r for r in recs if r["symbol"] == "US.HIGH"][0]
+            self.assertEqual(high_rec["quantity"], 0)
+            self.assertEqual(high_rec["status"], "FILTERED_OUT:RULE1_ZERO_QTY")
+            reason, _ = _check_entry_eligibility(high_rec, cfg)
+            self.assertEqual(reason, "FILTERED_OUT:RULE1_ZERO_QTY")
 
     def test_readonly_uri_rejects_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

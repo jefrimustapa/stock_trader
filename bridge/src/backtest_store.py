@@ -96,7 +96,6 @@ def _serialize_config(
         "sl_pct": cfg.sl_pct,
         "tp_pct": cfg.tp_pct,
         "slippage_bps": cfg.slippage_bps,
-        "default_quantity": cfg.default_quantity,
         "starting_equity": cfg.starting_equity,
         "mode_exit_enforcement_enabled": cfg.mode_exit_enforcement_enabled,
         "allow_scale_in": cfg.allow_scale_in,

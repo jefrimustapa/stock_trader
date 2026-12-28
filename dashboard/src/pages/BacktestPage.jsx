@@ -211,7 +211,6 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     min_volume: systemDefaults.min_volume,
     max_candidates_per_lane: systemDefaults.max_candidates_per_lane,
     slippage_bps: systemDefaults.slippage_bps,
-    default_quantity: systemDefaults.default_quantity,
     starting_equity: systemDefaults.starting_equity,
     mode_exit_enforcement_enabled: systemDefaults.mode_exit_enforcement_enabled,
     allow_scale_in: systemDefaults.allow_scale_in,
@@ -492,7 +491,6 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       min_volume: systemDefaults.min_volume,
       max_candidates_per_lane: systemDefaults.max_candidates_per_lane,
       slippage_bps: systemDefaults.slippage_bps,
-      default_quantity: systemDefaults.default_quantity,
       starting_equity: systemDefaults.starting_equity,
       mode_exit_enforcement_enabled: systemDefaults.mode_exit_enforcement_enabled,
       allow_scale_in: systemDefaults.allow_scale_in,
@@ -1445,11 +1443,6 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                   label={`MinVol: ${safeNum(selectedRun.params.min_volume, 0).toLocaleString('en-US')}`}
                 />
               )}
-              <Chip
-                size="small"
-                variant="outlined"
-                label={`Qty: ${safeNum(selectedRun.params.default_quantity, null) !== null ? safeNum(selectedRun.params.default_quantity, 0) : '—'}`}
-              />
               <Chip
                 size="small"
                 variant="outlined"

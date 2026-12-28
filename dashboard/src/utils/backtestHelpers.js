@@ -153,11 +153,6 @@ export function buildBacktestPayload(form = {}) {
     maxNewFetches = maxNewFetchesRaw;
   }
 
-  const defaultQtyRaw = toFiniteNumber(form.default_quantity ?? 10);
-  if (defaultQtyRaw === null || !Number.isInteger(defaultQtyRaw) || defaultQtyRaw <= 0) {
-    return { payload: null, error: 'Default quantity must be a positive integer.' };
-  }
-
   const startingEquity = toFiniteNumber(form.starting_equity ?? 10000);
   if (startingEquity === null || startingEquity <= 0) {
     return { payload: null, error: 'Starting equity must be positive.' };
@@ -258,7 +253,6 @@ export function buildBacktestPayload(form = {}) {
       sl_pct: slPct,
       tp_pct: tpPct,
       slippage_bps: slippageBps,
-      default_quantity: defaultQtyRaw,
       starting_equity: startingEquity,
       mode_exit_enforcement_enabled: modeExitEnforcement,
       allow_scale_in: allowScaleIn,
@@ -360,7 +354,6 @@ const OVERRIDE_KEYS = [
   'min_volume',
   'max_candidates_per_lane',
   'slippage_bps',
-  'default_quantity',
   'starting_equity',
   'mode_exit_enforcement_enabled',
   'allow_scale_in',
@@ -477,7 +470,6 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
     min_volume: liveMinVolume,
     max_candidates_per_lane: liveMaxLane,
     slippage_bps: '0',
-    default_quantity: '10',
     starting_equity: liveEquity !== null ? liveEquity.toFixed(2) : '10000.00',
     mode_exit_enforcement_enabled: modeExitEnforcement,
     allow_scale_in: allowScaleIn,
