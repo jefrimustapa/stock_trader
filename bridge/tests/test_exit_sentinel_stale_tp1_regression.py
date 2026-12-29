@@ -697,6 +697,95 @@ class TestExitSentinelStaleTp1Regression(unittest.TestCase):
         mock_exit.assert_not_called()
         self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "PRE_TP1")
 
+    def test_branch_unfilled_pending_entry_excluded_from_entry_candidates(self):
+        """A newer unfilled SUBMITTED/PENDING limit BUY (dealt_qty=0) must NOT replace live entry_row."""
+        self._insert_order(
+            client_order_id="ORD-UE-LIVE", order_id="ORD-UE1", cycle_id="CYC-UE1",
+            symbol="US.USAR", order_side="BUY", quantity=40, dealt_qty=40,
+            entry_price=7.00, sl_price=6.70, tp_price=7.60, source="AGENT_PIPELINE",
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="ORD-UE-RESTING-BROKER", order_id="ORD-UE2", cycle_id="BROKER_IMPORT",
+            symbol="US.USAR", order_side="BUY", quantity=10, dealt_qty=0,
+            entry_price=6.50, sl_price=6.00, tp_price=8.00, status="SUBMITTED", source="BROKER_IMPORT",
+            created_at="2026-12-29T15:00:00+00:00",
+        )
+        # Live price drops to live entry_row SL ($6.70) — must still trigger STOP_LOSS (not skipped as BROKER_IMPORT)
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 40, "cost_price": 7.00, "nominal_price": 6.68}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 6.68, "price": 6.68}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(len(exits), 1)
+        self.assertEqual(mock_exit.call_args.kwargs["reason"], "EXIT_SENTINEL_STOP_LOSS")
+
+    def test_branch_naive_opend_timestamp_treated_as_ny_tz(self):
+        """Naive timestamp '2026-12-29 10:05:00' is NY_TZ (15:05Z), after UTC close '15:00Z'."""
+        self._insert_order(
+            client_order_id="ORD-NV-1", order_id="ORD-NV1", cycle_id="CYC-NV1",
+            symbol="US.USAR", order_side="BUY", quantity=40, dealt_qty=40,
+            entry_price=7.00, sl_price=6.70, tp_price=7.60,
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="EXIT-NV-TP1", order_id="ORD-NV2", cycle_id="EXIT-NV",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=20,
+            entry_price=7.60, source="EXIT_SENTINEL_TP1",
+            created_at="2026-12-29T14:55:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="EXIT-NV-CLOSE", order_id="ORD-NV3", cycle_id="EXIT-NV",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=20,
+            entry_price=7.50, source="EXIT_SENTINEL_DAY_TIME_EXIT",
+            created_at="2026-12-29T15:00:00+00:00",
+        )
+        # Naive OpenD timestamp: 10:05:00 NY == 15:05:00 UTC (AFTER 15:00:00 UTC close)
+        self._insert_order(
+            client_order_id="ORD-NV-NEW", order_id="ORD-NV4", cycle_id="CYC-NV2",
+            symbol="US.USAR", order_side="BUY", quantity=42, dealt_qty=42,
+            entry_price=7.565, sl_price=7.34, tp_price=8.05,
+            created_at="2026-12-29 10:05:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 42, "cost_price": 7.565, "nominal_price": 7.535}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 7.535, "price": 7.535}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(exits, [])
+        mock_exit.assert_not_called()
+        self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "PRE_TP1")
+
+    def test_branch_non_tp1_source_mentioning_tp1_in_message_ignored(self):
+        """A non-EXIT_SENTINEL_TP1 order whose message mentions 'TP1' must not arm POST_TP1."""
+        self._insert_order(
+            client_order_id="ORD-MSG-1", order_id="ORD-MS1", cycle_id="CYC-MS1",
+            symbol="US.USAR", order_side="BUY", quantity=40, dealt_qty=40,
+            entry_price=7.565, sl_price=7.34, tp_price=8.05,
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="ORD-MSG-2", order_id="ORD-MS2", cycle_id="BROKER_IMPORT",
+            symbol="US.USAR", order_side="SELL", quantity=10, dealt_qty=10,
+            entry_price=7.60, source="BROKER_IMPORT",
+            message="Manual trim before TP1",
+            created_at="2026-12-29T14:55:00+00:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 30, "cost_price": 7.565, "nominal_price": 7.535}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 7.535, "price": 7.535}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(exits, [])
+        mock_exit.assert_not_called()
+        self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "PRE_TP1")
+
     def test_branch_short_reentry_after_prior_tp1_holds_pre_tp1(self):
         """SHORT parity: prior closed SHORT's BUY TP1 exit does not fire on new SHORT."""
         self._insert_order(

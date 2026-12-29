@@ -6507,7 +6507,8 @@ class AgentPipeline:
                         try:
                             dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
                             if dt.tzinfo is None:
-                                dt = dt.replace(tzinfo=timezone.utc)
+                                # Match _normalize_opend_timestamp: naive OpenD timestamps are America/New_York
+                                dt = dt.replace(tzinfo=NY_TZ)
                             return (0, dt.astimezone(timezone.utc).timestamp(), int(ord_row["id"] or 0))
                         except ValueError:
                             pass
@@ -6518,6 +6519,7 @@ class AgentPipeline:
                     FROM paper_orders
                     WHERE symbol = ? AND order_side = ?
                       AND status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED')
+                      AND (status NOT IN ('SUBMITTED', 'PENDING') OR COALESCE(dealt_qty, 0) > 0)
                       AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
                       AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
                 """, (symbol, entry_side)).fetchall()
@@ -6562,7 +6564,7 @@ class AgentPipeline:
                         is_tp1_exit = (
                             not is_full_close_exit
                             and o_side == exit_side
-                            and (o_src == "EXIT_SENTINEL_TP1" or "TP1" in str(ord_row["message"] or "").upper())
+                            and o_src == "EXIT_SENTINEL_TP1"
                         )
                         is_partial_fill = (dealt_qty > 0 and ordered_qty > 0 and dealt_qty < ordered_qty)
                         prev_net = net_qty
