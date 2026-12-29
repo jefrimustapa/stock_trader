@@ -6499,34 +6499,35 @@ class AgentPipeline:
 
             # Fetch structural SL, TP, trading_mode, and source from paper_orders matching the position's entry side
             with self._get_connection() as conn:
+                _inactive_statuses = ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED")
+
                 def _order_sort_key(ord_row: sqlite3.Row):
                     raw_ts = str(ord_row["created_at"] or "").strip()
-                    ts_val = float("-inf")
                     if raw_ts:
                         try:
                             dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
                             if dt.tzinfo is None:
                                 dt = dt.replace(tzinfo=timezone.utc)
-                            ts_val = dt.astimezone(timezone.utc).timestamp()
+                            return (0, dt.astimezone(timezone.utc).timestamp(), int(ord_row["id"] or 0))
                         except ValueError:
-                            ts_val = float("-inf")
-                    return (ts_val, int(ord_row["id"] or 0))
+                            pass
+                    return (1, 0.0, int(ord_row["id"] or 0))
 
                 entry_candidates = conn.execute("""
                     SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source, created_at
                     FROM paper_orders
                     WHERE symbol = ? AND order_side = ?
-                      AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
+                      AND status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED')
                       AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
-                      AND COALESCE(source, '') != 'AGENT_EARLY_EXIT'
+                      AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
                 """, (symbol, entry_side)).fetchall()
                 entry_row = max(entry_candidates, key=_order_sort_key) if entry_candidates else None
 
                 tp1_row = None
                 if entry_row:
                     # Replay orders chronologically (UTC-normalized created_at, id tie-break) to track TP1
-                    # within the current open episode only. Immune to mixed NY/UTC offsets in created_at,
-                    # out-of-order BROKER_IMPORT auto-increment IDs, and scale-ins after a partial TP1.
+                    # within the current open episode only. Immune to mixed NY/UTC offsets, out-of-order
+                    # BROKER_IMPORT IDs, unfilled resting orders, partial-fill TP1s, and scale-ins.
                     ep_orders = sorted(
                         conn.execute("""
                             SELECT id, order_side, quantity, dealt_qty, status, source, message, created_at
@@ -6542,7 +6543,7 @@ class AgentPipeline:
                         raw_dealt = ord_row["dealt_qty"]
                         dealt_qty = int(raw_dealt) if raw_dealt is not None else 0
                         ordered_qty = int(ord_row["quantity"] or 0)
-                        if o_status in ("CANCELLED", "REJECTED", "EXPIRED"):
+                        if o_status in _inactive_statuses or o_status in ("SUBMITTED", "PENDING"):
                             o_qty = dealt_qty if dealt_qty > 0 else 0
                         else:
                             o_qty = dealt_qty if dealt_qty > 0 else ordered_qty
@@ -6552,24 +6553,22 @@ class AgentPipeline:
                         delta = o_qty if o_side == "BUY" else (-o_qty if o_side == "SELL" else 0)
                         if delta == 0:
                             continue
-                        prev_net = net_qty
-                        net_qty += delta
-                        if prev_net == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty):
-                            ep_tp1 = None
-                        if (
-                            net_qty != 0
-                            and o_status not in ("CANCELLED", "REJECTED", "EXPIRED")
-                            and o_side == exit_side
+                        is_tp1_exit = (
+                            o_side == exit_side
                             and (
                                 str(ord_row["source"] or "") == "EXIT_SENTINEL_TP1"
                                 or "TP1" in str(ord_row["message"] or "").upper()
                             )
-                        ):
+                        )
+                        prev_net = net_qty
+                        net_qty += delta
+                        if is_tp1_exit:
+                            # Never drop a filled/partial TP1 just because unrecorded pre-history shares
+                            # caused replay net_qty to dip to 0 or flip sign on the TP1 exit itself.
                             ep_tp1 = ord_row
-                        if net_qty == 0:
+                        elif prev_net == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty) or net_qty == 0:
                             ep_tp1 = None
-                    expected_sign_matches = (net_qty < 0) if is_short else (net_qty > 0)
-                    if expected_sign_matches and ep_tp1 is not None:
+                    if ep_tp1 is not None:
                         tp1_row = ep_tp1
 
                 open_exit_row = conn.execute("""
