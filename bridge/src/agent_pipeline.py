@@ -5709,7 +5709,8 @@ class AgentPipeline:
         symbol: str,
         quantity: Optional[int] = None,
         reason: str = "AGENT_EARLY_EXIT",
-        exit_price: Optional[float] = None
+        exit_price: Optional[float] = None,
+        position_episode_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executes a SELL order to OpenD gateway to liquidate/close open position,
@@ -5964,27 +5965,30 @@ class AgentPipeline:
         exit_est_fee = compute_order_estimated_fee(current_price, exit_qty, side=exit_side)
         exit_bp_snapshot = self.get_max_buying_power_limit()
         with self._get_connection() as conn:
-            exit_entry_side = "SELL" if is_short else "BUY"
-            active_ep_candidates = conn.execute("""
-                SELECT id, position_episode_id, created_at FROM paper_orders
-                WHERE symbol = ? AND order_side = ?
-                  AND (
-                      status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
-                      OR COALESCE(dealt_qty, 0) > 0
-                  )
-                  AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
-                  AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
-            """, (symbol, exit_entry_side)).fetchall()
-            active_ep_row = (
-                max(active_ep_candidates, key=self._order_sort_key)
-                if active_ep_candidates
-                else None
-            )
-            exit_episode_id = (
-                str(active_ep_row["position_episode_id"]).strip() or None
-                if active_ep_row and active_ep_row["position_episode_id"]
-                else None
-            )
+            if position_episode_id is not None:
+                exit_episode_id = str(position_episode_id).strip() or None
+            else:
+                exit_entry_side = "SELL" if is_short else "BUY"
+                active_ep_candidates = conn.execute("""
+                    SELECT id, position_episode_id, created_at FROM paper_orders
+                    WHERE symbol = ? AND order_side = ?
+                      AND (
+                          status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                          OR COALESCE(dealt_qty, 0) > 0
+                      )
+                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                      AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                """, (symbol, exit_entry_side)).fetchall()
+                active_ep_row = (
+                    max(active_ep_candidates, key=self._order_sort_key)
+                    if active_ep_candidates
+                    else None
+                )
+                exit_episode_id = (
+                    str(active_ep_row["position_episode_id"]).strip() or None
+                    if active_ep_row and active_ep_row["position_episode_id"]
+                    else None
+                )
             conn.execute("""
                 INSERT INTO paper_orders (
                     client_order_id, order_id, cycle_id, symbol, order_side,
@@ -6206,8 +6210,9 @@ class AgentPipeline:
                       AND COALESCE(source, '') LIKE 'EXIT_SENTINEL%'
                       AND COALESCE(source, '') != 'EXIT_SENTINEL_TP1'
                       AND (
-                          status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
-                          OR COALESCE(dealt_qty, 0) > 0
+                          (status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                           AND (COALESCE(dealt_qty, 0) <= 0 OR dealt_qty >= quantity))
+                          OR (COALESCE(dealt_qty, 0) > 0 AND dealt_qty >= quantity)
                       )
                     LIMIT 1
                     """,
@@ -6895,7 +6900,8 @@ class AgentPipeline:
                         symbol=symbol,
                         quantity=abs_qty,
                         reason="EXIT_SENTINEL_CHANDELIER_TRAILING",
-                        exit_price=current_price
+                        exit_price=current_price,
+                        position_episode_id=pos_episode_id,
                     )
                     if self._should_clear_watermark_after_exit(res, abs_qty):
                         self._safe_clear_watermark(
@@ -6923,7 +6929,8 @@ class AgentPipeline:
                     symbol=symbol,
                     quantity=abs_qty,
                     reason="EXIT_SENTINEL_STOP_LOSS",
-                    exit_price=current_price
+                    exit_price=current_price,
+                    position_episode_id=pos_episode_id,
                 )
                 if self._should_clear_watermark_after_exit(res, abs_qty):
                     self._safe_clear_watermark(
@@ -6970,7 +6977,8 @@ class AgentPipeline:
                         symbol=symbol,
                         quantity=abs_qty,
                         reason="EXIT_SENTINEL_FULL_TARGET",
-                        exit_price=current_price
+                        exit_price=current_price,
+                        position_episode_id=pos_episode_id,
                     )
                     if self._should_clear_watermark_after_exit(res, abs_qty):
                         self._safe_clear_watermark(
@@ -7014,7 +7022,8 @@ class AgentPipeline:
                     symbol=symbol,
                     quantity=tp_qty,
                     reason="EXIT_SENTINEL_TP1",
-                    exit_price=current_price
+                    exit_price=current_price,
+                    position_episode_id=pos_episode_id,
                 )
                 remaining_qty = abs_qty - tp_qty
                 entry_ref = float(entry_row["entry_price"]) if (entry_row and entry_row["entry_price"]) else cost_price
@@ -7045,7 +7054,8 @@ class AgentPipeline:
                     symbol=symbol,
                     quantity=abs_qty,
                     reason="EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
-                    exit_price=current_price
+                    exit_price=current_price,
+                    position_episode_id=pos_episode_id,
                 )
                 if self._should_clear_watermark_after_exit(res, abs_qty):
                     self._safe_clear_watermark(
