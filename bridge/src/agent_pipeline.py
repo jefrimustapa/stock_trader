@@ -642,6 +642,7 @@ class AgentPipeline:
                     entry_slippage REAL,
                     order_type TEXT,
                     borrowed_amount REAL,
+                    position_episode_id TEXT,
                     created_at TEXT NOT NULL
                 )
             """)
@@ -673,6 +674,11 @@ class AgentPipeline:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN order_type TEXT")
             if "borrowed_amount" not in paper_cols:
                 conn.execute("ALTER TABLE paper_orders ADD COLUMN borrowed_amount REAL")
+            if "position_episode_id" not in paper_cols:
+                conn.execute("ALTER TABLE paper_orders ADD COLUMN position_episode_id TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_paper_orders_sym_episode ON paper_orders(symbol, position_episode_id)"
+            )
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS session_retrospectives (
@@ -709,12 +715,15 @@ class AgentPipeline:
                     high_water_mark REAL,
                     low_water_mark REAL,
                     phase TEXT NOT NULL DEFAULT 'POST_TP1',
+                    position_episode_id TEXT,
                     updated_at TEXT NOT NULL
                 )
             """)
             wm_cols = [r["name"] for r in conn.execute("PRAGMA table_info(exit_sentinel_watermarks)").fetchall()]
             if "phase" not in wm_cols:
                 conn.execute("ALTER TABLE exit_sentinel_watermarks ADD COLUMN phase TEXT NOT NULL DEFAULT 'POST_TP1'")
+            if "position_episode_id" not in wm_cols:
+                conn.execute("ALTER TABLE exit_sentinel_watermarks ADD COLUMN position_episode_id TEXT")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS position_excursion_history (
@@ -4779,6 +4788,29 @@ class AgentPipeline:
             if not fee_gate["passed"]:
                 return _reject_guardrail(f"FEE_DRAG_GATE: {fee_gate['reason']}")
 
+            # Capture pre-submit scale-in state BEFORE submit_order so an immediate fill
+            # never tricks a fresh entry into reusing a prior closed episode's ID.
+            pre_submit_is_scale_in = bool(candidate.get("is_held"))
+            buy_side_pre = order_req_data.get("order_side", "BUY")
+            try:
+                if hasattr(client, "query_positions"):
+                    live_positions_pre = client.query_positions(force_refresh=True)
+                    pre_submit_is_scale_in = False
+                    for _lp in (live_positions_pre or []):
+                        if normalize_symbol(_lp.get("code", "")) == normalize_symbol(symbol):
+                            try:
+                                _lq = float(_lp.get("qty", 0) or 0.0)
+                            except (TypeError, ValueError):
+                                _lq = 0.0
+                            if math.isfinite(_lq) and ((buy_side_pre == "BUY" and _lq > 0) or (buy_side_pre == "SELL" and _lq < 0)):
+                                pre_submit_is_scale_in = True
+                                break
+            except Exception as _ep_err:
+                logger.warning(
+                    "Failed to check pre-submit live position for episode reuse on %s (using candidate is_held=%s): %s",
+                    symbol, pre_submit_is_scale_in, _ep_err,
+                )
+
             gateway_resp = client.submit_order(order_req_data)
             opend_status = client.get_connection_status()
             order_id = gateway_resp.get("order_id")
@@ -4814,14 +4846,17 @@ class AgentPipeline:
             max_bp_snapshot = self.get_max_buying_power_limit()
 
             with self._get_connection() as conn:
+                entry_episode_id = self._resolve_or_create_episode_id(
+                    conn, symbol, buy_side, reuse_active=pre_submit_is_scale_in, now_utc=now_utc
+                )
                 conn.execute("""
                     INSERT INTO paper_orders (
                         client_order_id, order_id, cycle_id, symbol, order_side,
                         quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                         status, opend_status, message, time_in_force, trading_mode, source,
                         estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
-                        created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        position_episode_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     client_order_id,
                     order_id,
@@ -4843,6 +4878,7 @@ class AgentPipeline:
                     None,
                     max_bp_snapshot,
                     None,
+                    entry_episode_id,
                     now_utc.isoformat(),
                 ))
                 conn.commit()
@@ -5820,7 +5856,8 @@ class AgentPipeline:
         symbol: str,
         quantity: Optional[int] = None,
         reason: str = "AGENT_EARLY_EXIT",
-        exit_price: Optional[float] = None
+        exit_price: Optional[float] = None,
+        position_episode_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executes a SELL order to OpenD gateway to liquidate/close open position,
@@ -6124,14 +6161,38 @@ class AgentPipeline:
         exit_est_fee = compute_order_estimated_fee(current_price, exit_qty, side=exit_side)
         exit_bp_snapshot = self.get_max_buying_power_limit()
         with self._get_connection() as conn:
+            if position_episode_id is not None:
+                exit_episode_id = str(position_episode_id).strip() or None
+            else:
+                exit_entry_side = "SELL" if is_short else "BUY"
+                active_ep_candidates = conn.execute("""
+                    SELECT id, position_episode_id, created_at FROM paper_orders
+                    WHERE symbol = ? AND order_side = ?
+                      AND (
+                          status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                          OR COALESCE(dealt_qty, 0) > 0
+                      )
+                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                      AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                """, (symbol, exit_entry_side)).fetchall()
+                active_ep_row = (
+                    max(active_ep_candidates, key=self._order_sort_key)
+                    if active_ep_candidates
+                    else None
+                )
+                exit_episode_id = (
+                    str(active_ep_row["position_episode_id"]).strip() or None
+                    if active_ep_row and active_ep_row["position_episode_id"]
+                    else None
+                )
             conn.execute("""
                 INSERT INTO paper_orders (
                     client_order_id, order_id, cycle_id, symbol, order_side,
                     quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                     status, opend_status, message, time_in_force, trading_mode, source,
                     order_type, estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
-                    created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    position_episode_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 client_order_id,
                 order_id,
@@ -6154,6 +6215,7 @@ class AgentPipeline:
                 None,
                 exit_bp_snapshot,
                 None,
+                exit_episode_id,
                 now_utc.isoformat()
             ))
             conn.commit()
@@ -6307,6 +6369,92 @@ class AgentPipeline:
             ),
         )
 
+    @staticmethod
+    def _order_sort_key(ord_row: sqlite3.Row) -> Tuple[int, float, int]:
+        """Chronological UTC sort key (naive OpenD strings treated as NY_TZ, malformed first)."""
+        raw_ts = str(ord_row["created_at"] or "").strip()
+        if raw_ts:
+            try:
+                dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=NY_TZ)
+                return (0, dt.astimezone(timezone.utc).timestamp(), int(ord_row["id"] or 0))
+            except ValueError:
+                pass
+        return (-1, 0.0, int(ord_row["id"] or 0))
+
+    @classmethod
+    def _resolve_or_create_episode_id(
+        cls,
+        conn: sqlite3.Connection,
+        symbol: str,
+        entry_side: str,
+        *,
+        reuse_active: bool = False,
+        now_utc: Optional[datetime] = None,
+    ) -> Optional[str]:
+        """Reuse an open (non-closed) position_episode_id on scale-in (or None for legacy NULL), else mint EP-<UTC>-<6hex>."""
+        if reuse_active:
+            candidates = conn.execute(
+                """
+                SELECT id, position_episode_id, created_at FROM paper_orders
+                WHERE symbol = ? AND order_side = ?
+                  AND (
+                      status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                      OR COALESCE(dealt_qty, 0) > 0
+                  )
+                  AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                  AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                """,
+                (symbol, entry_side),
+            ).fetchall()
+            if candidates:
+                latest = max(candidates, key=cls._order_sort_key)
+                cand_ep = str(latest["position_episode_id"] or "").strip()
+                if not cand_ep:
+                    # Scaling into an active legacy/BROKER_IMPORT (NULL) episode: keep NULL
+                    # so L4 continues using chronological replay instead of orphaning prior TP1.
+                    return None
+                closed_row = conn.execute(
+                    """
+                    SELECT 1 FROM paper_orders
+                    WHERE symbol = ? AND position_episode_id = ?
+                      AND COALESCE(source, '') LIKE 'EXIT_SENTINEL%'
+                      AND COALESCE(source, '') != 'EXIT_SENTINEL_TP1'
+                      AND (
+                          (status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                           AND (COALESCE(dealt_qty, 0) <= 0 OR dealt_qty >= quantity))
+                          OR (COALESCE(dealt_qty, 0) > 0 AND dealt_qty >= quantity)
+                      )
+                    LIMIT 1
+                    """,
+                    (symbol, cand_ep),
+                ).fetchone()
+                if closed_row is None:
+                    # Also verify non-EXIT_SENTINEL closes (AGENT_EARLY_EXIT / MANUAL_LIQUIDATION)
+                    # have not flattened this episode to 0.
+                    ep_rows = conn.execute(
+                        """
+                        SELECT order_side, quantity, dealt_qty, status FROM paper_orders
+                        WHERE symbol = ? AND position_episode_id = ?
+                        """,
+                        (symbol, cand_ep),
+                    ).fetchall()
+                    net_ep = 0
+                    for _er in ep_rows:
+                        _st = str(_er["status"] or "").upper()
+                        _dq = int(_er["dealt_qty"]) if _er["dealt_qty"] is not None else 0
+                        _oq = int(_er["quantity"] or 0)
+                        _q = _dq if _dq > 0 else (0 if _st in ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED", "SUBMITTED", "PENDING") else _oq)
+                        if _q > 0:
+                            _sd = str(_er["order_side"] or "").upper()
+                            net_ep += _q if _sd == "BUY" else (-_q if _sd == "SELL" else 0)
+                    is_open = (net_ep > 0) if entry_side == "BUY" else (net_ep < 0)
+                    if is_open:
+                        return cand_ep
+        ref = now_utc or datetime.now(timezone.utc)
+        return f"EP-{ref.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+
     def _update_chandelier_watermark(
         self,
         symbol: str,
@@ -6318,29 +6466,42 @@ class AgentPipeline:
         entry_price: Optional[float] = None,
         sl_price: Optional[float] = None,
         tp1_price: Optional[float] = None,
+        position_episode_id: Optional[str] = None,
     ) -> Tuple[float, float]:
         """
         Persists and returns (high_water_mark, low_water_mark) per symbol.
-        Archives and resets watermark on side flip or phase transition (PRE_TP1 -> POST_TP1)
-        so pre-TP1 spikes cannot prematurely trigger the post-TP1 Chandelier trailing exit.
+        Archives and resets watermark on side flip, episode change, or phase transition
+        (PRE_TP1 -> POST_TP1) so prior episodes/spikes cannot leak into the current position.
         """
         valid_price = self._coerce_optional_positive_float(current_price)
         side = "SHORT" if is_short else "LONG"
         norm_phase = "POST_TP1" if str(phase or "").strip().upper() == "POST_TP1" else "PRE_TP1"
+        norm_ep = str(position_episode_id or "").strip() or None
         if valid_price is None:
             logger.warning(
                 "[L4 Exit Sentinel] Ignoring invalid watermark price %r for %s (%s/%s).",
                 current_price, symbol, side, norm_phase,
             )
             with self._get_connection() as conn:
-                existing = conn.execute(
-                    """
-                    SELECT high_water_mark, low_water_mark
-                    FROM exit_sentinel_watermarks
-                    WHERE symbol = ? AND position_side = ? AND phase = ?
-                    """,
-                    (symbol, side, norm_phase),
-                ).fetchone()
+                if norm_ep is not None:
+                    existing = conn.execute(
+                        """
+                        SELECT high_water_mark, low_water_mark
+                        FROM exit_sentinel_watermarks
+                        WHERE symbol = ? AND position_side = ? AND phase = ? AND position_episode_id = ?
+                        """,
+                        (symbol, side, norm_phase, norm_ep),
+                    ).fetchone()
+                else:
+                    existing = conn.execute(
+                        """
+                        SELECT high_water_mark, low_water_mark
+                        FROM exit_sentinel_watermarks
+                        WHERE symbol = ? AND position_side = ? AND phase = ?
+                          AND (position_episode_id IS NULL OR position_episode_id = '')
+                        """,
+                        (symbol, side, norm_phase),
+                    ).fetchone()
             if existing is not None:
                 ehwm = self._coerce_optional_positive_float(existing["high_water_mark"]) or 0.0
                 elwm = self._coerce_optional_positive_float(existing["low_water_mark"]) or 0.0
@@ -6352,7 +6513,7 @@ class AgentPipeline:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
-                SELECT symbol, position_side, high_water_mark, low_water_mark, phase, updated_at
+                SELECT symbol, position_side, high_water_mark, low_water_mark, phase, position_episode_id, updated_at
                 FROM exit_sentinel_watermarks
                 WHERE symbol = ?
                 """,
@@ -6360,7 +6521,9 @@ class AgentPipeline:
             ).fetchone()
             same_side = bool(row and row["position_side"] == side)
             prev_phase = str(row["phase"] or "POST_TP1").strip().upper() if row else None
-            if same_side and prev_phase == norm_phase:
+            prev_ep = str(row["position_episode_id"] or "").strip() or None if row else None
+            episode_changed = bool(prev_ep != norm_ep and (prev_ep is not None or norm_ep is not None))
+            if same_side and not episode_changed and prev_phase == norm_phase:
                 prev_hwm = self._coerce_optional_positive_float(row["high_water_mark"])
                 prev_lwm = self._coerce_optional_positive_float(row["low_water_mark"])
                 hwm = max(prev_hwm, valid_price) if prev_hwm is not None else valid_price
@@ -6369,6 +6532,8 @@ class AgentPipeline:
                 if row is not None:
                     if not same_side:
                         archive_reason = "SIDE_FLIP"
+                    elif episode_changed:
+                        archive_reason = "EPISODE_CHANGE"
                     elif prev_phase == "PRE_TP1" and norm_phase == "POST_TP1":
                         archive_reason = "PHASE_RESET_TO_POST_TP1"
                     else:
@@ -6385,18 +6550,22 @@ class AgentPipeline:
                     )
                 hwm = valid_price
                 lwm = valid_price
+            effective_ep = norm_ep if norm_ep is not None else (prev_ep if same_side and not episode_changed else None)
             conn.execute(
                 """
-                INSERT INTO exit_sentinel_watermarks (symbol, position_side, high_water_mark, low_water_mark, phase, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO exit_sentinel_watermarks (
+                    symbol, position_side, high_water_mark, low_water_mark, phase, position_episode_id, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(symbol) DO UPDATE SET
                     position_side = excluded.position_side,
                     high_water_mark = excluded.high_water_mark,
                     low_water_mark = excluded.low_water_mark,
                     phase = excluded.phase,
+                    position_episode_id = excluded.position_episode_id,
                     updated_at = excluded.updated_at
                 """,
-                (symbol, side, hwm, lwm, norm_phase, now_iso),
+                (symbol, side, hwm, lwm, norm_phase, effective_ep, now_iso),
             )
             conn.commit()
         return hwm, lwm
@@ -6711,21 +6880,103 @@ class AgentPipeline:
 
             # Fetch structural SL, TP, trading_mode, and source from paper_orders matching the position's entry side
             with self._get_connection() as conn:
-                entry_row = conn.execute("""
-                    SELECT id, stop_loss_price, take_profit_price, entry_price, dealt_avg_price, trading_mode, source
-                    FROM paper_orders
-                    WHERE symbol = ? AND order_side = ? AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
-                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
-                      AND COALESCE(source, '') != 'AGENT_EARLY_EXIT'
-                    ORDER BY CASE WHEN status = 'FILLED' THEN 0 ELSE 1 END, id DESC LIMIT 1
-                """, (symbol, entry_side)).fetchone()
+                _inactive_statuses = ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED")
 
-                tp1_row = conn.execute("""
-                    SELECT id FROM paper_orders
-                    WHERE symbol = ? AND order_side = ? AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
-                      AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
-                    LIMIT 1
-                """, (symbol, exit_side)).fetchone()
+                entry_candidates = conn.execute("""
+                    SELECT id, stop_loss_price, take_profit_price, entry_price, dealt_avg_price, trading_mode, source, position_episode_id, created_at
+                    FROM paper_orders
+                    WHERE symbol = ? AND order_side = ?
+                      AND (
+                          status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                          OR COALESCE(dealt_qty, 0) > 0
+                      )
+                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                      AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                """, (symbol, entry_side)).fetchall()
+                entry_row = max(entry_candidates, key=self._order_sort_key) if entry_candidates else None
+                pos_episode_id = (
+                    str(entry_row["position_episode_id"] or "").strip() or None
+                    if entry_row
+                    else None
+                )
+
+                tp1_row = None
+                if entry_row and pos_episode_id:
+                    # Explicit episode-scoped lookup: zero dependency on pre-history net_qty replay.
+                    tp1_row = conn.execute("""
+                        SELECT id FROM paper_orders
+                        WHERE symbol = ? AND position_episode_id = ? AND order_side = ?
+                          AND source = 'EXIT_SENTINEL_TP1'
+                          AND (
+                              status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                              OR COALESCE(dealt_qty, 0) > 0
+                          )
+                        LIMIT 1
+                    """, (symbol, pos_episode_id, exit_side)).fetchone()
+                elif entry_row:
+                    # Replay orders chronologically (UTC-normalized created_at, id tie-break) to track TP1
+                    # within the current open episode only. Immune to mixed NY/UTC offsets, out-of-order
+                    # BROKER_IMPORT IDs, unfilled resting orders, partial-fill TP1s, pre-history qty drift,
+                    # and scale-ins after a partial TP1 exit.
+                    ep_orders = sorted(
+                        conn.execute("""
+                            SELECT id, order_side, quantity, dealt_qty, status, source, created_at
+                            FROM paper_orders
+                            WHERE symbol = ?
+                        """, (symbol,)).fetchall(),
+                        key=self._order_sort_key,
+                    )
+                    net_qty = 0
+                    ep_tp1 = None
+                    for ord_row in ep_orders:
+                        o_status = str(ord_row["status"] or "").upper()
+                        raw_dealt = ord_row["dealt_qty"]
+                        dealt_qty = int(raw_dealt) if raw_dealt is not None else 0
+                        ordered_qty = int(ord_row["quantity"] or 0)
+                        if o_status in _inactive_statuses or o_status in ("SUBMITTED", "PENDING"):
+                            o_qty = dealt_qty if dealt_qty > 0 else 0
+                        else:
+                            o_qty = dealt_qty if dealt_qty > 0 else ordered_qty
+                        if o_qty <= 0:
+                            continue
+                        o_side = str(ord_row["order_side"] or "").upper()
+                        o_src = str(ord_row["source"] or "").upper()
+                        delta = o_qty if o_side == "BUY" else (-o_qty if o_side == "SELL" else 0)
+                        if delta == 0:
+                            continue
+                        is_full_close_exit = (o_src.startswith("EXIT_SENTINEL") and o_src != "EXIT_SENTINEL_TP1")
+                        is_tp1_exit = (
+                            not is_full_close_exit
+                            and o_side == exit_side
+                            and o_src == "EXIT_SENTINEL_TP1"
+                        )
+                        is_partial_fill = (dealt_qty > 0 and ordered_qty > 0 and dealt_qty < ordered_qty)
+                        prev_net = net_qty
+                        net_qty += delta
+                        prev_matches_side = (prev_net < 0) if is_short else (prev_net > 0)
+                        if is_full_close_exit:
+                            if not is_partial_fill:
+                                ep_tp1 = None
+                                net_qty = 0
+                            elif net_qty == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty):
+                                ep_tp1 = None
+                        elif is_tp1_exit:
+                            if prev_matches_side:
+                                ep_tp1 = ord_row
+                                # If unrecorded pre-history shares pushed net_qty past 0 on a partial TP1,
+                                # keep the sign on the live side so subsequent closes/re-entries stay aligned.
+                                if not is_short and net_qty <= 0:
+                                    net_qty = 1
+                                elif is_short and net_qty >= 0:
+                                    net_qty = -1
+                            else:
+                                net_qty = 0
+                                ep_tp1 = None
+                        elif prev_net == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty) or net_qty == 0:
+                            ep_tp1 = None
+                    final_matches_side = (net_qty < 0) if is_short else (net_qty > 0)
+                    if final_matches_side and ep_tp1 is not None:
+                        tp1_row = ep_tp1
 
                 open_exit_row = conn.execute("""
                     SELECT id, order_id, status FROM paper_orders
@@ -6822,6 +7073,7 @@ class AgentPipeline:
                         symbol, is_short, current_price, phase="PRE_TP1",
                         trading_mode=pos_mode, entry_price=wm_entry_price,
                         sl_price=sl_price, tp1_price=tp1_price,
+                        position_episode_id=pos_episode_id,
                     )
                 except sqlite3.Error as wm_err:
                     logger.error(
@@ -6836,6 +7088,7 @@ class AgentPipeline:
                         symbol, is_short, current_price, phase="POST_TP1",
                         trading_mode=pos_mode, entry_price=wm_entry_price,
                         sl_price=sl_price, tp1_price=tp1_price,
+                        position_episode_id=pos_episode_id,
                     )
                 except sqlite3.Error as wm_err:
                     logger.error(
@@ -6871,7 +7124,8 @@ class AgentPipeline:
                         symbol=symbol,
                         quantity=abs_qty,
                         reason="EXIT_SENTINEL_CHANDELIER_TRAILING",
-                        exit_price=current_price
+                        exit_price=current_price,
+                        position_episode_id=pos_episode_id,
                     )
                     if self._should_clear_watermark_after_exit(res, abs_qty):
                         self._safe_clear_watermark(
@@ -6899,7 +7153,8 @@ class AgentPipeline:
                     symbol=symbol,
                     quantity=abs_qty,
                     reason="EXIT_SENTINEL_STOP_LOSS",
-                    exit_price=current_price
+                    exit_price=current_price,
+                    position_episode_id=pos_episode_id,
                 )
                 if self._should_clear_watermark_after_exit(res, abs_qty):
                     self._safe_clear_watermark(
@@ -6946,7 +7201,8 @@ class AgentPipeline:
                         symbol=symbol,
                         quantity=abs_qty,
                         reason="EXIT_SENTINEL_FULL_TARGET",
-                        exit_price=current_price
+                        exit_price=current_price,
+                        position_episode_id=pos_episode_id,
                     )
                     if self._should_clear_watermark_after_exit(res, abs_qty):
                         self._safe_clear_watermark(
@@ -6990,7 +7246,8 @@ class AgentPipeline:
                     symbol=symbol,
                     quantity=tp_qty,
                     reason="EXIT_SENTINEL_TP1",
-                    exit_price=current_price
+                    exit_price=current_price,
+                    position_episode_id=pos_episode_id,
                 )
                 # Update SL to fee-aware Break-Even in matching active entry order only
                 if (
@@ -7029,7 +7286,8 @@ class AgentPipeline:
                     symbol=symbol,
                     quantity=abs_qty,
                     reason="EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
-                    exit_price=current_price
+                    exit_price=current_price,
+                    position_episode_id=pos_episode_id,
                 )
                 if self._should_clear_watermark_after_exit(res, abs_qty):
                     self._safe_clear_watermark(
@@ -7286,6 +7544,9 @@ class AgentPipeline:
                         ref_price = b_entry_price if b_entry_price > 0 else b_price
                         b_atr = max(0.10, round(ref_price * 0.03, 2))
                         b_sl = round(max(0.01, ref_price - (1.5 * b_atr)), 2)
+                        # Do not guess an active episode ID for unmatched historical BROKER_IMPORT rows;
+                        # leaving NULL safely routes through the PR #191 chronological replay fallback.
+                        b_episode_id = None
                         conn.execute("""
                             INSERT INTO paper_orders (
                                 client_order_id, order_id, cycle_id, symbol, order_side,
@@ -7293,8 +7554,8 @@ class AgentPipeline:
                                 status, opend_status, message, time_in_force, trading_mode, source,
                                 dealt_qty, dealt_avg_price, acc_id,
                                 estimated_fee, actual_fee, max_buying_power_snapshot, entry_slippage,
-                                created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                position_episode_id, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             f"BROKER-{b_id}",
                             b_id,
@@ -7319,6 +7580,7 @@ class AgentPipeline:
                             b_actual_fee,
                             b_bp_snapshot,
                             b_slippage,
+                            b_episode_id,
                             b_time
                         ))
                         imported_count += 1
