@@ -4751,19 +4751,22 @@ class AgentPipeline:
             )
             max_bp_snapshot = self.get_max_buying_power_limit()
 
-            with self._get_connection() as conn:
-                # Reuse active episode ID only when scaling into an already-open same-side broker position.
+            # Reuse active episode ID only when scaling into an already-open same-side broker position.
+            # Keep network call OUTSIDE the SQLite connection context to avoid holding DB locks.
+            is_scale_in = bool(candidate.get("is_held"))
+            try:
+                live_positions = client.query_positions(force_refresh=True) if hasattr(client, "query_positions") else []
                 is_scale_in = False
-                try:
-                    live_positions = client.query_positions(force_refresh=True) if hasattr(client, "query_positions") else []
-                    for _lp in (live_positions or []):
-                        if normalize_symbol(_lp.get("code", "")) == normalize_symbol(symbol):
-                            _lq = int(_lp.get("qty", 0) or 0)
-                            if (buy_side == "BUY" and _lq > 0) or (buy_side == "SELL" and _lq < 0):
-                                is_scale_in = True
-                                break
-                except Exception as _ep_err:
-                    logger.warning("Failed to check live position for episode reuse on %s: %s", symbol, _ep_err)
+                for _lp in (live_positions or []):
+                    if normalize_symbol(_lp.get("code", "")) == normalize_symbol(symbol):
+                        _lq = int(_lp.get("qty", 0) or 0)
+                        if (buy_side == "BUY" and _lq > 0) or (buy_side == "SELL" and _lq < 0):
+                            is_scale_in = True
+                            break
+            except Exception as _ep_err:
+                logger.warning("Failed to check live position for episode reuse on %s (using candidate is_held=%s): %s", symbol, is_scale_in, _ep_err)
+
+            with self._get_connection() as conn:
                 entry_episode_id = self._resolve_or_create_episode_id(
                     conn, symbol, buy_side, reuse_active=is_scale_in, now_utc=now_utc
                 )
@@ -5957,7 +5960,6 @@ class AgentPipeline:
             active_ep_row = conn.execute("""
                 SELECT position_episode_id FROM paper_orders
                 WHERE symbol = ? AND order_side = ?
-                  AND position_episode_id IS NOT NULL AND position_episode_id != ''
                   AND (
                       status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
                       OR COALESCE(dealt_qty, 0) > 0
@@ -5966,7 +5968,11 @@ class AgentPipeline:
                   AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
                 ORDER BY id DESC LIMIT 1
             """, (symbol, exit_entry_side)).fetchone()
-            exit_episode_id = str(active_ep_row["position_episode_id"]).strip() if active_ep_row else None
+            exit_episode_id = (
+                str(active_ep_row["position_episode_id"]).strip() or None
+                if active_ep_row and active_ep_row["position_episode_id"]
+                else None
+            )
             conn.execute("""
                 INSERT INTO paper_orders (
                     client_order_id, order_id, cycle_id, symbol, order_side,
@@ -6222,7 +6228,7 @@ class AgentPipeline:
             same_side = bool(row and row["position_side"] == side)
             prev_phase = str(row["phase"] or "POST_TP1").strip().upper() if row else None
             prev_ep = str(row["position_episode_id"] or "").strip() or None if row else None
-            episode_changed = bool(norm_ep and prev_ep and prev_ep != norm_ep)
+            episode_changed = bool(prev_ep and prev_ep != norm_ep)
             if same_side and not episode_changed and prev_phase == norm_phase:
                 prev_hwm = self._coerce_optional_positive_float(row["high_water_mark"])
                 prev_lwm = self._coerce_optional_positive_float(row["low_water_mark"])
@@ -6621,7 +6627,7 @@ class AgentPipeline:
                         WHERE symbol = ? AND position_episode_id = ? AND order_side = ?
                           AND source = 'EXIT_SENTINEL_TP1'
                           AND (
-                              status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED')
+                              status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
                               OR COALESCE(dealt_qty, 0) > 0
                           )
                         LIMIT 1
@@ -7232,18 +7238,9 @@ class AgentPipeline:
                         ref_price = b_entry_price if b_entry_price > 0 else b_price
                         b_atr = max(0.10, round(ref_price * 0.03, 2))
                         b_sl = round(max(0.01, ref_price - (1.5 * b_atr)), 2)
-                        b_active_ep = conn.execute("""
-                            SELECT position_episode_id FROM paper_orders
-                            WHERE symbol = ? AND position_episode_id IS NOT NULL AND position_episode_id != ''
-                              AND (
-                                  status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
-                                  OR COALESCE(dealt_qty, 0) > 0
-                              )
-                              AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
-                              AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
-                            ORDER BY id DESC LIMIT 1
-                        """, (b_code,)).fetchone()
-                        b_episode_id = str(b_active_ep["position_episode_id"]).strip() if b_active_ep else None
+                        # Do not guess an active episode ID for unmatched historical BROKER_IMPORT rows;
+                        # leaving NULL safely routes through the PR #191 chronological replay fallback.
+                        b_episode_id = None
                         conn.execute("""
                             INSERT INTO paper_orders (
                                 client_order_id, order_id, cycle_id, symbol, order_side,

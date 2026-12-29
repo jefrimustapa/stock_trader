@@ -320,6 +320,73 @@ class TestPositionEpisodeId(unittest.TestCase):
         pos = next(p for p in resp["positions"] if p["code"] == "US.USAR")
         self.assertFalse(pos["tp1_hit"])
 
+    def test_unfilled_submitted_tp1_does_not_arm_post_tp1(self):
+        """Resting SUBMITTED EXIT_SENTINEL_TP1 with dealt_qty=0 must NOT set tp1_hit=True."""
+        self._insert_order(
+            client_order_id="UF-EP-B1", order_id="UB1", cycle_id="CU1",
+            symbol="US.USAR", order_side="BUY", quantity=40, dealt_qty=40,
+            entry_price=7.565, sl_price=7.34, tp_price=8.05,
+            position_episode_id="EP-UF", created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="UF-EP-TP1", order_id="UT1", cycle_id="XU1",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=0,
+            entry_price=8.05, status="SUBMITTED", source="EXIT_SENTINEL_TP1",
+            position_episode_id="EP-UF", created_at="2026-12-29T15:00:00+00:00",
+        )
+        # Note: open_exit_row skips active SUBMITTED exits in evaluate_exit_sentinel;
+        # verify routes/trade.py does NOT mark tp1_hit=True either.
+        from bridge.src.routes.trade import _build_positions_response
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 40, "cost_price": 7.565, "nominal_price": 7.60}
+        ]
+        with patch("bridge.src.agent_pipeline.get_agent_pipeline", return_value=self.pipeline), \
+             patch("bridge.src.routes.trade.get_moomoo_client", return_value=self.mock_client):
+            resp = _build_positions_response("test")
+        pos = next(p for p in resp["positions"] if p["code"] == "US.USAR")
+        self.assertFalse(pos["tp1_hit"])
+
+    def test_watermark_resets_when_legacy_none_replaces_tagged_episode(self):
+        """Legacy NULL episode updating a symbol previously tagged EP-1 must archive & reset."""
+        self.pipeline._update_chandelier_watermark(
+            "US.USAR", False, 10.0, phase="POST_TP1", position_episode_id="EP-1"
+        )
+        hwm, lwm = self.pipeline._update_chandelier_watermark(
+            "US.USAR", False, 7.50, phase="POST_TP1", position_episode_id=None
+        )
+        self.assertEqual((hwm, lwm), (7.50, 7.50))
+        wm = self._get_wm("US.USAR")
+        self.assertIsNone(wm["position_episode_id"])
+
+    def test_scale_in_after_tp1_with_episode_id_stays_post_tp1(self):
+        """Scale-in sharing EP-2 after EXIT_SENTINEL_TP1 stays in POST_TP1."""
+        self._insert_order(
+            client_order_id="SC-EP-1", order_id="SC1", cycle_id="CS1",
+            symbol="US.USAR", order_side="BUY", quantity=40, dealt_qty=40,
+            entry_price=7.00, sl_price=6.70, tp_price=7.60,
+            position_episode_id="EP-SC", created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="SC-EP-TP1", order_id="SC2", cycle_id="XS1",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=20,
+            entry_price=7.65, source="EXIT_SENTINEL_TP1",
+            position_episode_id="EP-SC", created_at="2026-12-29T15:00:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="SC-EP-ADD", order_id="SC3", cycle_id="CS2",
+            symbol="US.USAR", order_side="BUY", quantity=10, dealt_qty=10,
+            entry_price=7.70, sl_price=7.40, tp_price=8.30,
+            position_episode_id="EP-SC", created_at="2026-12-29T15:10:00+00:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 30, "cost_price": 7.23, "nominal_price": 7.20}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 7.20, "price": 7.20}}
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+        self.assertEqual(len(exits), 1)
+        self.assertEqual(mock_exit.call_args.kwargs["reason"], "EXIT_SENTINEL_CHANDELIER_TRAILING")
+        self.assertEqual(self._get_wm("US.USAR")["phase"], "POST_TP1")
+
 
 if __name__ == "__main__":
     unittest.main()

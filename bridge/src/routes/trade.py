@@ -487,7 +487,7 @@ def _build_positions_response(caller: str, force_refresh: bool = False):
                           AND order_side = ?
                           AND source = 'EXIT_SENTINEL_TP1'
                           AND (
-                              status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED')
+                              status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
                               OR COALESCE(dealt_qty, 0) > 0
                           )
                         LIMIT 1
