@@ -147,7 +147,7 @@ class TestRule1SingleSourceOfTruth(unittest.TestCase):
                     take_profit_price=66.0,
                     candidate=_base_candidate("US.MP"),
                     mode="DAY",
-                    tariq_analysis={"indicators": {"volume_ratio_20": 1.2}},
+                    tariq_analysis={"indicators": {"rsi_14": 60.0, "volume_ratio_20": 1.2}},
                     nawwar_analysis={"earnings_today": False},
                     candidate_created_at=datetime.now(timezone.utc).isoformat(),
                 )
@@ -183,7 +183,7 @@ class TestRetro20261222EntryGuards(unittest.TestCase):
                 if raw_ts == "AUTO"
                 else raw_ts
             )
-            tariq = {"indicators": {} if vr20 is None else {"volume_ratio_20": vr20}}
+            tariq = {"indicators": {"rsi_14": 60.0} if vr20 is None else {"rsi_14": 60.0, "volume_ratio_20": vr20}}
             nawwar = {"earnings_today": earnings_today}
             return pipeline._submit_approved_buy_order(
                 cycle_id="CYC-BVA",
@@ -286,7 +286,7 @@ class TestL3AutoChainAndE2E(unittest.TestCase):
                             cid,
                             sym,
                             now_iso,
-                            json.dumps({"indicators": {"volume_ratio_20": 1.2}}),
+                            json.dumps({"indicators": {"rsi_14": 60.0, "volume_ratio_20": 1.2}}),
                             json.dumps({"earnings_today": False}),
                             json.dumps({"passed": True, "take_profit_price": 58.0, "entry_price": 50.0, "stop_loss_price": 48.5, "quantity": 6}),
                         ),

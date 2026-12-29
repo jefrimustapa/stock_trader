@@ -34,6 +34,20 @@ def _parse_positive_env_int(name: str, default: int) -> int:
     return default
 
 
+def _parse_non_negative_env_int(name: str, default: int, max_val: int | None = None) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = int(str(raw).strip())
+        if val >= 0 and (max_val is None or val <= max_val):
+            return val
+    except (TypeError, ValueError):
+        pass
+    logger.warning("Invalid %s=%r; falling back to default %s", name, raw, default)
+    return default
+
+
 def resolve_position_limits(ceiling: float | None) -> dict[str, float | int]:
     """Auto-adjust max concurrent positions and single-position equity % from buying ceiling."""
     try:
@@ -108,14 +122,19 @@ class BridgeConfig:
         )
         DAY_MODE_MAX_SL_PCT = 0.04
     MAX_SIGNAL_AGE_SECONDS: int = _parse_positive_env_int("MAX_SIGNAL_AGE_SECONDS", 180)
-    MIN_VOLUME_RATIO_20: float = _parse_positive_env_float("MIN_VOLUME_RATIO_20", 0.5)
-    DAY_MAX_RSI_14: float = _parse_positive_env_float("DAY_MAX_RSI_14", 75.0)
+    MIN_VOLUME_RATIO_20: float = _parse_positive_env_float("MIN_VOLUME_RATIO_20", 0.8)
+    DAY_MAX_RSI_14: float = _parse_positive_env_float("DAY_MAX_RSI_14", 70.0)
     if DAY_MAX_RSI_14 <= 50.0 or DAY_MAX_RSI_14 > 100.0:
         logger.warning(
-            "DAY_MAX_RSI_14=%r out of safe range (50.0, 100.0]; falling back to default 75.0",
+            "DAY_MAX_RSI_14=%r out of safe range (50.0, 100.0]; falling back to default 70.0",
             DAY_MAX_RSI_14,
         )
-        DAY_MAX_RSI_14 = 75.0
+        DAY_MAX_RSI_14 = 70.0
+    DAY_MIN_RESISTANCE_HEADROOM_PCT: float = _parse_positive_env_float("DAY_MIN_RESISTANCE_HEADROOM_PCT", 2.5)
+    DAY_MIN_ATR_PCT: float = _parse_positive_env_float("DAY_MIN_ATR_PCT", 0.8)
+    POST_TP1_TIGHT_ATR_MULTIPLIER: float = _parse_positive_env_float("POST_TP1_TIGHT_ATR_MULTIPLIER", 1.25)
+    POST_TP1_TIGHT_GAIN_PCT: float = _parse_positive_env_float("POST_TP1_TIGHT_GAIN_PCT", 8.0)
+    POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS: int = _parse_non_negative_env_int("POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS", 600, max_val=86400)
     SAME_DAY_EARNINGS_COOLDOWN_ENABLED: bool = os.getenv("SAME_DAY_EARNINGS_COOLDOWN_ENABLED", "true").lower() in ("true", "1", "yes")
 
     # Canonical Trading Rule Constants (Single Source of Truth)
@@ -168,24 +187,66 @@ class BridgeConfig:
     @classmethod
     def get_day_max_rsi_14(cls) -> float:
         """Return configured max RSI_14 for DAY mode BUY entries (validated to (50.0, 100.0])."""
-        raw = getattr(cls, "DAY_MAX_RSI_14", 75.0)
+        raw = getattr(cls, "DAY_MAX_RSI_14", 70.0)
         if isinstance(raw, bool):
-            logger.warning("Invalid DAY_MAX_RSI_14=%r; falling back to default 75.0", raw)
-            return 75.0
+            logger.warning("Invalid DAY_MAX_RSI_14=%r; falling back to default 70.0", raw)
+            return 70.0
         try:
             val = float(raw)
         except (TypeError, ValueError):
-            logger.warning("Invalid DAY_MAX_RSI_14=%r; falling back to default 75.0", raw)
-            return 75.0
+            logger.warning("Invalid DAY_MAX_RSI_14=%r; falling back to default 70.0", raw)
+            return 70.0
         if not math.isfinite(val) or val <= 50.0 or val > 100.0:
-            logger.warning("DAY_MAX_RSI_14=%r out of safe range (50.0, 100.0]; falling back to default 75.0", val)
-            return 75.0
+            logger.warning("DAY_MAX_RSI_14=%r out of safe range (50.0, 100.0]; falling back to default 70.0", val)
+            return 70.0
         return val
 
     @classmethod
     def get_min_volume_ratio_20(cls) -> float:
         """Return validated minimum 20-bar volume ratio for DAY BUY entries."""
-        return cls._validated_positive_float("MIN_VOLUME_RATIO_20", 0.5, 10.0)
+        return cls._validated_positive_float("MIN_VOLUME_RATIO_20", 0.8, 10.0)
+
+    @classmethod
+    def get_day_min_resistance_headroom_pct(cls) -> float:
+        """Return validated minimum % headroom to resistance for DAY BUY entries."""
+        return cls._validated_positive_float("DAY_MIN_RESISTANCE_HEADROOM_PCT", 2.5, 50.0)
+
+    @classmethod
+    def get_day_min_atr_pct(cls) -> float:
+        """Return validated minimum ATR% of entry price for DAY BUY entries."""
+        return cls._validated_positive_float("DAY_MIN_ATR_PCT", 0.8, 25.0)
+
+    @classmethod
+    def get_trailing_atr_multiplier(cls) -> float:
+        """Return validated base Chandelier trailing ATR multiplier."""
+        return cls._validated_positive_float("TRAILING_ATR_MULTIPLIER", 2.0, 10.0)
+
+    @classmethod
+    def get_post_tp1_tight_atr_multiplier(cls) -> float:
+        """Return validated tighter trailing ATR multiplier for strong/late DAY runners."""
+        return cls._validated_positive_float("POST_TP1_TIGHT_ATR_MULTIPLIER", 1.25, 10.0)
+
+    @classmethod
+    def get_post_tp1_tight_gain_pct(cls) -> float:
+        """Return validated gain % from wm_entry_price (cost_price fallback) to tighten DAY POST_TP1 trail."""
+        return cls._validated_positive_float("POST_TP1_TIGHT_GAIN_PCT", 8.0, 100.0)
+
+    @classmethod
+    def get_post_tp1_early_exit_cooldown_seconds(cls) -> int:
+        """Return validated cooldown seconds after EXIT_SENTINEL_TP1 before L2_EARLY_EXIT (0 disables)."""
+        raw = getattr(cls, "POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS", 600)
+        if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+            logger.warning("Invalid POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS=%r; falling back to 600", raw)
+            return 600
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS=%r; falling back to 600", raw)
+            return 600
+        if val < 0 or val > 86400:
+            logger.warning("POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS=%r out of [0, 86400]; falling back to 600", val)
+            return 600
+        return val
 
     @classmethod
     def get_mode_scoring_rules(cls, trading_mode: str | None = None) -> dict:

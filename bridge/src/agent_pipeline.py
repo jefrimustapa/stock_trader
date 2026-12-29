@@ -4555,6 +4555,77 @@ class AgentPipeline:
                     f"OVERBOUGHT_RSI: {rsi_source}={rsi_val:.2f} exceeds DAY max {max_rsi_14:.2f}."
                 )
 
+            # Resistance headroom gate (DAY BUY): avoid chasing into or above resistance
+            min_headroom_pct = BridgeConfig.get_day_min_resistance_headroom_pct()
+            raw_res = tariq_analysis.get("resistance_level") if isinstance(tariq_analysis, dict) else None
+            if raw_res is None or (isinstance(raw_res, str) and not raw_res.strip()):
+                raw_res = candidate.get("resistance_level")
+            if raw_res is None or (isinstance(raw_res, str) and not raw_res.strip()):
+                logger.warning("Missing resistance_level for DAY BUY %s; skipping RESISTANCE_HEADROOM check.", symbol)
+            elif isinstance(raw_res, bool):
+                return _reject_guardrail(
+                    f"RESISTANCE_HEADROOM: resistance_level={raw_res!r} is invalid/bool."
+                )
+            else:
+                try:
+                    res_val = float(raw_res)
+                except (ValueError, TypeError):
+                    return _reject_guardrail(
+                        f"RESISTANCE_HEADROOM: resistance_level={raw_res!r} is invalid/unparseable."
+                    )
+                if not math.isfinite(res_val) or res_val <= 0.0:
+                    return _reject_guardrail(
+                        f"RESISTANCE_HEADROOM: resistance_level={res_val!r} is non-positive/non-finite."
+                    )
+                entry_val = float(order_req_obj.entry_price)
+                if math.isfinite(entry_val) and entry_val > 0.0:
+                    headroom_pct = ((res_val - entry_val) / entry_val) * 100.0
+                    if headroom_pct < min_headroom_pct:
+                        return _reject_guardrail(
+                            f"RESISTANCE_HEADROOM: entry ${entry_val:.2f} vs resistance ${res_val:.2f} "
+                            f"gives {headroom_pct:.2f}% (< DAY min {min_headroom_pct:.2f}%)."
+                        )
+
+            # Minimum intraday volatility gate (DAY BUY): avoid dead-money chop
+            min_atr_pct = BridgeConfig.get_day_min_atr_pct()
+            entry_val = float(order_req_obj.entry_price)
+            atr_pct_val: Optional[float] = None
+            raw_atr_14 = tariq_analysis.get("atr_14") if isinstance(tariq_analysis, dict) else None
+            if raw_atr_14 is None or (isinstance(raw_atr_14, str) and not raw_atr_14.strip()):
+                raw_atr_14 = candidate.get("atr_14")
+            setup_metrics = candidate.get("setup_metrics") if isinstance(candidate.get("setup_metrics"), dict) else {}
+            raw_atr_pct = setup_metrics.get("atr_14_pct")
+            if raw_atr_pct is None or (isinstance(raw_atr_pct, str) and not raw_atr_pct.strip()):
+                raw_atr_pct = candidate.get("atr_14_pct")
+            if raw_atr_14 is not None and not (isinstance(raw_atr_14, str) and not raw_atr_14.strip()):
+                if isinstance(raw_atr_14, bool):
+                    return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14={raw_atr_14!r} is invalid/bool.")
+                try:
+                    parsed_atr = float(raw_atr_14)
+                except (ValueError, TypeError):
+                    return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14={raw_atr_14!r} is invalid/unparseable.")
+                if not math.isfinite(parsed_atr) or parsed_atr <= 0.0:
+                    return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14={parsed_atr!r} is non-positive/non-finite.")
+                if math.isfinite(entry_val) and entry_val > 0.0:
+                    atr_pct_val = (parsed_atr / entry_val) * 100.0
+            elif raw_atr_pct is not None and not (isinstance(raw_atr_pct, str) and not raw_atr_pct.strip()):
+                if isinstance(raw_atr_pct, bool):
+                    return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14_pct={raw_atr_pct!r} is invalid/bool.")
+                try:
+                    parsed_atr_pct = float(raw_atr_pct)
+                except (ValueError, TypeError):
+                    return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14_pct={raw_atr_pct!r} is invalid/unparseable.")
+                if not math.isfinite(parsed_atr_pct) or parsed_atr_pct <= 0.0:
+                    return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14_pct={parsed_atr_pct!r} is non-positive/non-finite.")
+                atr_pct_val = parsed_atr_pct
+            else:
+                logger.warning("Missing atr_14/atr_14_pct for DAY BUY %s; skipping LOW_VOLATILITY_ATR check.", symbol)
+
+            if atr_pct_val is not None and atr_pct_val < min_atr_pct:
+                return _reject_guardrail(
+                    f"LOW_VOLATILITY_ATR: atr_pct={atr_pct_val:.2f}% below DAY min {min_atr_pct:.2f}%."
+                )
+
         if getattr(BridgeConfig, "SAME_DAY_EARNINGS_COOLDOWN_ENABLED", True):
             raw_nawwar_et = nawwar_analysis.get("earnings_today") if isinstance(nawwar_analysis, dict) else None
             raw_cand_et = candidate.get("earnings_today")
@@ -5303,27 +5374,99 @@ class AgentPipeline:
                     held_action = str(haziq_data.get("held_action", "HOLD")).upper()
                     if held_action == "EXIT_REQUEST":
                         stage_reached = "L2_EARLY_EXIT"
-                        final_decision = "AGENT_EARLY_EXIT_DISPATCHED"
-                        exit_qty = haziq_data.get("quantity") or candidate.get("held_qty")
-                        conn.commit()
-                        exit_res = self.execute_position_exit(
-                            symbol=sym,
-                            quantity=abs(int(exit_qty)) if exit_qty is not None else None,
-                            reason=str(haziq_data.get("reason") or "AGENT_EARLY_EXIT"),
-                            exit_price=haziq_data.get("exit_price"),
-                        )
-                        if exit_res.get("success") and not exit_res.get("skipped"):
-                            order_id = exit_res.get("order_id")
-                            client_order_id = exit_res.get("client_order_id")
-                            order_result = exit_res
-                            conn.execute(
-                                "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
-                                (cycle_id,),
+                        cooldown_s = BridgeConfig.get_post_tp1_early_exit_cooldown_seconds()
+                        cooldown_active = False
+                        if cooldown_s > 0:
+                            held_qty_raw = candidate.get("held_qty")
+                            held_qty_val = None
+                            if held_qty_raw is not None and not isinstance(held_qty_raw, bool):
+                                try:
+                                    parsed_hq = float(held_qty_raw)
+                                    if math.isfinite(parsed_hq) and parsed_hq != 0.0:
+                                        held_qty_val = parsed_hq
+                                except (ValueError, TypeError):
+                                    held_qty_val = None
+                            if held_qty_val is not None:
+                                expected_entry_side = "SELL" if held_qty_val < 0 else "BUY"
+                                active_entry_row = conn.execute(
+                                    """
+                                    SELECT id, order_side FROM paper_orders
+                                    WHERE symbol = ? AND order_side = ? AND status = 'FILLED'
+                                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                                      AND COALESCE(source, '') != 'AGENT_EARLY_EXIT'
+                                    ORDER BY id DESC LIMIT 1
+                                    """,
+                                    (sym, expected_entry_side),
+                                ).fetchone()
+                                tp1_exit_side = "BUY" if held_qty_val < 0 else "SELL"
+                            else:
+                                active_entry_row = conn.execute(
+                                    """
+                                    SELECT id, order_side FROM paper_orders
+                                    WHERE symbol = ? AND status = 'FILLED'
+                                      AND order_side IN ('BUY', 'SELL')
+                                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                                      AND COALESCE(source, '') != 'AGENT_EARLY_EXIT'
+                                    ORDER BY id DESC LIMIT 1
+                                    """,
+                                    (sym,),
+                                ).fetchone()
+                                if active_entry_row and active_entry_row["order_side"]:
+                                    tp1_exit_side = "BUY" if str(active_entry_row["order_side"]).upper() == "SELL" else "SELL"
+                                else:
+                                    tp1_exit_side = "SELL"
+                            min_tp1_id = int(active_entry_row["id"]) if active_entry_row else 0
+                            tp1_recent = conn.execute(
+                                """
+                                SELECT created_at FROM paper_orders
+                                WHERE symbol = ? AND order_side = ? AND status = 'FILLED'
+                                  AND source = 'EXIT_SENTINEL_TP1' AND id > ?
+                                ORDER BY id DESC LIMIT 1
+                                """,
+                                (sym, tp1_exit_side, min_tp1_id),
+                            ).fetchone()
+                            if tp1_recent and tp1_recent["created_at"]:
+                                try:
+                                    tp1_dt = datetime.fromisoformat(str(tp1_recent["created_at"]).replace("Z", "+00:00"))
+                                    if tp1_dt.tzinfo is None:
+                                        tp1_dt = tp1_dt.replace(tzinfo=timezone.utc)
+                                    tp1_age = (datetime.now(timezone.utc) - tp1_dt.astimezone(timezone.utc)).total_seconds()
+                                    if tp1_age < 0.0:
+                                        logger.warning(
+                                            "[Haziq] [L2_EARLY_EXIT] Negative TP1 age %.1fs for %s (clock skew/future created_at=%r); skipping cooldown.",
+                                            tp1_age, sym, tp1_recent["created_at"],
+                                        )
+                                    elif tp1_age < cooldown_s:
+                                        cooldown_active = True
+                                        final_decision = "POST_TP1_COOLDOWN_ACTIVE"
+                                        logger.info(
+                                            "[Haziq] [L2_EARLY_EXIT] Deferring exit for %s: EXIT_SENTINEL_TP1 filled %.1fs ago (< %ds cooldown).",
+                                            sym, tp1_age, cooldown_s,
+                                        )
+                                except (ValueError, TypeError) as ts_err:
+                                    logger.warning("Invalid TP1 created_at=%r for %s: %s", tp1_recent["created_at"], sym, ts_err)
+                        if not cooldown_active:
+                            final_decision = "AGENT_EARLY_EXIT_DISPATCHED"
+                            exit_qty = haziq_data.get("quantity") or candidate.get("held_qty")
+                            conn.commit()
+                            exit_res = self.execute_position_exit(
+                                symbol=sym,
+                                quantity=abs(int(exit_qty)) if exit_qty is not None else None,
+                                reason=str(haziq_data.get("reason") or "AGENT_EARLY_EXIT"),
+                                exit_price=haziq_data.get("exit_price"),
                             )
-                        elif exit_res.get("skipped") or exit_res.get("retry_next_cycle"):
-                            final_decision = "AGENT_EARLY_EXIT_RETRY_DEFERRED"
-                        else:
-                            final_decision = "AGENT_EARLY_EXIT_FAILED"
+                            if exit_res.get("success") and not exit_res.get("skipped"):
+                                order_id = exit_res.get("order_id")
+                                client_order_id = exit_res.get("client_order_id")
+                                order_result = exit_res
+                                conn.execute(
+                                    "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
+                                    (cycle_id,),
+                                )
+                            elif exit_res.get("skipped") or exit_res.get("retry_next_cycle"):
+                                final_decision = "AGENT_EARLY_EXIT_RETRY_DEFERRED"
+                            else:
+                                final_decision = "AGENT_EARLY_EXIT_FAILED"
                     else:
                         stage_reached = "ACTIVE_WATCH"
                         final_decision = "HOLD_POSITION_MAINTAINED"
@@ -5917,8 +6060,8 @@ class AgentPipeline:
                     cancel_reason=f"Auto-cancelled by position exit ({reason})",
                 )
                 if isinstance(cancel_res, dict) and cancel_res.get("already_filled") is True:
+                    saw_already_filled_exit = True
                     if str(o["order_side"] or "").upper() == exit_side:
-                        saw_already_filled_exit = True
                         f_qty = max(
                             int(cancel_res.get("dealt_qty") or 0),
                             int(cancel_res.get("quantity") or 0),
@@ -5929,14 +6072,11 @@ class AgentPipeline:
                             "Open %s order %s for %s was already FILLED_ALL during exit cancel; deferring replacement exit to next cycle.",
                             exit_side, oid, symbol,
                         )
-                    elif hasattr(client, "invalidate_positions_cache"):
-                        try:
-                            client.invalidate_positions_cache()
-                        except Exception as inv_err:
-                            logger.warning(
-                                "Failed to invalidate positions cache after opposite-side FILLED_ALL cancel for %s: %s",
-                                symbol, inv_err,
-                            )
+                    else:
+                        logger.warning(
+                            "Opposite-side open %s order %s for %s was already FILLED_ALL during exit cancel; deferring exit to next cycle to avoid stale qty.",
+                            o["order_side"], oid, symbol,
+                        )
                 elif str(o["order_side"] or "").upper() == exit_side:
                     if isinstance(cancel_res, dict) and cancel_res.get("success") is False:
                         cancel_failures.append(str(oid))
@@ -6956,11 +7096,21 @@ class AgentPipeline:
                         symbol, "SHORT" if is_short else "LONG", wm_err,
                     )
                     continue
+                trail_mult = BridgeConfig.get_trailing_atr_multiplier()
+                be_ref_price = wm_entry_price if wm_entry_price > 0.0 else cost_price
+                if pos_mode == "DAY":
+                    tight_mult = BridgeConfig.get_post_tp1_tight_atr_multiplier()
+                    tight_gain_pct = BridgeConfig.get_post_tp1_tight_gain_pct()
+                    gain_pct = 0.0
+                    if be_ref_price > 0.0:
+                        gain_pct = (((be_ref_price - lwm) / be_ref_price) if is_short else ((hwm - be_ref_price) / be_ref_price)) * 100.0
+                    if gain_pct >= tight_gain_pct or current_ny.time() >= time(14, 30):
+                        trail_mult = min(trail_mult, tight_mult)
                 if is_short:
-                    trailing_stop = min(cost_price, round(lwm + (2.0 * atr), 2))
+                    trailing_stop = min(be_ref_price, round(lwm + (trail_mult * atr), 2)) if be_ref_price > 0.0 else round(lwm + (trail_mult * atr), 2)
                     trailing_triggered = current_price >= trailing_stop
                 else:
-                    trailing_stop = max(cost_price, round(hwm - (2.0 * atr), 2))
+                    trailing_stop = max(be_ref_price, round(hwm - (trail_mult * atr), 2)) if be_ref_price > 0.0 else round(hwm - (trail_mult * atr), 2)
                     trailing_triggered = current_price <= trailing_stop
 
                 if trailing_triggered:
@@ -8898,7 +9048,21 @@ class AgentPipeline:
                 }
 
             current_status = row["status"]
-            if current_status in ("CANCELLED", "FILLED", "REJECTED"):
+            if current_status == "FILLED":
+                order_qty = int(row["quantity"] or 0)
+                filled_qty = max(int(row["dealt_qty"] or 0), order_qty)
+                return {
+                    "success": False,
+                    "already_filled": True,
+                    "order_id": row["order_id"],
+                    "client_order_id": row["client_order_id"],
+                    "symbol": row["symbol"],
+                    "quantity": order_qty,
+                    "dealt_qty": filled_qty,
+                    "status": "FILLED",
+                    "message": f"Order cannot be cancelled because it is already {current_status}.",
+                }
+            if current_status in ("CANCELLED", "REJECTED"):
                 return {
                     "success": False,
                     "message": f"Order cannot be cancelled because it is already {current_status}."

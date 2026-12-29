@@ -778,14 +778,14 @@ def _score_rule_based(
             pos_hit = True
 
     mode_upper = str(trading_mode or "DAY").strip().upper()
-    day_max_rsi = float(getattr(BridgeConfig, "DAY_MAX_RSI_14", 75.0) or 75.0)
+    day_max_rsi = BridgeConfig.get_day_max_rsi_14()
     raw_rsi = indicators.get("rsi_14")
     if mode_upper == "DAY":
         if not _is_valid_num(raw_rsi):
             return "SKIP", 0.0, "OVERBOUGHT_RSI: missing rsi_14 for DAY BUY"
         if float(raw_rsi) > day_max_rsi:
             return "SKIP", 0.0, f"OVERBOUGHT_RSI ({float(raw_rsi):.1f} > {day_max_rsi:.1f})"
-        min_vr20 = float(getattr(BridgeConfig, "MIN_VOLUME_RATIO_20", 0.50) or 0.50)
+        min_vr20 = BridgeConfig.get_min_volume_ratio_20()
         raw_vr20 = indicators.get("volume_ratio_20")
         if raw_vr20 is not None and (not _is_valid_num(raw_vr20) or float(raw_vr20) < min_vr20):
             vr_str = f"{float(raw_vr20):.2f}" if _is_valid_num(raw_vr20) else "invalid"

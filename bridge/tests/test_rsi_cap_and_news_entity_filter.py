@@ -25,7 +25,7 @@ class TestDayMaxRsiConfig(unittest.TestCase):
 
         for bad in (50.0, 49.9, 100.1, 0.0, -5.0, float("nan"), float("inf"), float("-inf"), True, False, "bad", None):
             with patch.object(BridgeConfig, "DAY_MAX_RSI_14", bad):
-                self.assertEqual(BridgeConfig.get_day_max_rsi_14(), 75.0, msg=f"bad={bad!r}")
+                self.assertEqual(BridgeConfig.get_day_max_rsi_14(), 70.0, msg=f"bad={bad!r}")
 
         with patch.object(BridgeConfig, "DAY_MAX_RSI_14", 100.0):
             self.assertEqual(BridgeConfig.get_day_max_rsi_14(), 100.0)
@@ -103,12 +103,12 @@ class TestOverboughtRsiGuardrail(unittest.TestCase):
         self.assertIn("OVERBOUGHT_RSI", str(res.get("message") or ""))
 
     def test_bva_rsi_boundaries_and_fallback(self) -> None:
-        # 75.01 rejected
-        res_hi = self._run_submit(mode="DAY", indicators={"rsi_14": 75.01, "volume_ratio_20": 1.2})
+        # 70.01 rejected (default DAY_MAX_RSI_14=70.0)
+        res_hi = self._run_submit(mode="DAY", indicators={"rsi_14": 70.01, "volume_ratio_20": 1.2})
         self.assertIn("OVERBOUGHT_RSI", str(res_hi.get("message") or ""))
 
-        # 75.00 and 74.99 and 0.0 NOT rejected by OVERBOUGHT_RSI
-        for ok_rsi in (75.0, 74.99, 0.0):
+        # 70.00 and 69.99 and 0.0 NOT rejected by OVERBOUGHT_RSI
+        for ok_rsi in (70.0, 69.99, 0.0):
             res_ok = self._run_submit(mode="DAY", indicators={"rsi_14": ok_rsi, "volume_ratio_20": 1.2})
             self.assertNotIn("OVERBOUGHT_RSI", str(res_ok.get("message") or ""))
 
