@@ -6500,18 +6500,23 @@ class AgentPipeline:
             # Fetch structural SL, TP, trading_mode, and source from paper_orders matching the position's entry side
             with self._get_connection() as conn:
                 entry_row = conn.execute("""
-                    SELECT stop_loss_price, take_profit_price, entry_price, trading_mode, source
+                    SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source
                     FROM paper_orders
                     WHERE symbol = ? AND order_side = ? AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
                     ORDER BY id DESC LIMIT 1
                 """, (symbol, entry_side)).fetchone()
 
-                tp1_row = conn.execute("""
-                    SELECT id FROM paper_orders
-                    WHERE symbol = ? AND order_side = ? AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
-                      AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
-                    LIMIT 1
-                """, (symbol, exit_side)).fetchone()
+                tp1_row = (
+                    conn.execute("""
+                        SELECT id FROM paper_orders
+                        WHERE symbol = ? AND order_side = ? AND id > ?
+                          AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
+                          AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
+                        LIMIT 1
+                    """, (symbol, exit_side, entry_row["id"])).fetchone()
+                    if entry_row
+                    else None
+                )
 
                 open_exit_row = conn.execute("""
                     SELECT id, order_id, status FROM paper_orders
