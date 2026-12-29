@@ -358,6 +358,40 @@ class TestPositionEpisodeId(unittest.TestCase):
         wm = self._get_wm("US.USAR")
         self.assertIsNone(wm["position_episode_id"])
 
+    def test_watermark_resets_when_tagged_episode_replaces_legacy_none(self):
+        """Legacy NULL POST_TP1 watermark MUST archive & reset when EP-2 replaces it."""
+        self.pipeline._update_chandelier_watermark(
+            "US.USAR", False, 10.0, phase="POST_TP1", position_episode_id=None
+        )
+        hwm, lwm = self.pipeline._update_chandelier_watermark(
+            "US.USAR", False, 7.50, phase="POST_TP1", position_episode_id="EP-2"
+        )
+        self.assertEqual((hwm, lwm), (7.50, 7.50))
+        wm = self._get_wm("US.USAR")
+        self.assertEqual(wm["position_episode_id"], "EP-2")
+
+    def test_resolve_does_not_reuse_closed_episode_even_when_reuse_active_true(self):
+        """A closed episode (with EXIT_SENTINEL_* non-TP1 exit) must NEVER be reused."""
+        self._insert_order(
+            client_order_id="CL-EP-1", order_id="CL1", cycle_id="CC1",
+            symbol="US.USAR", order_side="BUY", quantity=20, dealt_qty=20,
+            entry_price=7.0, position_episode_id="EP-CLOSED",
+            created_at="2026-12-28T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="CL-EP-CLOSE", order_id="CL2", cycle_id="XC1",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=20,
+            entry_price=7.50, source="EXIT_SENTINEL_STOP_LOSS",
+            position_episode_id="EP-CLOSED",
+            created_at="2026-12-28T16:00:00+00:00",
+        )
+        with self.pipeline._get_connection() as conn:
+            fresh = self.pipeline._resolve_or_create_episode_id(
+                conn, "US.USAR", "BUY", reuse_active=True
+            )
+        self.assertTrue(fresh.startswith("EP-"))
+        self.assertNotEqual(fresh, "EP-CLOSED")
+
     def test_scale_in_after_tp1_with_episode_id_stays_post_tp1(self):
         """Scale-in sharing EP-2 after EXIT_SENTINEL_TP1 stays in POST_TP1."""
         self._insert_order(

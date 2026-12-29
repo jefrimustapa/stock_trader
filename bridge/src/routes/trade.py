@@ -400,7 +400,7 @@ def _build_positions_response(caller: str, force_refresh: bool = False):
                   AND order_side = ?
                   AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
                   AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
-                  AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED', 'FAILED')
+                  AND status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED')
                 ORDER BY CASE WHEN status = 'FILLED' THEN 0 ELSE 1 END, id DESC LIMIT 1
             """, (code, clean_sym, entry_side)).fetchone()
 
@@ -521,6 +521,7 @@ def _build_positions_response(caller: str, force_refresh: bool = False):
                         SELECT updated_at FROM exit_sentinel_watermarks
                         WHERE (symbol = ? OR symbol = ?)
                           AND position_side = ?
+                          AND (position_episode_id IS NULL OR position_episode_id = '')
                           AND phase = 'POST_TP1'
                         ORDER BY updated_at DESC
                     """, (code, clean_sym, pos_side)).fetchall()

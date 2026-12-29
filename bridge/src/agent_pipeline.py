@@ -4717,6 +4717,28 @@ class AgentPipeline:
             if not fee_gate["passed"]:
                 return _reject_guardrail(f"FEE_DRAG_GATE: {fee_gate['reason']}")
 
+            # Capture pre-submit scale-in state BEFORE submit_order so an immediate fill
+            # never tricks a fresh entry into reusing a prior closed episode's ID.
+            pre_submit_is_scale_in = bool(candidate.get("is_held"))
+            buy_side_pre = order_req_data.get("order_side", "BUY")
+            try:
+                live_positions_pre = client.query_positions(force_refresh=True) if hasattr(client, "query_positions") else []
+                pre_submit_is_scale_in = False
+                for _lp in (live_positions_pre or []):
+                    if normalize_symbol(_lp.get("code", "")) == normalize_symbol(symbol):
+                        try:
+                            _lq = float(_lp.get("qty", 0) or 0.0)
+                        except (TypeError, ValueError):
+                            _lq = 0.0
+                        if math.isfinite(_lq) and ((buy_side_pre == "BUY" and _lq > 0) or (buy_side_pre == "SELL" and _lq < 0)):
+                            pre_submit_is_scale_in = True
+                            break
+            except Exception as _ep_err:
+                logger.warning(
+                    "Failed to check pre-submit live position for episode reuse on %s (using candidate is_held=%s): %s",
+                    symbol, pre_submit_is_scale_in, _ep_err,
+                )
+
             gateway_resp = client.submit_order(order_req_data)
             opend_status = client.get_connection_status()
             order_id = gateway_resp.get("order_id")
@@ -4751,24 +4773,9 @@ class AgentPipeline:
             )
             max_bp_snapshot = self.get_max_buying_power_limit()
 
-            # Reuse active episode ID only when scaling into an already-open same-side broker position.
-            # Keep network call OUTSIDE the SQLite connection context to avoid holding DB locks.
-            is_scale_in = bool(candidate.get("is_held"))
-            try:
-                live_positions = client.query_positions(force_refresh=True) if hasattr(client, "query_positions") else []
-                is_scale_in = False
-                for _lp in (live_positions or []):
-                    if normalize_symbol(_lp.get("code", "")) == normalize_symbol(symbol):
-                        _lq = int(_lp.get("qty", 0) or 0)
-                        if (buy_side == "BUY" and _lq > 0) or (buy_side == "SELL" and _lq < 0):
-                            is_scale_in = True
-                            break
-            except Exception as _ep_err:
-                logger.warning("Failed to check live position for episode reuse on %s (using candidate is_held=%s): %s", symbol, is_scale_in, _ep_err)
-
             with self._get_connection() as conn:
                 entry_episode_id = self._resolve_or_create_episode_id(
-                    conn, symbol, buy_side, reuse_active=is_scale_in, now_utc=now_utc
+                    conn, symbol, buy_side, reuse_active=pre_submit_is_scale_in, now_utc=now_utc
                 )
                 conn.execute("""
                     INSERT INTO paper_orders (
@@ -5957,8 +5964,8 @@ class AgentPipeline:
         exit_bp_snapshot = self.get_max_buying_power_limit()
         with self._get_connection() as conn:
             exit_entry_side = "SELL" if is_short else "BUY"
-            active_ep_row = conn.execute("""
-                SELECT position_episode_id FROM paper_orders
+            active_ep_candidates = conn.execute("""
+                SELECT id, position_episode_id, created_at FROM paper_orders
                 WHERE symbol = ? AND order_side = ?
                   AND (
                       status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
@@ -5966,8 +5973,12 @@ class AgentPipeline:
                   )
                   AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
                   AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
-                ORDER BY id DESC LIMIT 1
-            """, (symbol, exit_entry_side)).fetchone()
+            """, (symbol, exit_entry_side)).fetchall()
+            active_ep_row = (
+                max(active_ep_candidates, key=self._order_sort_key)
+                if active_ep_candidates
+                else None
+            )
             exit_episode_id = (
                 str(active_ep_row["position_episode_id"]).strip() or None
                 if active_ep_row and active_ep_row["position_episode_id"]
@@ -6142,7 +6153,22 @@ class AgentPipeline:
         )
 
     @staticmethod
+    def _order_sort_key(ord_row: sqlite3.Row) -> Tuple[int, float, int]:
+        """Chronological UTC sort key (naive OpenD strings treated as NY_TZ, malformed first)."""
+        raw_ts = str(ord_row["created_at"] or "").strip()
+        if raw_ts:
+            try:
+                dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=NY_TZ)
+                return (0, dt.astimezone(timezone.utc).timestamp(), int(ord_row["id"] or 0))
+            except ValueError:
+                pass
+        return (-1, 0.0, int(ord_row["id"] or 0))
+
+    @classmethod
     def _resolve_or_create_episode_id(
+        cls,
         conn: sqlite3.Connection,
         symbol: str,
         entry_side: str,
@@ -6150,11 +6176,11 @@ class AgentPipeline:
         reuse_active: bool = False,
         now_utc: Optional[datetime] = None,
     ) -> str:
-        """Reuse the active open position_episode_id on scale-in, else mint a fresh EP-<UTC>-<6hex>."""
+        """Reuse an open (non-closed) position_episode_id on scale-in, else mint EP-<UTC>-<6hex>."""
         if reuse_active:
-            existing = conn.execute(
+            candidates = conn.execute(
                 """
-                SELECT position_episode_id FROM paper_orders
+                SELECT id, position_episode_id, created_at FROM paper_orders
                 WHERE symbol = ? AND order_side = ?
                   AND position_episode_id IS NOT NULL AND position_episode_id != ''
                   AND (
@@ -6163,12 +6189,29 @@ class AgentPipeline:
                   )
                   AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
                   AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
-                ORDER BY id DESC LIMIT 1
                 """,
                 (symbol, entry_side),
-            ).fetchone()
-            if existing and existing["position_episode_id"]:
-                return str(existing["position_episode_id"]).strip()
+            ).fetchall()
+            if candidates:
+                latest = max(candidates, key=cls._order_sort_key)
+                cand_ep = str(latest["position_episode_id"]).strip()
+                if cand_ep:
+                    closed_row = conn.execute(
+                        """
+                        SELECT 1 FROM paper_orders
+                        WHERE symbol = ? AND position_episode_id = ?
+                          AND COALESCE(source, '') LIKE 'EXIT_SENTINEL%'
+                          AND COALESCE(source, '') != 'EXIT_SENTINEL_TP1'
+                          AND (
+                              status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                              OR COALESCE(dealt_qty, 0) > 0
+                          )
+                        LIMIT 1
+                        """,
+                        (symbol, cand_ep),
+                    ).fetchone()
+                    if closed_row is None:
+                        return cand_ep
         ref = now_utc or datetime.now(timezone.utc)
         return f"EP-{ref.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
 
@@ -6228,7 +6271,7 @@ class AgentPipeline:
             same_side = bool(row and row["position_side"] == side)
             prev_phase = str(row["phase"] or "POST_TP1").strip().upper() if row else None
             prev_ep = str(row["position_episode_id"] or "").strip() or None if row else None
-            episode_changed = bool(prev_ep and prev_ep != norm_ep)
+            episode_changed = bool(prev_ep != norm_ep and (prev_ep is not None or norm_ep is not None))
             if same_side and not episode_changed and prev_phase == norm_phase:
                 prev_hwm = self._coerce_optional_positive_float(row["high_water_mark"])
                 prev_lwm = self._coerce_optional_positive_float(row["low_water_mark"])
@@ -6588,19 +6631,6 @@ class AgentPipeline:
             with self._get_connection() as conn:
                 _inactive_statuses = ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED")
 
-                def _order_sort_key(ord_row: sqlite3.Row):
-                    raw_ts = str(ord_row["created_at"] or "").strip()
-                    if raw_ts:
-                        try:
-                            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
-                            if dt.tzinfo is None:
-                                # Match _normalize_opend_timestamp: naive OpenD timestamps are America/New_York
-                                dt = dt.replace(tzinfo=NY_TZ)
-                            return (0, dt.astimezone(timezone.utc).timestamp(), int(ord_row["id"] or 0))
-                        except ValueError:
-                            pass
-                    return (-1, 0.0, int(ord_row["id"] or 0))
-
                 entry_candidates = conn.execute("""
                     SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source, position_episode_id, created_at
                     FROM paper_orders
@@ -6612,7 +6642,7 @@ class AgentPipeline:
                       AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
                       AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
                 """, (symbol, entry_side)).fetchall()
-                entry_row = max(entry_candidates, key=_order_sort_key) if entry_candidates else None
+                entry_row = max(entry_candidates, key=self._order_sort_key) if entry_candidates else None
                 pos_episode_id = (
                     str(entry_row["position_episode_id"] or "").strip() or None
                     if entry_row
@@ -6639,11 +6669,11 @@ class AgentPipeline:
                     # and scale-ins after a partial TP1 exit.
                     ep_orders = sorted(
                         conn.execute("""
-                            SELECT id, order_side, quantity, dealt_qty, status, source, message, created_at
+                            SELECT id, order_side, quantity, dealt_qty, status, source, created_at
                             FROM paper_orders
                             WHERE symbol = ?
                         """, (symbol,)).fetchall(),
-                        key=_order_sort_key,
+                        key=self._order_sort_key,
                     )
                     net_qty = 0
                     ep_tp1 = None
