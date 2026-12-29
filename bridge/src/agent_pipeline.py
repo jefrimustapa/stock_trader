@@ -4722,17 +4722,18 @@ class AgentPipeline:
             pre_submit_is_scale_in = bool(candidate.get("is_held"))
             buy_side_pre = order_req_data.get("order_side", "BUY")
             try:
-                live_positions_pre = client.query_positions(force_refresh=True) if hasattr(client, "query_positions") else []
-                pre_submit_is_scale_in = False
-                for _lp in (live_positions_pre or []):
-                    if normalize_symbol(_lp.get("code", "")) == normalize_symbol(symbol):
-                        try:
-                            _lq = float(_lp.get("qty", 0) or 0.0)
-                        except (TypeError, ValueError):
-                            _lq = 0.0
-                        if math.isfinite(_lq) and ((buy_side_pre == "BUY" and _lq > 0) or (buy_side_pre == "SELL" and _lq < 0)):
-                            pre_submit_is_scale_in = True
-                            break
+                if hasattr(client, "query_positions"):
+                    live_positions_pre = client.query_positions(force_refresh=True)
+                    pre_submit_is_scale_in = False
+                    for _lp in (live_positions_pre or []):
+                        if normalize_symbol(_lp.get("code", "")) == normalize_symbol(symbol):
+                            try:
+                                _lq = float(_lp.get("qty", 0) or 0.0)
+                            except (TypeError, ValueError):
+                                _lq = 0.0
+                            if math.isfinite(_lq) and ((buy_side_pre == "BUY" and _lq > 0) or (buy_side_pre == "SELL" and _lq < 0)):
+                                pre_submit_is_scale_in = True
+                                break
             except Exception as _ep_err:
                 logger.warning(
                     "Failed to check pre-submit live position for episode reuse on %s (using candidate is_held=%s): %s",
@@ -6175,14 +6176,13 @@ class AgentPipeline:
         *,
         reuse_active: bool = False,
         now_utc: Optional[datetime] = None,
-    ) -> str:
-        """Reuse an open (non-closed) position_episode_id on scale-in, else mint EP-<UTC>-<6hex>."""
+    ) -> Optional[str]:
+        """Reuse an open (non-closed) position_episode_id on scale-in (or None for legacy NULL), else mint EP-<UTC>-<6hex>."""
         if reuse_active:
             candidates = conn.execute(
                 """
                 SELECT id, position_episode_id, created_at FROM paper_orders
                 WHERE symbol = ? AND order_side = ?
-                  AND position_episode_id IS NOT NULL AND position_episode_id != ''
                   AND (
                       status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
                       OR COALESCE(dealt_qty, 0) > 0
@@ -6194,23 +6194,46 @@ class AgentPipeline:
             ).fetchall()
             if candidates:
                 latest = max(candidates, key=cls._order_sort_key)
-                cand_ep = str(latest["position_episode_id"]).strip()
-                if cand_ep:
-                    closed_row = conn.execute(
+                cand_ep = str(latest["position_episode_id"] or "").strip()
+                if not cand_ep:
+                    # Scaling into an active legacy/BROKER_IMPORT (NULL) episode: keep NULL
+                    # so L4 continues using chronological replay instead of orphaning prior TP1.
+                    return None
+                closed_row = conn.execute(
+                    """
+                    SELECT 1 FROM paper_orders
+                    WHERE symbol = ? AND position_episode_id = ?
+                      AND COALESCE(source, '') LIKE 'EXIT_SENTINEL%'
+                      AND COALESCE(source, '') != 'EXIT_SENTINEL_TP1'
+                      AND (
+                          status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                          OR COALESCE(dealt_qty, 0) > 0
+                      )
+                    LIMIT 1
+                    """,
+                    (symbol, cand_ep),
+                ).fetchone()
+                if closed_row is None:
+                    # Also verify non-EXIT_SENTINEL closes (AGENT_EARLY_EXIT / MANUAL_LIQUIDATION)
+                    # have not flattened this episode to 0.
+                    ep_rows = conn.execute(
                         """
-                        SELECT 1 FROM paper_orders
+                        SELECT order_side, quantity, dealt_qty, status FROM paper_orders
                         WHERE symbol = ? AND position_episode_id = ?
-                          AND COALESCE(source, '') LIKE 'EXIT_SENTINEL%'
-                          AND COALESCE(source, '') != 'EXIT_SENTINEL_TP1'
-                          AND (
-                              status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
-                              OR COALESCE(dealt_qty, 0) > 0
-                          )
-                        LIMIT 1
                         """,
                         (symbol, cand_ep),
-                    ).fetchone()
-                    if closed_row is None:
+                    ).fetchall()
+                    net_ep = 0
+                    for _er in ep_rows:
+                        _st = str(_er["status"] or "").upper()
+                        _dq = int(_er["dealt_qty"]) if _er["dealt_qty"] is not None else 0
+                        _oq = int(_er["quantity"] or 0)
+                        _q = _dq if _dq > 0 else (0 if _st in ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED", "SUBMITTED", "PENDING") else _oq)
+                        if _q > 0:
+                            _sd = str(_er["order_side"] or "").upper()
+                            net_ep += _q if _sd == "BUY" else (-_q if _sd == "SELL" else 0)
+                    is_open = (net_ep > 0) if entry_side == "BUY" else (net_ep < 0)
+                    if is_open:
                         return cand_ep
         ref = now_utc or datetime.now(timezone.utc)
         return f"EP-{ref.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -6243,14 +6266,25 @@ class AgentPipeline:
                 current_price, symbol, side, norm_phase,
             )
             with self._get_connection() as conn:
-                existing = conn.execute(
-                    """
-                    SELECT high_water_mark, low_water_mark
-                    FROM exit_sentinel_watermarks
-                    WHERE symbol = ? AND position_side = ? AND phase = ?
-                    """,
-                    (symbol, side, norm_phase),
-                ).fetchone()
+                if norm_ep is not None:
+                    existing = conn.execute(
+                        """
+                        SELECT high_water_mark, low_water_mark
+                        FROM exit_sentinel_watermarks
+                        WHERE symbol = ? AND position_side = ? AND phase = ? AND position_episode_id = ?
+                        """,
+                        (symbol, side, norm_phase, norm_ep),
+                    ).fetchone()
+                else:
+                    existing = conn.execute(
+                        """
+                        SELECT high_water_mark, low_water_mark
+                        FROM exit_sentinel_watermarks
+                        WHERE symbol = ? AND position_side = ? AND phase = ?
+                          AND (position_episode_id IS NULL OR position_episode_id = '')
+                        """,
+                        (symbol, side, norm_phase),
+                    ).fetchone()
             if existing is not None:
                 ehwm = self._coerce_optional_positive_float(existing["high_water_mark"]) or 0.0
                 elwm = self._coerce_optional_positive_float(existing["low_water_mark"]) or 0.0

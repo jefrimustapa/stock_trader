@@ -392,6 +392,47 @@ class TestPositionEpisodeId(unittest.TestCase):
         self.assertTrue(fresh.startswith("EP-"))
         self.assertNotEqual(fresh, "EP-CLOSED")
 
+    def test_resolve_scale_in_onto_legacy_null_keeps_null(self):
+        """Scaling into an active NULL legacy episode returns None (does not mint or resurrect old EP)."""
+        self._insert_order(
+            client_order_id="LG-OLD", order_id="LGO", cycle_id="CLG0",
+            symbol="US.USAR", order_side="BUY", quantity=20, dealt_qty=20,
+            entry_price=6.50, position_episode_id="EP-OLD",
+            created_at="2026-12-27T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="LG-CUR", order_id="LGC", cycle_id="CLG1",
+            symbol="US.USAR", order_side="BUY", quantity=20, dealt_qty=20,
+            entry_price=7.00, position_episode_id=None,
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        with self.pipeline._get_connection() as conn:
+            res = self.pipeline._resolve_or_create_episode_id(
+                conn, "US.USAR", "BUY", reuse_active=True
+            )
+        self.assertIsNone(res)
+
+    def test_resolve_does_not_reuse_episode_flattened_by_manual_liquidation(self):
+        """An episode closed to net_qty=0 via MANUAL_LIQUIDATION must mint a fresh ID."""
+        self._insert_order(
+            client_order_id="MLC-1", order_id="MC1", cycle_id="CMC1",
+            symbol="US.USAR", order_side="BUY", quantity=20, dealt_qty=20,
+            entry_price=7.00, position_episode_id="EP-ML-CLOSED",
+            created_at="2026-12-28T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="MLC-2", order_id="MC2", cycle_id="XMC1",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=20,
+            entry_price=7.40, source="MANUAL_LIQUIDATION", position_episode_id="EP-ML-CLOSED",
+            created_at="2026-12-28T16:00:00+00:00",
+        )
+        with self.pipeline._get_connection() as conn:
+            res = self.pipeline._resolve_or_create_episode_id(
+                conn, "US.USAR", "BUY", reuse_active=True
+            )
+        self.assertTrue(res.startswith("EP-"))
+        self.assertNotEqual(res, "EP-ML-CLOSED")
+
     def test_scale_in_after_tp1_with_episode_id_stays_post_tp1(self):
         """Scale-in sharing EP-2 after EXIT_SENTINEL_TP1 stays in POST_TP1."""
         self._insert_order(
