@@ -6500,15 +6500,6 @@ class AgentPipeline:
             # Fetch structural SL, TP, trading_mode, and source from paper_orders matching the position's entry side
             with self._get_connection() as conn:
                 _inactive_statuses = ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED")
-                _full_close_sources = (
-                    "EXIT_SENTINEL_DAY_TIME_EXIT",
-                    "EXIT_SENTINEL_STOP_LOSS",
-                    "EXIT_SENTINEL_CHANDELIER_TRAILING",
-                    "EXIT_SENTINEL_TAKE_PROFIT",
-                    "EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
-                    "AGENT_EARLY_EXIT",
-                    "MANUAL_LIQUIDATION",
-                )
 
                 def _order_sort_key(ord_row: sqlite3.Row):
                     raw_ts = str(ord_row["created_at"] or "").strip()
@@ -6564,18 +6555,25 @@ class AgentPipeline:
                         delta = o_qty if o_side == "BUY" else (-o_qty if o_side == "SELL" else 0)
                         if delta == 0:
                             continue
-                        is_full_close_exit = (o_src in _full_close_sources)
+                        is_full_close_exit = (
+                            (o_src.startswith("EXIT_SENTINEL") and o_src != "EXIT_SENTINEL_TP1")
+                            or o_src in ("AGENT_EARLY_EXIT", "MANUAL_LIQUIDATION")
+                        )
                         is_tp1_exit = (
                             not is_full_close_exit
                             and o_side == exit_side
                             and (o_src == "EXIT_SENTINEL_TP1" or "TP1" in str(ord_row["message"] or "").upper())
                         )
+                        is_partial_fill = (dealt_qty > 0 and ordered_qty > 0 and dealt_qty < ordered_qty)
                         prev_net = net_qty
                         net_qty += delta
                         prev_matches_side = (prev_net < 0) if is_short else (prev_net > 0)
                         if is_full_close_exit:
-                            ep_tp1 = None
-                            net_qty = 0
+                            if not is_partial_fill:
+                                ep_tp1 = None
+                                net_qty = 0
+                            elif net_qty == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty):
+                                ep_tp1 = None
                         elif is_tp1_exit:
                             if prev_matches_side:
                                 ep_tp1 = ord_row
