@@ -355,7 +355,7 @@ def compute_intraday_indicators(candles: Optional[List[Dict[str, Any]]]) -> Dict
     - ema9 / ema20: Exponential Moving Averages over close prices
     - pdh / pdl: Previous Day High / Low from the most recent prior date in `candles`
     """
-    empty = {"vwap": None, "ema9": None, "ema20": None, "pdh": None, "pdl": None}
+    empty = {"vwap": None, "ema9": None, "ema20": None, "pdh": None, "pdl": None, "session_high": None}
     if not candles:
         return empty
 
@@ -397,8 +397,23 @@ def compute_intraday_indicators(candles: Optional[List[Dict[str, Any]]]) -> Dict
         cum_pv += tp * vol
         cum_vol += vol
     vwap = round(cum_pv / cum_vol, 4) if cum_vol > 0 else None
+    if valid_dates:
+        valid_highs: List[float] = []
+        for c in session_bars:
+            raw_h = c.get("high")
+            if raw_h is None or isinstance(raw_h, bool):
+                continue
+            try:
+                h_val = float(raw_h)
+                if math.isfinite(h_val) and h_val > 0.0:
+                    valid_highs.append(h_val)
+            except (ValueError, TypeError):
+                continue
+        session_high = round(max(valid_highs), 4) if valid_highs else None
+    else:
+        session_high = None
 
-    return {"vwap": vwap, "ema9": ema9, "ema20": ema20, "pdh": pdh, "pdl": pdl}
+    return {"vwap": vwap, "ema9": ema9, "ema20": ema20, "pdh": pdh, "pdl": pdl, "session_high": session_high}
 
 
 def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, float, float]:
@@ -798,6 +813,16 @@ class AgentPipeline:
                     last_price REAL,
                     last_rvol REAL,
                     trading_date TEXT NOT NULL
+                )
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS symbol_sector_cache (
+                    symbol TEXT PRIMARY KEY,
+                    industry TEXT,
+                    theme TEXT,
+                    company_name TEXT,
+                    updated_at TEXT NOT NULL
                 )
             """)
 
@@ -1515,6 +1540,7 @@ class AgentPipeline:
             "ema20": None,
             "pdh": None,
             "pdl": None,
+            "session_high": None,
         }
         fetched_from_broker = False
         kline_fresh = True
@@ -1714,6 +1740,7 @@ class AgentPipeline:
             "resistance_level": resistance_level,
             "atr_14": atr_14,
             "vwap": intraday_indicators["vwap"],
+            "session_high": intraday_indicators.get("session_high"),
             "ema9": intraday_indicators["ema9"],
             "ema20": intraday_indicators["ema20"],
             "pdh": intraday_indicators["pdh"],
@@ -1922,6 +1949,144 @@ class AgentPipeline:
         except Exception as e:
             logger.warning("[Nawwar] SEC EDGAR fetch failed for %s: %s", clean_ticker, e)
             return [], "error", str(e)
+
+    _PURE_PLAY_THEME_ALIASES: Dict[str, str] = {
+        "IONQ": "quantum",
+        "RGTI": "quantum",
+        "QBTS": "quantum",
+        "QUBT": "quantum",
+        "ARQQ": "quantum",
+    }
+    _THEME_NAME_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
+        ("quantum", re.compile(r"\bquantum\b(?!\s+scape)", re.IGNORECASE)),
+        ("rare_earth", re.compile(r"\brare\s+earth\b", re.IGNORECASE)),
+        ("crypto", re.compile(r"\b(?:bitcoin|crypto(?:currency|currencies|miner|mining)?)\b", re.IGNORECASE)),
+    )
+
+    @classmethod
+    def _normalize_cluster_slug(cls, raw: str) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "_", str(raw or "").strip().lower()).strip("_")
+        return slug
+
+    def _resolve_symbol_cluster_keys(self, symbol: str, company_name: str = "", allow_network: bool = True) -> set:
+        """
+        Resolves normalized multi-key sector/theme cluster identifiers for `symbol`:
+        - `industry:<slug>` from 24h SQLite-cached Finnhub /stock/profile2 `finnhubIndustry`
+        - `theme:<slug>` from company-name keywords and small pure-play alias map
+        When `allow_network=False`, uses cache + aliases/keywords only (safe inside locks).
+        Returns an empty set on missing data / API error (fail-open skip). Never logs API key.
+        """
+        clean_ticker = str(symbol or "").strip().upper()
+        if clean_ticker.startswith("US."):
+            clean_ticker = clean_ticker[3:]
+        if not clean_ticker:
+            return set()
+
+        keys = set()
+        alias_theme = self._PURE_PLAY_THEME_ALIASES.get(clean_ticker)
+        if alias_theme:
+            keys.add(f"theme:{alias_theme}")
+
+        industry_val = ""
+        cached_name = ""
+        cache_fresh = False
+        now_utc = datetime.now(timezone.utc)
+        try:
+            with self._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT industry, theme, company_name, updated_at FROM symbol_sector_cache WHERE symbol = ?",
+                    (clean_ticker,),
+                ).fetchone()
+                if row and row["updated_at"]:
+                    try:
+                        upd_dt = datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))
+                        if upd_dt.tzinfo is None:
+                            upd_dt = upd_dt.replace(tzinfo=timezone.utc)
+                        age_s = (now_utc - upd_dt.astimezone(timezone.utc)).total_seconds()
+                        if age_s < 0.0:
+                            logger.warning(
+                                "symbol_sector_cache negative age %.1fs for %s (clock skew/future updated_at=%r); treating cache as stale.",
+                                age_s, clean_ticker, row["updated_at"],
+                            )
+                            cache_fresh = False
+                        elif age_s < 86400.0:
+                            cache_fresh = True
+                            industry_val = str(row["industry"] or "").strip()
+                            cached_name = str(row["company_name"] or "").strip()
+                            for ct in str(row["theme"] or "").split(","):
+                                ct = ct.strip()
+                                if ct:
+                                    keys.add(f"theme:{ct}")
+                    except (ValueError, TypeError):
+                        cache_fresh = False
+        except sqlite3.Error as db_err:
+            logger.warning("symbol_sector_cache read error for %s: %s", clean_ticker, db_err)
+
+        if not cache_fresh and allow_network:
+            api_key = BridgeConfig.get_finnhub_api_key()
+            if api_key:
+                try:
+                    profile_url = (
+                        f"https://finnhub.io/api/v1/stock/profile2?"
+                        f"symbol={urllib.parse.quote(clean_ticker)}"
+                    )
+                    req = urllib.request.Request(
+                        profile_url,
+                        headers={
+                            "User-Agent": BridgeConfig.SEC_EDGAR_USER_AGENT,
+                            "X-Finnhub-Token": api_key,
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        profile = json.loads(resp.read().decode("utf-8"))
+                    if isinstance(profile, dict):
+                        industry_val = str(profile.get("finnhubIndustry") or "").strip()
+                        cached_name = str(profile.get("name") or "").strip()
+                        if industry_val or cached_name:
+                            matched_themes = []
+                            if alias_theme:
+                                matched_themes.append(alias_theme)
+                            for t_slug, t_re in self._THEME_NAME_PATTERNS:
+                                if t_re.search(cached_name) and t_slug not in matched_themes:
+                                    matched_themes.append(t_slug)
+                            try:
+                                with self._get_connection() as conn:
+                                    conn.execute(
+                                        """
+                                        INSERT INTO symbol_sector_cache (symbol, industry, theme, company_name, updated_at)
+                                        VALUES (?, ?, ?, ?, ?)
+                                        ON CONFLICT(symbol) DO UPDATE SET
+                                            industry = excluded.industry,
+                                            theme = excluded.theme,
+                                            company_name = excluded.company_name,
+                                            updated_at = excluded.updated_at
+                                        """,
+                                        (
+                                            clean_ticker,
+                                            industry_val,
+                                            ",".join(matched_themes),
+                                            cached_name,
+                                            now_utc.isoformat(),
+                                        ),
+                                    )
+                                    conn.commit()
+                            except sqlite3.Error as db_err:
+                                logger.warning("symbol_sector_cache write error for %s: %s", clean_ticker, db_err)
+                except Exception as exc:
+                    logger.warning("Finnhub profile2 lookup failed for %s: %s", clean_ticker, type(exc).__name__)
+
+        if industry_val:
+            ind_slug = self._normalize_cluster_slug(industry_val)
+            if ind_slug:
+                keys.add(f"industry:{ind_slug}")
+
+        theme_source_name = cached_name if cached_name else company_name
+        if theme_source_name:
+            for t_slug, t_re in self._THEME_NAME_PATTERNS:
+                if t_re.search(theme_source_name):
+                    keys.add(f"theme:{t_slug}")
+
+        return keys
 
     def _fetch_finnhub_news(self, clean_ticker: str) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
         """Fetches recent 7-day company news from Finnhub API when configured."""
@@ -4486,7 +4651,7 @@ class AgentPipeline:
         else:
             logger.warning("Missing candidate_created_at for %s; skipping STALE_SIGNAL age check.", symbol)
 
-        if str(mode).upper() == "DAY":
+        if str(mode or "").strip().upper() == "DAY":
             min_vr20 = BridgeConfig.get_min_volume_ratio_20()
             raw_vr20 = None
             if isinstance(tariq_analysis, dict) and isinstance(tariq_analysis.get("indicators"), dict):
@@ -4626,6 +4791,46 @@ class AgentPipeline:
                     f"LOW_VOLATILITY_ATR: atr_pct={atr_pct_val:.2f}% below DAY min {min_atr_pct:.2f}%."
                 )
 
+            # Intraday fade guard (DAY BUY): reject entries deep below session_high while under VWAP
+            max_pullback_pct = BridgeConfig.get_day_max_pullback_from_high_pct()
+            raw_sh = tariq_analysis.get("session_high") if isinstance(tariq_analysis, dict) else None
+            if raw_sh is None or (isinstance(raw_sh, str) and not raw_sh.strip()):
+                raw_sh = candidate.get("session_high")
+            raw_vwap = tariq_analysis.get("vwap") if isinstance(tariq_analysis, dict) else None
+            if raw_vwap is None or (isinstance(raw_vwap, str) and not raw_vwap.strip()):
+                raw_vwap = candidate.get("vwap")
+            sh_missing = raw_sh is None or (isinstance(raw_sh, str) and not raw_sh.strip())
+            vwap_missing = raw_vwap is None or (isinstance(raw_vwap, str) and not raw_vwap.strip())
+            if sh_missing or vwap_missing:
+                logger.warning(
+                    "Missing session_high/vwap for DAY BUY %s (session_high=%r, vwap=%r); skipping INTRADAY_FADE check.",
+                    symbol, raw_sh, raw_vwap,
+                )
+            else:
+                if isinstance(raw_sh, bool) or isinstance(raw_vwap, bool):
+                    return _reject_guardrail(
+                        f"INTRADAY_FADE: invalid bool session_high={raw_sh!r} or vwap={raw_vwap!r}."
+                    )
+                try:
+                    sh_val = float(raw_sh)
+                    vwap_val = float(raw_vwap)
+                except (ValueError, TypeError):
+                    return _reject_guardrail(
+                        f"INTRADAY_FADE: unparseable session_high={raw_sh!r} or vwap={raw_vwap!r}."
+                    )
+                if not (math.isfinite(sh_val) and math.isfinite(vwap_val)) or sh_val <= 0.0 or vwap_val <= 0.0:
+                    return _reject_guardrail(
+                        f"INTRADAY_FADE: non-positive/non-finite session_high={sh_val!r} or vwap={vwap_val!r}."
+                    )
+                entry_val = float(order_req_obj.entry_price)
+                if math.isfinite(entry_val) and entry_val > 0.0 and entry_val < vwap_val:
+                    pullback_pct = ((sh_val - entry_val) / sh_val) * 100.0
+                    if pullback_pct > max_pullback_pct:
+                        return _reject_guardrail(
+                            f"INTRADAY_FADE: entry ${entry_val:.2f} is {pullback_pct:.2f}% below session_high "
+                            f"${sh_val:.2f} (> DAY max {max_pullback_pct:.2f}%) and below VWAP ${vwap_val:.2f}."
+                        )
+
         if getattr(BridgeConfig, "SAME_DAY_EARNINGS_COOLDOWN_ENABLED", True):
             raw_nawwar_et = nawwar_analysis.get("earnings_today") if isinstance(nawwar_analysis, dict) else None
             raw_cand_et = candidate.get("earnings_today")
@@ -4640,6 +4845,57 @@ class AgentPipeline:
 
         # 2) Combined scale-in exposure, max concurrent positions & risk check (auto-adjusted by total ceiling)
         max_rule1_pct = BridgeConfig.get_max_single_trade_risk_pct()
+        _is_day_cluster_check = str(mode or "").strip().upper() == "DAY"
+        _pre_resolved_cluster_keys: Dict[str, set] = {}
+        if _is_day_cluster_check:
+            _pre_max_cluster = BridgeConfig.get_day_max_positions_per_cluster()
+            _pre_sl_cd = BridgeConfig.get_day_sector_sl_cooldown_seconds()
+            if _pre_max_cluster > 0 or _pre_sl_cd > 0:
+                _pre_cand_name = str(candidate.get("name") or candidate.get("company_name") or "").strip()
+                _norm_entry_bare = str(symbol or "").strip().upper()
+                if _norm_entry_bare.startswith("US."):
+                    _norm_entry_bare = _norm_entry_bare[3:]
+                _pre_resolved_cluster_keys[_norm_entry_bare] = self._resolve_symbol_cluster_keys(
+                    symbol, company_name=_pre_cand_name, allow_network=True
+                )
+                # Pre-warm open/recent BUY and SL peers outside _buy_submit_lock so checks inside lock need zero HTTP.
+                try:
+                    with self._get_connection() as _pre_conn:
+                        if _pre_max_cluster > 0:
+                            _pre_open_syms = _pre_conn.execute(
+                                """
+                                SELECT UPPER(TRIM(symbol)) AS sym FROM paper_orders
+                                WHERE status = 'FILLED' AND order_side = 'BUY'
+                                GROUP BY UPPER(TRIM(symbol))
+                                ORDER BY MAX(id) DESC LIMIT 20
+                                """
+                            ).fetchall()
+                            for _or in _pre_open_syms:
+                                _o_raw = str(_or["sym"] or "").strip().upper()
+                                _o_bare = _o_raw[3:] if _o_raw.startswith("US.") else _o_raw
+                                if _o_bare and _o_bare not in _pre_resolved_cluster_keys:
+                                    _pre_resolved_cluster_keys[_o_bare] = self._resolve_symbol_cluster_keys(
+                                        _o_raw, allow_network=True
+                                    )
+                        if _pre_sl_cd > 0:
+                            _pre_sl_syms = _pre_conn.execute(
+                                """
+                                SELECT UPPER(TRIM(symbol)) AS sym FROM paper_orders
+                                WHERE status = 'FILLED' AND order_side = 'SELL'
+                                  AND source = 'EXIT_SENTINEL_STOP_LOSS'
+                                GROUP BY UPPER(TRIM(symbol))
+                                ORDER BY MAX(id) DESC LIMIT 50
+                                """
+                            ).fetchall()
+                            for _sr in _pre_sl_syms:
+                                _s_raw = str(_sr["sym"] or "").strip().upper()
+                                _s_bare = _s_raw[3:] if _s_raw.startswith("US.") else _s_raw
+                                if _s_bare and _s_bare not in _pre_resolved_cluster_keys:
+                                    _pre_resolved_cluster_keys[_s_bare] = self._resolve_symbol_cluster_keys(
+                                        _s_raw, allow_network=True
+                                    )
+                except sqlite3.Error as _pre_err:
+                    logger.warning("Pre-warm cluster symbols failed for %s: %s", symbol, _pre_err)
         buy_lock = getattr(self, "_buy_submit_lock", None)
         if buy_lock is not None:
             buy_lock.acquire()
@@ -4712,6 +4968,86 @@ class AgentPipeline:
                     broker_held_val += round(pos_qty * order_req_obj.entry_price, 2)
             if broker_held_val > held_val_from_exposure:
                 existing_val = round(pending_val + broker_held_val, 2)
+
+            if _is_day_cluster_check:
+                max_per_cluster = BridgeConfig.get_day_max_positions_per_cluster()
+                sector_sl_cooldown_s = BridgeConfig.get_day_sector_sl_cooldown_seconds()
+                if max_per_cluster > 0 or sector_sl_cooldown_s > 0:
+                    norm_bare_sym = norm_symbol[3:] if norm_symbol.startswith("US.") else norm_symbol
+                    if norm_bare_sym not in _pre_resolved_cluster_keys:
+                        _pre_resolved_cluster_keys[norm_bare_sym] = self._resolve_symbol_cluster_keys(
+                            symbol,
+                            company_name=str(candidate.get("name") or candidate.get("company_name") or "").strip(),
+                            allow_network=False,
+                        )
+                    entry_cluster_keys = _pre_resolved_cluster_keys[norm_bare_sym]
+                    if entry_cluster_keys:
+                        if max_per_cluster > 0:
+                            same_cluster_syms: Dict[str, str] = {}
+                            for other_sym in sorted(open_tradable_symbols):
+                                other_bare = other_sym[3:] if other_sym.startswith("US.") else other_sym
+                                if other_bare == norm_bare_sym or other_bare in same_cluster_syms:
+                                    continue
+                                if other_bare not in _pre_resolved_cluster_keys:
+                                    _pre_resolved_cluster_keys[other_bare] = self._resolve_symbol_cluster_keys(
+                                        other_sym, allow_network=False
+                                    )
+                                if entry_cluster_keys & _pre_resolved_cluster_keys[other_bare]:
+                                    same_cluster_syms[other_bare] = other_sym
+                            if len(same_cluster_syms) >= max_per_cluster:
+                                return _reject_guardrail(
+                                    f"SECTOR_CLUSTER_CAP: {len(same_cluster_syms)} open position(s) "
+                                    f"({', '.join(same_cluster_syms.values())}) share cluster {sorted(entry_cluster_keys)} "
+                                    f"(max {max_per_cluster})."
+                                )
+
+                        if sector_sl_cooldown_s > 0:
+                            try:
+                                with self._get_connection() as conn:
+                                    sl_rows = conn.execute(
+                                        """
+                                        SELECT symbol, created_at FROM paper_orders
+                                        WHERE status = 'FILLED' AND order_side = 'SELL'
+                                          AND source = 'EXIT_SENTINEL_STOP_LOSS'
+                                        ORDER BY id DESC LIMIT 50
+                                        """
+                                    ).fetchall()
+                            except sqlite3.Error as sl_err:
+                                logger.warning("SECTOR_SL_COOLDOWN query failed for %s: %s", symbol, sl_err)
+                                sl_rows = []
+                            now_dt = datetime.now(timezone.utc)
+                            for sl_row in sl_rows:
+                                sl_sym = str(sl_row["symbol"] or "").strip().upper()
+                                sl_ts = sl_row["created_at"]
+                                if not sl_sym or not sl_ts:
+                                    continue
+                                try:
+                                    sl_dt = datetime.fromisoformat(str(sl_ts).replace("Z", "+00:00"))
+                                    if sl_dt.tzinfo is None:
+                                        sl_dt = sl_dt.replace(tzinfo=timezone.utc)
+                                    sl_age = (now_dt - sl_dt.astimezone(timezone.utc)).total_seconds()
+                                except (ValueError, TypeError) as ts_err:
+                                    logger.warning("Invalid SL created_at=%r for %s: %s", sl_ts, sl_sym, ts_err)
+                                    continue
+                                if sl_age < 0.0:
+                                    logger.warning(
+                                        "Negative SL age %.1fs for %s (clock skew/future created_at=%r); skipping SECTOR_SL_COOLDOWN.",
+                                        sl_age, sl_sym, sl_ts,
+                                    )
+                                    continue
+                                if sl_age >= sector_sl_cooldown_s:
+                                    continue
+                                sl_bare = sl_sym[3:] if sl_sym.startswith("US.") else sl_sym
+                                if sl_bare not in _pre_resolved_cluster_keys:
+                                    _pre_resolved_cluster_keys[sl_bare] = self._resolve_symbol_cluster_keys(
+                                        sl_sym, allow_network=False
+                                    )
+                                shared_keys = sorted(entry_cluster_keys & _pre_resolved_cluster_keys[sl_bare])
+                                if shared_keys:
+                                    return _reject_guardrail(
+                                        f"SECTOR_SL_COOLDOWN: {sl_sym} hit SL {sl_age:.0f}s ago "
+                                        f"(< {sector_sl_cooldown_s}s) in cluster {shared_keys}."
+                                    )
             if held_pos_qty > 0 and (
                 held_risk_from_exposure <= 0.0
                 or broker_held_val > held_val_from_exposure
