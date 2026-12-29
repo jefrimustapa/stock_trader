@@ -6500,6 +6500,15 @@ class AgentPipeline:
             # Fetch structural SL, TP, trading_mode, and source from paper_orders matching the position's entry side
             with self._get_connection() as conn:
                 _inactive_statuses = ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED")
+                _full_close_sources = (
+                    "EXIT_SENTINEL_DAY_TIME_EXIT",
+                    "EXIT_SENTINEL_STOP_LOSS",
+                    "EXIT_SENTINEL_CHANDELIER_TRAILING",
+                    "EXIT_SENTINEL_TAKE_PROFIT",
+                    "EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
+                    "AGENT_EARLY_EXIT",
+                    "MANUAL_LIQUIDATION",
+                )
 
                 def _order_sort_key(ord_row: sqlite3.Row):
                     raw_ts = str(ord_row["created_at"] or "").strip()
@@ -6511,7 +6520,7 @@ class AgentPipeline:
                             return (0, dt.astimezone(timezone.utc).timestamp(), int(ord_row["id"] or 0))
                         except ValueError:
                             pass
-                    return (1, 0.0, int(ord_row["id"] or 0))
+                    return (-1, 0.0, int(ord_row["id"] or 0))
 
                 entry_candidates = conn.execute("""
                     SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source, created_at
@@ -6527,7 +6536,8 @@ class AgentPipeline:
                 if entry_row:
                     # Replay orders chronologically (UTC-normalized created_at, id tie-break) to track TP1
                     # within the current open episode only. Immune to mixed NY/UTC offsets, out-of-order
-                    # BROKER_IMPORT IDs, unfilled resting orders, partial-fill TP1s, and scale-ins.
+                    # BROKER_IMPORT IDs, unfilled resting orders, partial-fill TP1s, pre-history qty drift,
+                    # and scale-ins after a partial TP1 exit.
                     ep_orders = sorted(
                         conn.execute("""
                             SELECT id, order_side, quantity, dealt_qty, status, source, message, created_at
@@ -6550,22 +6560,32 @@ class AgentPipeline:
                         if o_qty <= 0:
                             continue
                         o_side = str(ord_row["order_side"] or "").upper()
+                        o_src = str(ord_row["source"] or "").upper()
                         delta = o_qty if o_side == "BUY" else (-o_qty if o_side == "SELL" else 0)
                         if delta == 0:
                             continue
                         is_tp1_exit = (
                             o_side == exit_side
-                            and (
-                                str(ord_row["source"] or "") == "EXIT_SENTINEL_TP1"
-                                or "TP1" in str(ord_row["message"] or "").upper()
-                            )
+                            and (o_src == "EXIT_SENTINEL_TP1" or "TP1" in str(ord_row["message"] or "").upper())
                         )
+                        is_full_close_exit = (o_side == exit_side and o_src in _full_close_sources)
                         prev_net = net_qty
                         net_qty += delta
                         if is_tp1_exit:
-                            # Never drop a filled/partial TP1 just because unrecorded pre-history shares
-                            # caused replay net_qty to dip to 0 or flip sign on the TP1 exit itself.
-                            ep_tp1 = ord_row
+                            if prev_net != 0:
+                                ep_tp1 = ord_row
+                                # If unrecorded pre-history shares pushed net_qty past 0 on a partial TP1,
+                                # keep the sign on the live side so subsequent closes/re-entries stay aligned.
+                                if not is_short and net_qty <= 0:
+                                    net_qty = 1
+                                elif is_short and net_qty >= 0:
+                                    net_qty = -1
+                            else:
+                                net_qty = 0
+                                ep_tp1 = None
+                        elif is_full_close_exit:
+                            ep_tp1 = None
+                            net_qty = 0
                         elif prev_net == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty) or net_qty == 0:
                             ep_tp1 = None
                     if ep_tp1 is not None:
