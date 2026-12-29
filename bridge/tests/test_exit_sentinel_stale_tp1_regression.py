@@ -786,6 +786,38 @@ class TestExitSentinelStaleTp1Regression(unittest.TestCase):
         mock_exit.assert_not_called()
         self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "PRE_TP1")
 
+    def test_branch_partial_manual_liquidation_after_tp1_preserves_post_tp1(self):
+        """Partial MANUAL_LIQUIDATION after TP1 must NOT reset POST_TP1 while shares remain."""
+        self._insert_order(
+            client_order_id="ORD-ML-1", order_id="ORD-ML1", cycle_id="CYC-ML1",
+            symbol="US.USAR", order_side="BUY", quantity=40, dealt_qty=40,
+            entry_price=7.00, sl_price=6.70, tp_price=7.60,
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="EXIT-ML-TP1", order_id="ORD-ML2", cycle_id="EXIT-ML",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=20,
+            entry_price=7.65, source="EXIT_SENTINEL_TP1",
+            created_at="2026-12-29T15:00:00+00:00",
+        )
+        # User manually trims 5 of the remaining 20 shares
+        self._insert_order(
+            client_order_id="EXIT-ML-TRIM", order_id="ORD-ML3", cycle_id="EXIT-ML2",
+            symbol="US.USAR", order_side="SELL", quantity=5, dealt_qty=5,
+            entry_price=7.70, source="MANUAL_LIQUIDATION",
+            created_at="2026-12-29T15:10:00+00:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 15, "cost_price": 7.00, "nominal_price": 6.95}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 6.95, "price": 6.95}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(len(exits), 1)
+        self.assertEqual(mock_exit.call_args.kwargs["reason"], "EXIT_SENTINEL_CHANDELIER_TRAILING")
+        self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "POST_TP1")
+
     def test_branch_short_reentry_after_prior_tp1_holds_pre_tp1(self):
         """SHORT parity: prior closed SHORT's BUY TP1 exit does not fire on new SHORT."""
         self._insert_order(

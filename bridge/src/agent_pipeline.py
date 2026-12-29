@@ -6518,8 +6518,10 @@ class AgentPipeline:
                     SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source, created_at
                     FROM paper_orders
                     WHERE symbol = ? AND order_side = ?
-                      AND status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED')
-                      AND (status NOT IN ('SUBMITTED', 'PENDING') OR COALESCE(dealt_qty, 0) > 0)
+                      AND (
+                          status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                          OR COALESCE(dealt_qty, 0) > 0
+                      )
                       AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
                       AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
                 """, (symbol, entry_side)).fetchall()
@@ -6557,10 +6559,7 @@ class AgentPipeline:
                         delta = o_qty if o_side == "BUY" else (-o_qty if o_side == "SELL" else 0)
                         if delta == 0:
                             continue
-                        is_full_close_exit = (
-                            (o_src.startswith("EXIT_SENTINEL") and o_src != "EXIT_SENTINEL_TP1")
-                            or o_src in ("AGENT_EARLY_EXIT", "MANUAL_LIQUIDATION")
-                        )
+                        is_full_close_exit = (o_src.startswith("EXIT_SENTINEL") and o_src != "EXIT_SENTINEL_TP1")
                         is_tp1_exit = (
                             not is_full_close_exit
                             and o_side == exit_side
