@@ -619,6 +619,45 @@ class TestExitSentinelStaleTp1Regression(unittest.TestCase):
         mock_exit.assert_not_called()
         self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "PRE_TP1")
 
+    def test_branch_full_close_message_mentioning_tp1_still_resets(self):
+        """A full-close exit whose message mentions 'TP1' MUST still reset ep_tp1 and net_qty."""
+        self._insert_order(
+            client_order_id="ORD-FM-B1", order_id="ORD-FM1", cycle_id="CYC-FM1",
+            symbol="US.USAR", order_side="BUY", quantity=40, dealt_qty=40,
+            entry_price=7.00, sl_price=6.70, tp_price=7.60,
+            created_at="2026-12-28T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="EXIT-FM-TP1", order_id="ORD-FM2", cycle_id="EXIT-FM1",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=20,
+            entry_price=7.65, source="EXIT_SENTINEL_TP1",
+            message="Position Exit [EXIT_SENTINEL_TP1]",
+            created_at="2026-12-28T17:20:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="EXIT-FM-CLOSE", order_id="ORD-FM3", cycle_id="EXIT-FM1",
+            symbol="US.USAR", order_side="SELL", quantity=20, dealt_qty=20,
+            entry_price=7.50, source="AGENT_EARLY_EXIT",
+            message="Post-TP1 climax exhaustion exit",
+            created_at="2026-12-28T18:00:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="ORD-FM-B2", order_id="ORD-FM4", cycle_id="CYC-FM2",
+            symbol="US.USAR", order_side="BUY", quantity=42, dealt_qty=42,
+            entry_price=7.565, sl_price=7.34, tp_price=8.05,
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 42, "cost_price": 7.565, "nominal_price": 7.535}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 7.535, "price": 7.535}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(exits, [])
+        mock_exit.assert_not_called()
+        self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "PRE_TP1")
+
     def test_branch_short_reentry_after_prior_tp1_holds_pre_tp1(self):
         """SHORT parity: prior closed SHORT's BUY TP1 exit does not fire on new SHORT."""
         self._insert_order(

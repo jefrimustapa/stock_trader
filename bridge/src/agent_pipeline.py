@@ -6564,15 +6564,20 @@ class AgentPipeline:
                         delta = o_qty if o_side == "BUY" else (-o_qty if o_side == "SELL" else 0)
                         if delta == 0:
                             continue
+                        is_full_close_exit = (o_src in _full_close_sources)
                         is_tp1_exit = (
-                            o_side == exit_side
+                            not is_full_close_exit
+                            and o_side == exit_side
                             and (o_src == "EXIT_SENTINEL_TP1" or "TP1" in str(ord_row["message"] or "").upper())
                         )
-                        is_full_close_exit = (o_side == exit_side and o_src in _full_close_sources)
                         prev_net = net_qty
                         net_qty += delta
-                        if is_tp1_exit:
-                            if prev_net != 0:
+                        prev_matches_side = (prev_net < 0) if is_short else (prev_net > 0)
+                        if is_full_close_exit:
+                            ep_tp1 = None
+                            net_qty = 0
+                        elif is_tp1_exit:
+                            if prev_matches_side:
                                 ep_tp1 = ord_row
                                 # If unrecorded pre-history shares pushed net_qty past 0 on a partial TP1,
                                 # keep the sign on the live side so subsequent closes/re-entries stay aligned.
@@ -6583,12 +6588,10 @@ class AgentPipeline:
                             else:
                                 net_qty = 0
                                 ep_tp1 = None
-                        elif is_full_close_exit:
-                            ep_tp1 = None
-                            net_qty = 0
                         elif prev_net == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty) or net_qty == 0:
                             ep_tp1 = None
-                    if ep_tp1 is not None:
+                    final_matches_side = (net_qty < 0) if is_short else (net_qty > 0)
+                    if final_matches_side and ep_tp1 is not None:
                         tp1_row = ep_tp1
 
                 open_exit_row = conn.execute("""
