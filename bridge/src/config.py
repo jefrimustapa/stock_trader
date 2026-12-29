@@ -135,6 +135,32 @@ class BridgeConfig:
     POST_TP1_TIGHT_ATR_MULTIPLIER: float = _parse_positive_env_float("POST_TP1_TIGHT_ATR_MULTIPLIER", 1.25)
     POST_TP1_TIGHT_GAIN_PCT: float = _parse_positive_env_float("POST_TP1_TIGHT_GAIN_PCT", 8.0)
     POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS: int = _parse_non_negative_env_int("POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS", 600, max_val=86400)
+    _raw_peg_enabled = os.getenv("PENDING_ENTRY_GUARD_ENABLED", "true").strip().lower()
+    if _raw_peg_enabled in ("true", "1", "yes"):
+        PENDING_ENTRY_GUARD_ENABLED: bool = True
+    elif _raw_peg_enabled in ("false", "0", "no"):
+        PENDING_ENTRY_GUARD_ENABLED = False
+    else:
+        logger.warning(
+            "Invalid PENDING_ENTRY_GUARD_ENABLED=%r; falling back to default True",
+            _raw_peg_enabled,
+        )
+        PENDING_ENTRY_GUARD_ENABLED = True
+    PENDING_BUY_TTL_MINUTES: int = _parse_non_negative_env_int("PENDING_BUY_TTL_MINUTES", 20, max_val=1440)
+    PENDING_BUY_RUNAWAY_PCT: float = _parse_positive_env_float("PENDING_BUY_RUNAWAY_PCT", 0.02)
+    if PENDING_BUY_RUNAWAY_PCT > 0.25:
+        logger.warning(
+            "PENDING_BUY_RUNAWAY_PCT=%r exceeds safe 25%% cap; falling back to default 0.02",
+            PENDING_BUY_RUNAWAY_PCT,
+        )
+        PENDING_BUY_RUNAWAY_PCT = 0.02
+    PENDING_BUY_BEARISH_DROP_PCT: float = _parse_positive_env_float("PENDING_BUY_BEARISH_DROP_PCT", 0.015)
+    if PENDING_BUY_BEARISH_DROP_PCT > 0.25:
+        logger.warning(
+            "PENDING_BUY_BEARISH_DROP_PCT=%r exceeds safe 25%% cap; falling back to default 0.015",
+            PENDING_BUY_BEARISH_DROP_PCT,
+        )
+        PENDING_BUY_BEARISH_DROP_PCT = 0.015
     SAME_DAY_EARNINGS_COOLDOWN_ENABLED: bool = os.getenv("SAME_DAY_EARNINGS_COOLDOWN_ENABLED", "true").lower() in ("true", "1", "yes")
 
     # Canonical Trading Rule Constants (Single Source of Truth)
@@ -247,6 +273,48 @@ class BridgeConfig:
             logger.warning("POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS=%r out of [0, 86400]; falling back to 600", val)
             return 600
         return val
+
+    @classmethod
+    def get_pending_entry_guard_enabled(cls) -> bool:
+        """Return whether Pending Entry Guard is enabled for unfilled DAY BUY orders."""
+        raw = getattr(cls, "PENDING_ENTRY_GUARD_ENABLED", True)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if norm in ("true", "1", "yes"):
+                return True
+            if norm in ("false", "0", "no"):
+                return False
+        logger.warning("Invalid PENDING_ENTRY_GUARD_ENABLED=%r; falling back to True", raw)
+        return True
+
+    @classmethod
+    def get_pending_buy_ttl_minutes(cls) -> int:
+        """Return validated TTL in minutes for unfilled DAY BUY orders (0 disables TTL)."""
+        raw = getattr(cls, "PENDING_BUY_TTL_MINUTES", 20)
+        if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+            logger.warning("Invalid PENDING_BUY_TTL_MINUTES=%r; falling back to 20", raw)
+            return 20
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid PENDING_BUY_TTL_MINUTES=%r; falling back to 20", raw)
+            return 20
+        if val < 0 or val > 1440:
+            logger.warning("PENDING_BUY_TTL_MINUTES=%r out of [0, 1440]; falling back to 20", val)
+            return 20
+        return val
+
+    @classmethod
+    def get_pending_buy_runaway_pct(cls) -> float:
+        """Return validated runaway price % above limit to auto-cancel unfilled DAY BUY orders."""
+        return cls._validated_positive_float("PENDING_BUY_RUNAWAY_PCT", 0.02, 0.25)
+
+    @classmethod
+    def get_pending_buy_bearish_drop_pct(cls) -> float:
+        """Return validated bearish drop % below limit to auto-cancel unfilled DAY BUY orders."""
+        return cls._validated_positive_float("PENDING_BUY_BEARISH_DROP_PCT", 0.015, 0.25)
 
     @classmethod
     def get_mode_scoring_rules(cls, trading_mode: str | None = None) -> dict:
