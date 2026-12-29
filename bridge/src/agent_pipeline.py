@@ -6499,32 +6499,53 @@ class AgentPipeline:
 
             # Fetch structural SL, TP, trading_mode, and source from paper_orders matching the position's entry side
             with self._get_connection() as conn:
-                entry_row = conn.execute("""
-                    SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source
+                def _order_sort_key(ord_row: sqlite3.Row):
+                    raw_ts = str(ord_row["created_at"] or "").strip()
+                    ts_val = float("-inf")
+                    if raw_ts:
+                        try:
+                            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=timezone.utc)
+                            ts_val = dt.astimezone(timezone.utc).timestamp()
+                        except ValueError:
+                            ts_val = float("-inf")
+                    return (ts_val, int(ord_row["id"] or 0))
+
+                entry_candidates = conn.execute("""
+                    SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source, created_at
                     FROM paper_orders
                     WHERE symbol = ? AND order_side = ?
                       AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
                       AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
                       AND COALESCE(source, '') != 'AGENT_EARLY_EXIT'
-                    ORDER BY COALESCE(created_at, '') DESC, id DESC LIMIT 1
-                """, (symbol, entry_side)).fetchone()
+                """, (symbol, entry_side)).fetchall()
+                entry_row = max(entry_candidates, key=_order_sort_key) if entry_candidates else None
 
                 tp1_row = None
                 if entry_row:
-                    # Replay orders chronologically to track TP1 within the current open episode only.
-                    # Using (created_at, id) stays immune to out-of-order BROKER_IMPORT auto-increment IDs,
-                    # and tracking net_qty preserves POST_TP1 across scale-ins while resetting once flat/flipped.
-                    ep_orders = conn.execute("""
-                        SELECT id, order_side, quantity, source, message, created_at
-                        FROM paper_orders
-                        WHERE symbol = ?
-                          AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
-                        ORDER BY COALESCE(created_at, '') ASC, id ASC
-                    """, (symbol,)).fetchall()
+                    # Replay orders chronologically (UTC-normalized created_at, id tie-break) to track TP1
+                    # within the current open episode only. Immune to mixed NY/UTC offsets in created_at,
+                    # out-of-order BROKER_IMPORT auto-increment IDs, and scale-ins after a partial TP1.
+                    ep_orders = sorted(
+                        conn.execute("""
+                            SELECT id, order_side, quantity, dealt_qty, status, source, message, created_at
+                            FROM paper_orders
+                            WHERE symbol = ?
+                        """, (symbol,)).fetchall(),
+                        key=_order_sort_key,
+                    )
                     net_qty = 0
                     ep_tp1 = None
                     for ord_row in ep_orders:
-                        o_qty = int(ord_row["quantity"] or 0)
+                        o_status = str(ord_row["status"] or "").upper()
+                        raw_dealt = ord_row["dealt_qty"]
+                        dealt_qty = int(raw_dealt) if raw_dealt is not None else 0
+                        ordered_qty = int(ord_row["quantity"] or 0)
+                        if o_status in ("CANCELLED", "REJECTED", "EXPIRED"):
+                            o_qty = dealt_qty if dealt_qty > 0 else 0
+                        else:
+                            o_qty = dealt_qty if dealt_qty > 0 else ordered_qty
                         if o_qty <= 0:
                             continue
                         o_side = str(ord_row["order_side"] or "").upper()
@@ -6537,6 +6558,7 @@ class AgentPipeline:
                             ep_tp1 = None
                         if (
                             net_qty != 0
+                            and o_status not in ("CANCELLED", "REJECTED", "EXPIRED")
                             and o_side == exit_side
                             and (
                                 str(ord_row["source"] or "") == "EXIT_SENTINEL_TP1"

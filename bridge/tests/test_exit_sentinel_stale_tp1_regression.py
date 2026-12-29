@@ -78,20 +78,21 @@ class TestExitSentinelStaleTp1Regression(unittest.TestCase):
         message: str = "test",
         trading_mode: str = "DAY",
         created_at: str = "2026-12-28T15:00:00+00:00",
+        dealt_qty=None,
     ) -> int:
         with self.pipeline._get_connection() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO paper_orders (
                     client_order_id, order_id, cycle_id, symbol, order_side,
-                    quantity, entry_price, stop_loss_price, take_profit_price,
+                    quantity, dealt_qty, entry_price, stop_loss_price, take_profit_price,
                     status, opend_status, message, time_in_force, trading_mode,
                     source, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONNECTED', ?, 'DAY', ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONNECTED', ?, 'DAY', ?, ?, ?)
                 """,
                 (
                     client_order_id, order_id, cycle_id, symbol, order_side,
-                    quantity, entry_price, sl_price, tp_price, status,
+                    quantity, dealt_qty, entry_price, sl_price, tp_price, status,
                     message, trading_mode, source, created_at,
                 ),
             )
@@ -215,19 +216,19 @@ class TestExitSentinelStaleTp1Regression(unittest.TestCase):
         self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "POST_TP1")
 
     def test_bva_out_of_order_broker_import_preserves_tp1_state(self):
-        """Out-of-order BROKER_IMPORT inserted with id > tp1_id but earlier created_at stays POST_TP1."""
+        """Out-of-order BROKER_IMPORT (id > tp1_id, mixed -05:00 NY vs +00:00 UTC) stays POST_TP1."""
         tp1_id = self._insert_order(
             client_order_id="EXIT-OO-TP1", order_id="ORD-OOT", cycle_id="EXIT-OO",
             symbol="US.USAR", order_side="SELL", quantity=20,
             entry_price=7.65, source="EXIT_SENTINEL_TP1",
             message="Position Exit [EXIT_SENTINEL_TP1]: Sold 20 shares at $7.65",
-            created_at="2026-12-29T15:10:00+00:00",
+            created_at="2026-12-29T15:10:00+00:00",  # 10:10 NY
         )
         imported_entry_id = self._insert_order(
             client_order_id="BROKER-IMPORT-1", order_id="ORD-OOE", cycle_id="BROKER_IMPORT",
             symbol="US.USAR", order_side="BUY", quantity=40,
             entry_price=7.00, sl_price=6.70, tp_price=7.60, source="BROKER_IMPORT",
-            created_at="2026-12-29T14:45:00+00:00",
+            created_at="2026-12-29T09:45:00-05:00",  # 14:45 UTC (earlier than 15:10 UTC)
         )
         self.assertGreater(imported_entry_id, tp1_id)
 
@@ -241,6 +242,143 @@ class TestExitSentinelStaleTp1Regression(unittest.TestCase):
         self.assertEqual(len(exits), 1)
         self.assertEqual(mock_exit.call_args.kwargs["reason"], "EXIT_SENTINEL_CHANDELIER_TRAILING")
         self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "POST_TP1")
+
+    def test_bva_mixed_ny_utc_offsets_select_latest_entry_and_reset_tp1(self):
+        """Later NY-offset synced entry (10:05-05:00 == 15:05Z) beats earlier UTC TP1 (15:00Z)."""
+        self._insert_order(
+            client_order_id="ORD-TZ-OLD", order_id="ORD-TZ1", cycle_id="CYC-TZ1",
+            symbol="US.USAR", order_side="BUY", quantity=40,
+            entry_price=7.00, sl_price=6.70, tp_price=7.60,
+            created_at="2026-12-29T14:45:00+00:00",  # 09:45 NY
+        )
+        self._insert_order(
+            client_order_id="EXIT-TZ-TP1", order_id="ORD-TZ2", cycle_id="EXIT-TZ",
+            symbol="US.USAR", order_side="SELL", quantity=20,
+            entry_price=7.60, source="EXIT_SENTINEL_TP1",
+            message="Position Exit [EXIT_SENTINEL_TP1]",
+            created_at="2026-12-29T14:55:00+00:00",  # 09:55 NY
+        )
+        self._insert_order(
+            client_order_id="EXIT-TZ-CLOSE", order_id="ORD-TZ3", cycle_id="EXIT-TZ",
+            symbol="US.USAR", order_side="SELL", quantity=20,
+            entry_price=7.50, source="EXIT_SENTINEL_CHANDELIER_TRAILING",
+            message="Position Exit [EXIT_SENTINEL_CHANDELIER_TRAILING]",
+            created_at="2026-12-29T15:00:00+00:00",  # 10:00 NY
+        )
+        # Re-entry synced with NY offset (10:05-05:00 == 15:05 UTC, AFTER 15:00 UTC close)
+        self._insert_order(
+            client_order_id="ORD-TZ-NEW", order_id="ORD-TZ4", cycle_id="CYC-TZ2",
+            symbol="US.USAR", order_side="BUY", quantity=42,
+            entry_price=7.565, sl_price=7.34, tp_price=8.05,
+            created_at="2026-12-29T10:05:00-05:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 42, "cost_price": 7.565, "nominal_price": 7.535}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 7.535, "price": 7.535}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(exits, [])
+        mock_exit.assert_not_called()
+        self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "PRE_TP1")
+
+    def test_bva_partial_fill_cancelled_order_preserves_episode_net_qty(self):
+        """Partial fill on a CANCELLED order uses dealt_qty so episode net_qty stays accurate."""
+        self._insert_order(
+            client_order_id="ORD-PF-BUY", order_id="ORD-PF1", cycle_id="CYC-PF",
+            symbol="US.USAR", order_side="BUY", quantity=40, dealt_qty=20,
+            entry_price=7.00, sl_price=6.70, tp_price=7.60, status="CANCELLED",
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="ORD-PF-BUY2", order_id="ORD-PF2", cycle_id="CYC-PF2",
+            symbol="US.USAR", order_side="BUY", quantity=10, dealt_qty=10,
+            entry_price=7.10, sl_price=6.80, tp_price=7.70,
+            created_at="2026-12-29T14:50:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="EXIT-PF-TP1", order_id="ORD-PF3", cycle_id="EXIT-PF",
+            symbol="US.USAR", order_side="SELL", quantity=15, dealt_qty=15,
+            entry_price=7.70, source="EXIT_SENTINEL_TP1",
+            message="Position Exit [EXIT_SENTINEL_TP1]",
+            created_at="2026-12-29T15:10:00+00:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": 15, "cost_price": 7.03, "nominal_price": 6.95}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 6.95, "price": 6.95}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(len(exits), 1)
+        self.assertEqual(mock_exit.call_args.kwargs["reason"], "EXIT_SENTINEL_CHANDELIER_TRAILING")
+        self.assertEqual(self._get_watermark_phase("US.USAR", "LONG"), "POST_TP1")
+
+    def test_branch_long_to_short_flip_resets_tp1_state(self):
+        """Flipping LONG -> SHORT resets ep_tp1 so prior LONG TP1 cannot fire on new SHORT."""
+        self._insert_order(
+            client_order_id="ORD-FL-1", order_id="ORD-FL1", cycle_id="CYC-FL1",
+            symbol="US.USAR", order_side="BUY", quantity=20,
+            entry_price=7.00, sl_price=6.70, tp_price=7.60,
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="EXIT-FL-TP1", order_id="ORD-FL2", cycle_id="EXIT-FL",
+            symbol="US.USAR", order_side="SELL", quantity=10,
+            entry_price=7.60, source="EXIT_SENTINEL_TP1",
+            message="Position Exit [EXIT_SENTINEL_TP1]",
+            created_at="2026-12-29T15:00:00+00:00",
+        )
+        # Oversell flips LONG +10 -> SHORT -20
+        self._insert_order(
+            client_order_id="ORD-FL-SHORT", order_id="ORD-FL3", cycle_id="CYC-FL2",
+            symbol="US.USAR", order_side="SELL", quantity=30,
+            entry_price=7.50, sl_price=7.80, tp_price=6.90,
+            created_at="2026-12-29T15:05:00+00:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": -20, "cost_price": 7.50, "nominal_price": 7.55}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 7.55, "price": 7.55}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(exits, [])
+        mock_exit.assert_not_called()
+        self.assertEqual(self._get_watermark_phase("US.USAR", "SHORT"), "PRE_TP1")
+
+    def test_branch_short_scale_in_after_tp1_preserves_post_tp1_state(self):
+        """SHORT parity: scale-in SELL after partial BUY TP1 keeps POST_TP1."""
+        self._insert_order(
+            client_order_id="ORD-SS-1", order_id="ORD-SS1", cycle_id="CYC-SS1",
+            symbol="US.USAR", order_side="SELL", quantity=40,
+            entry_price=8.00, sl_price=8.30, tp_price=7.40,
+            created_at="2026-12-29T14:45:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="EXIT-SS-TP1", order_id="ORD-SS2", cycle_id="EXIT-SS",
+            symbol="US.USAR", order_side="BUY", quantity=20,
+            entry_price=7.35, source="EXIT_SENTINEL_TP1",
+            message="Position Exit [EXIT_SENTINEL_TP1]",
+            created_at="2026-12-29T15:00:00+00:00",
+        )
+        self._insert_order(
+            client_order_id="ORD-SS-2", order_id="ORD-SS3", cycle_id="CYC-SS2",
+            symbol="US.USAR", order_side="SELL", quantity=10,
+            entry_price=7.30, sl_price=7.60, tp_price=6.70,
+            created_at="2026-12-29T15:10:00+00:00",
+        )
+        self.mock_client._positions = [
+            {"code": "US.USAR", "qty": -30, "cost_price": 7.77, "nominal_price": 7.80}
+        ]
+        self.mock_client._quotes = {"US.USAR": {"cur_price": 7.80, "price": 7.80}}
+
+        exits, mock_exit = self._run_sentinel(atrs={"US.USAR": 0.15})
+
+        self.assertEqual(len(exits), 1)
+        self.assertEqual(mock_exit.call_args.kwargs["reason"], "EXIT_SENTINEL_CHANDELIER_TRAILING")
+        self.assertEqual(self._get_watermark_phase("US.USAR", "SHORT"), "POST_TP1")
 
     def test_branch_opposite_side_cover_not_matched_as_entry_row(self):
         """Prior SHORT's BUY cover (EXIT_SENTINEL_*) must not be treated as a LONG entry_row."""
