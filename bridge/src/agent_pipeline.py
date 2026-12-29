@@ -5312,7 +5312,7 @@ class AgentPipeline:
                             reason=str(haziq_data.get("reason") or "AGENT_EARLY_EXIT"),
                             exit_price=haziq_data.get("exit_price"),
                         )
-                        if exit_res.get("success"):
+                        if exit_res.get("success") and not exit_res.get("skipped"):
                             order_id = exit_res.get("order_id")
                             client_order_id = exit_res.get("client_order_id")
                             order_result = exit_res
@@ -5320,6 +5320,10 @@ class AgentPipeline:
                                 "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
                                 (cycle_id,),
                             )
+                        elif exit_res.get("skipped") or exit_res.get("retry_next_cycle"):
+                            final_decision = "AGENT_EARLY_EXIT_RETRY_DEFERRED"
+                        else:
+                            final_decision = "AGENT_EARLY_EXIT_FAILED"
                     else:
                         stage_reached = "ACTIVE_WATCH"
                         final_decision = "HOLD_POSITION_MAINTAINED"
@@ -5898,6 +5902,8 @@ class AgentPipeline:
 
         # Cancel pending open orders for this symbol first
         cancel_failures: List[str] = []
+        filled_exit_qty_deduct = 0
+        saw_already_filled_exit = False
         try:
             with self._get_connection() as conn:
                 open_orders = conn.execute("""
@@ -5910,12 +5916,42 @@ class AgentPipeline:
                     oid,
                     cancel_reason=f"Auto-cancelled by position exit ({reason})",
                 )
-                if str(o["order_side"] or "").upper() == exit_side:
+                if isinstance(cancel_res, dict) and cancel_res.get("already_filled") is True:
+                    if str(o["order_side"] or "").upper() == exit_side:
+                        saw_already_filled_exit = True
+                        f_qty = max(
+                            int(cancel_res.get("dealt_qty") or 0),
+                            int(cancel_res.get("quantity") or 0),
+                        )
+                        if f_qty > 0:
+                            filled_exit_qty_deduct += f_qty
+                        logger.info(
+                            "Open %s order %s for %s was already FILLED_ALL during exit cancel; deferring replacement exit to next cycle.",
+                            exit_side, oid, symbol,
+                        )
+                    elif hasattr(client, "invalidate_positions_cache"):
+                        try:
+                            client.invalidate_positions_cache()
+                        except Exception as inv_err:
+                            logger.warning(
+                                "Failed to invalidate positions cache after opposite-side FILLED_ALL cancel for %s: %s",
+                                symbol, inv_err,
+                            )
+                elif str(o["order_side"] or "").upper() == exit_side:
                     if isinstance(cancel_res, dict) and cancel_res.get("success") is False:
                         cancel_failures.append(str(oid))
         except Exception as c_err:
             logger.warning("Error cancelling pending orders for %s: %s", symbol, c_err)
             cancel_failures.append(str(c_err))
+
+        if saw_already_filled_exit and hasattr(client, "invalidate_positions_cache"):
+            try:
+                client.invalidate_positions_cache()
+            except Exception as inv_err:
+                logger.warning(
+                    "Failed to invalidate positions cache after FILLED_ALL cancel for %s: %s",
+                    symbol, inv_err,
+                )
 
         if cancel_failures:
             msg = f"Refusing to submit replacement {exit_side} exit for {symbol}: failed to cancel open order(s) {', '.join(cancel_failures)}."
@@ -5928,6 +5964,26 @@ class AgentPipeline:
                 "reason": reason,
                 "status": "REJECTED",
                 "message": msg,
+            }
+
+        if saw_already_filled_exit:
+            # Fail closed on FILLED_ALL cancel race: OpenD position_list_query can momentarily lag
+            # behind the fill. Defer replacement exit to the next Sentinel tick with synced positions.
+            defer_msg = (
+                f"Deferring replacement {exit_side} exit for {symbol}: prior open exit order(s) "
+                f"({filled_exit_qty_deduct} sh) reported FILLED_ALL during cancel. Retrying next cycle."
+            )
+            logger.warning(defer_msg)
+            return {
+                "success": True,
+                "skipped": True,
+                "retry_next_cycle": True,
+                "symbol": symbol,
+                "order_side": exit_side,
+                "quantity": 0,
+                "reason": reason,
+                "status": "RETRY_DEFERRED",
+                "message": defer_msg,
             }
 
         opend_status = client.get_connection_status() if hasattr(client, "get_connection_status") else "CONNECTED"
@@ -6065,6 +6121,22 @@ class AgentPipeline:
         if cur.rowcount and cur.rowcount > 0:
             logger.warning("[Reconciliation] Cancelled %d legacy phantom FILLED row(s).", cur.rowcount)
         return cur.rowcount or 0
+
+    @classmethod
+    def _resolve_watermark_entry_price(cls, entry_row: Any, cost_price: float) -> float:
+        """Resolves active session entry price for watermarks: dealt_avg_price -> entry_price -> cost_price."""
+        if entry_row is not None:
+            for key in ("dealt_avg_price", "entry_price"):
+                raw = None
+                try:
+                    raw = entry_row[key]
+                except (KeyError, IndexError, TypeError):
+                    if isinstance(entry_row, dict):
+                        raw = entry_row.get(key)
+                resolved = cls._coerce_optional_positive_float(raw)
+                if resolved is not None:
+                    return resolved
+        return cost_price
 
     @staticmethod
     def _coerce_optional_positive_float(val: Any) -> Optional[float]:
@@ -6671,7 +6743,7 @@ class AgentPipeline:
                 _inactive_statuses = ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED")
 
                 entry_candidates = conn.execute("""
-                    SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source, position_episode_id, created_at
+                    SELECT id, stop_loss_price, take_profit_price, entry_price, dealt_avg_price, trading_mode, source, position_episode_id, created_at
                     FROM paper_orders
                     WHERE symbol = ? AND order_side = ?
                       AND (
@@ -6802,6 +6874,8 @@ class AgentPipeline:
                 )
                 continue
 
+            wm_entry_price = self._resolve_watermark_entry_price(entry_row, cost_price)
+
             # 0. Hard DAY EOD Time-Exit (10 min before OpenD close). Never auto-flattens SWING positions or runs on weekends/holidays/after-hours.
             if pos_mode == "DAY" and in_day_eod_window:
                 if self._find_matching_open_exit_order(symbol, exit_side, abs_qty, current_price):
@@ -6824,7 +6898,7 @@ class AgentPipeline:
                         symbol,
                         exit_reason="EXIT_SENTINEL_DAY_TIME_EXIT",
                         trading_mode=pos_mode,
-                        entry_price=cost_price,
+                        entry_price=wm_entry_price,
                         sl_price=entry_sl,
                         tp1_price=entry_tp1,
                         exit_price=current_price,
@@ -6857,7 +6931,7 @@ class AgentPipeline:
                 try:
                     self._update_chandelier_watermark(
                         symbol, is_short, current_price, phase="PRE_TP1",
-                        trading_mode=pos_mode, entry_price=cost_price,
+                        trading_mode=pos_mode, entry_price=wm_entry_price,
                         sl_price=sl_price, tp1_price=tp1_price,
                         position_episode_id=pos_episode_id,
                     )
@@ -6872,7 +6946,7 @@ class AgentPipeline:
                 try:
                     hwm, lwm = self._update_chandelier_watermark(
                         symbol, is_short, current_price, phase="POST_TP1",
-                        trading_mode=pos_mode, entry_price=cost_price,
+                        trading_mode=pos_mode, entry_price=wm_entry_price,
                         sl_price=sl_price, tp1_price=tp1_price,
                         position_episode_id=pos_episode_id,
                     )
@@ -6908,7 +6982,7 @@ class AgentPipeline:
                             symbol,
                             exit_reason="EXIT_SENTINEL_CHANDELIER_TRAILING",
                             trading_mode=pos_mode,
-                            entry_price=cost_price,
+                            entry_price=wm_entry_price,
                             sl_price=sl_price,
                             tp1_price=tp1_price,
                             exit_price=current_price,
@@ -6937,7 +7011,7 @@ class AgentPipeline:
                         symbol,
                         exit_reason="EXIT_SENTINEL_STOP_LOSS",
                         trading_mode=pos_mode,
-                        entry_price=cost_price,
+                        entry_price=wm_entry_price,
                         sl_price=sl_price,
                         tp1_price=tp1_price,
                         exit_price=current_price,
@@ -6985,7 +7059,7 @@ class AgentPipeline:
                             symbol,
                             exit_reason="EXIT_SENTINEL_FULL_TARGET",
                             trading_mode=pos_mode,
-                            entry_price=cost_price,
+                            entry_price=wm_entry_price,
                             sl_price=sl_price,
                             tp1_price=tp1_price,
                             exit_price=current_price,
@@ -7025,20 +7099,28 @@ class AgentPipeline:
                     exit_price=current_price,
                     position_episode_id=pos_episode_id,
                 )
-                remaining_qty = abs_qty - tp_qty
-                entry_ref = float(entry_row["entry_price"]) if (entry_row and entry_row["entry_price"]) else cost_price
-                be_sl = self._calculate_fee_aware_breakeven_sl(
-                    entry_price=entry_ref,
-                    quantity=remaining_qty,
-                    is_short=is_short
-                )
-                # Update SL to fee-aware Break-Even in matching entry order
-                with self._get_connection() as conn:
-                    conn.execute("""
-                        UPDATE paper_orders SET stop_loss_price = ?
-                        WHERE symbol = ? AND order_side = ?
-                    """, (be_sl, symbol, entry_side))
-                    conn.commit()
+                # Update SL to fee-aware Break-Even in matching active entry order only
+                if (
+                    isinstance(res, dict)
+                    and res.get("success") is True
+                    and not res.get("skipped")
+                    and entry_row
+                    and entry_row["id"] is not None
+                ):
+                    actual_tp_qty = int(res.get("quantity") or tp_qty)
+                    remaining_qty = max(1, abs_qty - actual_tp_qty)
+                    entry_ref = wm_entry_price
+                    be_sl = self._calculate_fee_aware_breakeven_sl(
+                        entry_price=entry_ref,
+                        quantity=remaining_qty,
+                        is_short=is_short
+                    )
+                    with self._get_connection() as conn:
+                        conn.execute("""
+                            UPDATE paper_orders SET stop_loss_price = ?
+                            WHERE id = ?
+                        """, (be_sl, entry_row["id"]))
+                        conn.commit()
                 exits_executed.append(res)
 
             # 4. SWING Mode Volatility Surge (> 2.5x ATR) when enforcement is enabled
@@ -7062,7 +7144,7 @@ class AgentPipeline:
                         symbol,
                         exit_reason="EXIT_SENTINEL_SWING_VOLATILITY_SURGE",
                         trading_mode=pos_mode,
-                        entry_price=cost_price,
+                        entry_price=wm_entry_price,
                         sl_price=sl_price,
                         tp1_price=tp1_price,
                         exit_price=current_price,
@@ -7941,8 +8023,8 @@ class AgentPipeline:
 
         def consume_fifo_queue(
             queue: List[Dict[str, Any]], needed_qty: int, mutate: bool
-        ) -> Tuple[float, int, List[str], Optional[str], int, Optional[float], float]:
-            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining, avg_market_price, borrowed_sum)."""
+        ) -> Tuple[float, int, List[str], Optional[str], int, Optional[float], float, List[Dict[str, Any]]]:
+            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining, avg_market_price, borrowed_sum, matched_allocations)."""
             matched_cost_sum = 0.0
             matched_qty_sum = 0
             matched_mkt_sum = 0.0
@@ -7951,6 +8033,7 @@ class AgentPipeline:
             matched_refs: List[str] = []
             first_entry_time = None
             remaining = needed_qty
+            matched_allocations: List[Dict[str, Any]] = []
 
             if mutate:
                 while remaining > 0 and len(queue) > 0:
@@ -7972,8 +8055,11 @@ class AgentPipeline:
                         matched_mkt_sum += take_qty * lot_mkt
                         matched_mkt_qty += take_qty
                     ref = head.get("order_id") or head.get("client_order_id") or f"ORD-{head['id']}"
-                    if ref and str(ref) not in matched_refs:
-                        matched_refs.append(str(ref))
+                    if ref:
+                        ref_str = str(ref)
+                        if ref_str not in matched_refs:
+                            matched_refs.append(ref_str)
+                        matched_allocations.append({"order_id": ref_str, "qty": int(take_qty)})
                     head["qty_remaining"] -= take_qty
                     remaining -= take_qty
                     if head["qty_remaining"] <= 0:
@@ -7996,12 +8082,15 @@ class AgentPipeline:
                         matched_mkt_sum += take_qty * lot_mkt
                         matched_mkt_qty += take_qty
                     ref = lot.get("order_id") or lot.get("client_order_id") or f"ORD-{lot['id']}"
-                    if ref and str(ref) not in matched_refs:
-                        matched_refs.append(str(ref))
+                    if ref:
+                        ref_str = str(ref)
+                        if ref_str not in matched_refs:
+                            matched_refs.append(ref_str)
+                        matched_allocations.append({"order_id": ref_str, "qty": int(take_qty)})
                     remaining -= take_qty
 
             avg_mkt_price = round(matched_mkt_sum / matched_mkt_qty, 2) if matched_mkt_qty > 0 else None
-            return matched_cost_sum, matched_qty_sum, matched_refs, first_entry_time, remaining, avg_mkt_price, round(matched_borrowed_sum, 2)
+            return matched_cost_sum, matched_qty_sum, matched_refs, first_entry_time, remaining, avg_mkt_price, round(matched_borrowed_sum, 2), matched_allocations
 
         def format_hold_duration(start_ts: Any, end_ts: Any) -> str:
             if not start_ts or not end_ts:
@@ -8154,7 +8243,7 @@ class AgentPipeline:
 
             if side == "BUY":
                 sell_queue = sell_queues.get(clean_sym, [])
-                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty, sell_market_price, _ = (
+                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty, sell_market_price, _, matched_sell_allocs = (
                     consume_fifo_queue(sell_queue, qty, is_filled)
                 )
 
@@ -8229,6 +8318,7 @@ class AgentPipeline:
                             "source_category": trade_meta["source_category"],
                             "exit_trigger": trade_meta["exit_trigger"],
                             "entry_order_id": sell_ref,
+                            "entry_lot_allocations": matched_sell_allocs,
                             "exit_order_id": ord_row.get("order_id") or ord_row.get("client_order_id") or f"ORD-{ord_id}",
                             "entry_date": first_sell_time or ord_row.get("created_at"),
                             "exit_date": ord_row.get("created_at"),
@@ -8267,7 +8357,7 @@ class AgentPipeline:
 
             elif side == "SELL":
                 queue = buy_queues.get(clean_sym, [])
-                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty, buy_market_price, matched_borrowed_sum = (
+                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty, buy_market_price, matched_borrowed_sum, matched_buy_allocs = (
                     consume_fifo_queue(queue, qty, is_filled)
                 )
 
@@ -8362,6 +8452,7 @@ class AgentPipeline:
                         "source_category": trade_meta["source_category"],
                         "exit_trigger": trade_meta["exit_trigger"],
                         "entry_order_id": buy_ref,
+                        "entry_lot_allocations": matched_buy_allocs,
                         "exit_order_id": ord_row.get("order_id") or ord_row.get("client_order_id") or f"ORD-{ord_id}",
                         "entry_date": first_buy_time or ord_row.get("created_at"),
                         "exit_date": ord_row.get("created_at"),
@@ -8796,7 +8887,7 @@ class AgentPipeline:
         """
         with self._get_connection() as conn:
             row = conn.execute(
-                "SELECT id, order_id, client_order_id, symbol, status FROM paper_orders WHERE order_id = ? OR client_order_id = ?",
+                "SELECT id, order_id, client_order_id, symbol, status, quantity, dealt_qty FROM paper_orders WHERE order_id = ? OR client_order_id = ?",
                 (order_id_or_client_id, order_id_or_client_id)
             ).fetchone()
 
@@ -8816,13 +8907,50 @@ class AgentPipeline:
             order_id = row["order_id"]
             client = get_moomoo_client()
             broker_msg = ""
+            broker_failed = False
             if client and hasattr(client, "cancel_order") and client.is_connected():
                 try:
                     broker_res = client.cancel_order(order_id)
-                    broker_msg = broker_res.get("message") or broker_res.get("error") or ""
+                    if isinstance(broker_res, dict):
+                        broker_msg = broker_res.get("message") or broker_res.get("error") or ""
+                        if broker_res.get("success") is False:
+                            broker_failed = True
+                    else:
+                        broker_msg = str(broker_res or "")
                 except Exception as e:
                     logger.warning("Broker cancel error for %s: %s", order_id, e)
                     broker_msg = str(e)
+                    broker_failed = True
+
+            if "FILLED_ALL" in str(broker_msg).upper():
+                order_qty = int(row["quantity"] or 0)
+                filled_qty = max(int(row["dealt_qty"] or 0), order_qty)
+                conn.execute(
+                    "UPDATE paper_orders SET status = 'FILLED', dealt_qty = MAX(COALESCE(dealt_qty, 0), COALESCE(quantity, 0)) WHERE id = ?",
+                    (row["id"],)
+                )
+                conn.commit()
+                return {
+                    "success": False,
+                    "already_filled": True,
+                    "order_id": order_id,
+                    "client_order_id": row["client_order_id"],
+                    "symbol": row["symbol"],
+                    "quantity": order_qty,
+                    "dealt_qty": filled_qty,
+                    "status": "FILLED",
+                    "message": f"Order {order_id} ({row['symbol']}) is already filled on broker ({broker_msg}).",
+                }
+
+            if broker_failed:
+                return {
+                    "success": False,
+                    "order_id": order_id,
+                    "client_order_id": row["client_order_id"],
+                    "symbol": row["symbol"],
+                    "status": current_status,
+                    "message": f"Failed to cancel order {order_id} ({row['symbol']}) on broker ({broker_msg or 'unknown error'}).",
+                }
 
             base_reason = cancel_reason.strip() if (cancel_reason and cancel_reason.strip()) else "Cancelled by user via dashboard"
             cancel_msg = f"{base_reason} ({broker_msg})" if broker_msg else base_reason

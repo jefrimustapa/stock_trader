@@ -8,6 +8,7 @@ fee drag %, order slippage telemetry, and anomalies for a US/Eastern trade date.
 from __future__ import annotations
 
 import json
+import logging
 import math
 from datetime import date, datetime, time, timezone
 from typing import Any, Dict, List, Optional
@@ -87,6 +88,9 @@ def compute_order_estimated_fee(
         return None
     res = MoomooFeeModel.calculate_order_fee(price=p, quantity=q, side=side or "BUY")
     return round(float(res.get("total_fee", 0.0)), 2)
+
+
+logger = logging.getLogger(__name__)
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -320,6 +324,34 @@ def render_retrospective_markdown(record: Dict[str, Any], summary: Dict[str, Any
     return "\n".join(lines).strip() + "\n"
 
 
+def _resolve_order_fee(order: Dict[str, Any]) -> float:
+    """Resolves a single order's estimated fee using the same field-resolution rules as normalization."""
+    est_fee = order.get("estimated_fee")
+    if est_fee is not None:
+        return round(_safe_float(est_fee, 0.0), 2)
+    side = str(order.get("order_side") or "").strip().upper()
+    qty = int(order.get("quantity") or 0)
+    dealt_qty = int(order.get("dealt_qty") or 0)
+    entry_p = _safe_float(order.get("entry_price"), 0.0)
+    dealt_avg = _safe_float(order.get("dealt_avg_price"), 0.0)
+    ref_price = dealt_avg if dealt_avg > 0.0 else entry_p
+    ref_qty = dealt_qty if dealt_qty > 0 else qty
+    return round(compute_order_estimated_fee(ref_price, ref_qty, side=side) or 0.0, 2)
+
+
+def _split_order_id_tokens(raw_ids: Any) -> List[str]:
+    """Splits comma-separated order ID refs and drops empty or 'N/A (...)' sentinel tokens."""
+    if not raw_ids:
+        return []
+    tokens: List[str] = []
+    for part in str(raw_ids).split(","):
+        tok = part.strip()
+        if not tok or tok.upper().startswith("N/A"):
+            continue
+        tokens.append(tok)
+    return tokens
+
+
 def build_session_retrospective(
     trade_date: str,
     orders: List[Dict[str, Any]],
@@ -454,13 +486,40 @@ def build_session_retrospective(
             "created_at": o.get("created_at"),
         })
 
-    # Aggregate realized P&L from closed round-trip trades on this trade_date
+    # Build lookup over ALL orders (not just session_orders) so multi-day SWING entry orders resolve cleanly.
+    order_by_id: Dict[str, Dict[str, Any]] = {}
+    for o in (orders or []):
+        for key_field in ("order_id", "client_order_id"):
+            val = o.get(key_field)
+            if val is not None:
+                key = str(val).strip()
+                if not key:
+                    continue
+                if key in order_by_id and order_by_id[key] is not o:
+                    logger.warning(
+                        "Retrospective %s: duplicate %s key '%s' in orders lookup; keeping first record.",
+                        clean_date, key_field, key,
+                    )
+                    continue
+                order_by_id[key] = o
+
+    # Aggregate realized P&L from closed round-trip trades on this trade_date.
+    # - Preferred: when entry_lot_allocations is provided and all entry/exit IDs resolve cleanly,
+    #   allocate each entry order's fee strictly by (alloc_qty / entry_order_qty). This prevents
+    #   both same-day and cross-day double-counting even for mixed multi-lot partial exits.
+    # - Fallback (legacy fixtures without entry_lot_allocations): deduplicate entry tokens by
+    #   canonical order ID before applying pro-rata (single entry) or charged-fee ledger (multi-lot).
+    # - Exit orders: count each canonical exit order_id fee once per ticker.
+    # - Incomplete order-ID match: fall back to t["fees_usd"] minus any shared exit order fees
+    #   already charged to a sibling trade in this session.
     total_cost_basis = 0.0
     total_proceeds = 0.0
     gross_pnl = 0.0
     est_fees = 0.0
     total_margin_interest = 0.0
     total_short_interest = 0.0
+    counted_exit_ids_by_ticker: Dict[str, set] = {}
+    entry_fee_charged_by_ticker: Dict[str, Dict[str, float]] = {}
 
     for t in session_trades:
         cost = _safe_float(t.get("total_cost"), 0.0)
@@ -468,24 +527,169 @@ def build_session_retrospective(
         sell_p = _safe_float(t.get("sell_price"), 0.0)
         proceeds = _safe_float(t.get("total_proceeds"), sell_p * qty_t)
         g_pnl = _safe_float(t.get("realized_pnl_usd"), 0.0)
-        fee = _safe_float(t.get("fees_usd"), 0.0)
         interest_info = compute_trade_interest_fee(t)
         t_margin_int = interest_info["margin_interest"]
         t_short_int = interest_info["short_interest"]
 
+        t_bucket = _ensure_ticker(t.get("symbol"))
+        sym_key = t_bucket["symbol"]
+        seen_exit_oids = counted_exit_ids_by_ticker.setdefault(sym_key, set())
+        charged_entry_fees = entry_fee_charged_by_ticker.setdefault(sym_key, {})
+
+        exit_tokens = _split_order_id_tokens(t.get("exit_order_id"))
+        resolved_exits_map: Dict[str, Dict[str, Any]] = {}
+        missing_exit = False
+        for tok in exit_tokens:
+            mo = order_by_id.get(tok)
+            if mo is None:
+                missing_exit = True
+            else:
+                cid = str(mo.get("order_id") or mo.get("client_order_id") or tok).strip()
+                resolved_exits_map[cid] = mo
+
+        raw_allocs = t.get("entry_lot_allocations")
+        used_allocations = False
+        resolved_allocs: List[tuple] = []
+        missing_entry = False
+
+        if isinstance(raw_allocs, list) and raw_allocs:
+            for item in raw_allocs:
+                if not isinstance(item, dict):
+                    missing_entry = True
+                    continue
+                tok = str(item.get("order_id") or "").strip()
+                aq = _safe_float(item.get("qty"), 0.0)
+                if not tok or tok.upper().startswith("N/A") or aq <= 0.0:
+                    missing_entry = True
+                    continue
+                mo = order_by_id.get(tok)
+                if mo is None:
+                    missing_entry = True
+                else:
+                    cid = str(mo.get("order_id") or mo.get("client_order_id") or tok).strip()
+                    resolved_allocs.append((cid, mo, aq))
+            used_allocations = bool(resolved_allocs) and not missing_entry
+
+        if used_allocations and resolved_exits_map and not missing_exit:
+            trade_fee = 0.0
+            for cid, mo, aq in resolved_allocs:
+                order_fee = _resolve_order_fee(mo)
+                order_qty = _safe_float(mo.get("dealt_qty") or mo.get("quantity"), 0.0)
+                already = charged_entry_fees.get(cid, 0.0)
+                remaining_fee = max(0.0, order_fee - already)
+                if order_qty > 0.0:
+                    share = min(remaining_fee, order_fee * (aq / order_qty))
+                else:
+                    share = remaining_fee
+                charged_entry_fees[cid] = already + share
+                trade_fee += share
+            for cid, mo in resolved_exits_map.items():
+                if cid not in seen_exit_oids:
+                    seen_exit_oids.add(cid)
+                    trade_fee += _resolve_order_fee(mo)
+        else:
+            # Legacy path (no entry_lot_allocations): deduplicate canonical entry IDs before branching
+            entry_tokens = _split_order_id_tokens(t.get("entry_order_id"))
+            resolved_entries_map: Dict[str, Dict[str, Any]] = {}
+            missing_entry_legacy = False
+            for tok in entry_tokens:
+                mo = order_by_id.get(tok)
+                if mo is None:
+                    missing_entry_legacy = True
+                else:
+                    cid = str(mo.get("order_id") or mo.get("client_order_id") or tok).strip()
+                    resolved_entries_map[cid] = mo
+
+            if resolved_entries_map and resolved_exits_map and not missing_entry_legacy and not missing_exit:
+                trade_fee = 0.0
+                if len(resolved_entries_map) == 1:
+                    cid, mo = next(iter(resolved_entries_map.items()))
+                    order_fee = _resolve_order_fee(mo)
+                    order_qty = _safe_float(mo.get("dealt_qty") or mo.get("quantity"), 0.0)
+                    already = charged_entry_fees.get(cid, 0.0)
+                    remaining_fee = max(0.0, order_fee - already)
+                    if order_qty > 0.0 and qty_t > 0.0 and qty_t < order_qty:
+                        share = min(remaining_fee, order_fee * (qty_t / order_qty))
+                    else:
+                        share = remaining_fee
+                    charged_entry_fees[cid] = already + share
+                    trade_fee += share
+                else:
+                    for cid, mo in resolved_entries_map.items():
+                        order_fee = _resolve_order_fee(mo)
+                        already = charged_entry_fees.get(cid, 0.0)
+                        remaining_fee = max(0.0, order_fee - already)
+                        if remaining_fee > 0.0:
+                            charged_entry_fees[cid] = order_fee
+                            trade_fee += remaining_fee
+
+                for cid, mo in resolved_exits_map.items():
+                    if cid not in seen_exit_oids:
+                        seen_exit_oids.add(cid)
+                        trade_fee += _resolve_order_fee(mo)
+            else:
+                if (resolved_entries_map or resolved_exits_map) and (missing_entry_legacy or missing_exit):
+                    logger.warning(
+                        "Retrospective %s (%s): incomplete order-ID match (entry_missing=%s, exit_missing=%s); falling back to trade.fees_usd.",
+                        clean_date, sym_key, missing_entry_legacy, missing_exit,
+                    )
+                fallback_fee = _safe_float(t.get("fees_usd"), 0.0)
+                # Avoid double-counting shared exit/entry orders already charged to a sibling trade,
+                # while keeping partial entry shares proportional so subsequent clean trades retain their share.
+                already_counted_exit_fee = sum(
+                    _resolve_order_fee(mo)
+                    for cid, mo in resolved_exits_map.items()
+                    if cid in seen_exit_oids
+                )
+                deducted_entry_fee = 0.0
+                pending_entry_updates: List[tuple] = []
+                for cid, mo in resolved_entries_map.items():
+                    order_fee = _resolve_order_fee(mo)
+                    order_qty = _safe_float(mo.get("dealt_qty") or mo.get("quantity"), 0.0)
+                    already = charged_entry_fees.get(cid, 0.0)
+                    share = (
+                        order_fee * (qty_t / order_qty)
+                        if len(resolved_entries_map) == 1 and order_qty > 0.0 and 0.0 < qty_t < order_qty
+                        else order_fee
+                    )
+                    # Deduct any overlap already charged to sibling trades (with float-drift epsilon)
+                    if already + 1e-9 >= order_fee:
+                        deducted_entry_fee += min(share, already)
+                    elif already > 0.0:
+                        deducted_entry_fee += min(already, max(0.0, already + share - order_fee))
+                        pending_entry_updates.append((cid, min(order_fee, already + share)))
+                    else:
+                        pending_entry_updates.append((cid, min(order_fee, share)))
+                trade_fee = max(0.0, fallback_fee - already_counted_exit_fee - deducted_entry_fee)
+                # Only mark resolved exit/entry IDs as charged when fallback trade_fee actually covered fees
+                if trade_fee > 0.0:
+                    fee_budget = trade_fee
+                    for cid, mo in resolved_exits_map.items():
+                        if cid not in seen_exit_oids and fee_budget > 0.0:
+                            seen_exit_oids.add(cid)
+                            fee_budget = max(0.0, fee_budget - _resolve_order_fee(mo))
+                    for cid, new_charged in pending_entry_updates:
+                        if fee_budget <= 0.0:
+                            break
+                        prev = charged_entry_fees.get(cid, 0.0)
+                        delta = max(0.0, new_charged - prev)
+                        applied = min(delta, fee_budget)
+                        if applied > 0.0:
+                            charged_entry_fees[cid] = prev + applied
+                            fee_budget = max(0.0, fee_budget - applied)
+
         total_cost_basis += cost
         total_proceeds += proceeds
         gross_pnl += g_pnl
-        est_fees += fee
+        est_fees += trade_fee
         total_margin_interest += t_margin_int
         total_short_interest += t_short_int
 
-        t_bucket = _ensure_ticker(t.get("symbol"))
         t_bucket["cost_basis"] += cost
         t_bucket["proceeds"] += proceeds
         t_bucket["gross_pnl"] += g_pnl
-        t_bucket["est_fees"] += fee
-        t_bucket["net_pnl"] += (g_pnl - fee)
+        t_bucket["est_fees"] += trade_fee
+        t_bucket["net_pnl"] += (g_pnl - trade_fee)
         t_bucket["margin_interest"] += t_margin_int
         t_bucket["short_interest"] += t_short_int
         t_bucket["trades_count"] += 1

@@ -287,6 +287,16 @@ def request_position_exit(
                 "symbol": payload.symbol
             }
         )
+    if result.get("skipped") or result.get("retry_next_cycle"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "status": result.get("status", "RETRY_DEFERRED"),
+                "error": result.get("message", f"Exit deferred for {payload.symbol}; retry next cycle."),
+                "symbol": payload.symbol,
+                "retry_next_cycle": bool(result.get("retry_next_cycle")),
+            }
+        )
 
     return ExitTradeResponse(
         status="ACCEPTED",
