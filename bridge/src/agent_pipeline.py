@@ -6499,19 +6499,99 @@ class AgentPipeline:
 
             # Fetch structural SL, TP, trading_mode, and source from paper_orders matching the position's entry side
             with self._get_connection() as conn:
-                entry_row = conn.execute("""
-                    SELECT stop_loss_price, take_profit_price, entry_price, trading_mode, source
-                    FROM paper_orders
-                    WHERE symbol = ? AND order_side = ? AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
-                    ORDER BY id DESC LIMIT 1
-                """, (symbol, entry_side)).fetchone()
+                _inactive_statuses = ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED")
 
-                tp1_row = conn.execute("""
-                    SELECT id FROM paper_orders
-                    WHERE symbol = ? AND order_side = ? AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
-                      AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
-                    LIMIT 1
-                """, (symbol, exit_side)).fetchone()
+                def _order_sort_key(ord_row: sqlite3.Row):
+                    raw_ts = str(ord_row["created_at"] or "").strip()
+                    if raw_ts:
+                        try:
+                            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                            if dt.tzinfo is None:
+                                # Match _normalize_opend_timestamp: naive OpenD timestamps are America/New_York
+                                dt = dt.replace(tzinfo=NY_TZ)
+                            return (0, dt.astimezone(timezone.utc).timestamp(), int(ord_row["id"] or 0))
+                        except ValueError:
+                            pass
+                    return (-1, 0.0, int(ord_row["id"] or 0))
+
+                entry_candidates = conn.execute("""
+                    SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source, created_at
+                    FROM paper_orders
+                    WHERE symbol = ? AND order_side = ?
+                      AND (
+                          status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                          OR COALESCE(dealt_qty, 0) > 0
+                      )
+                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                      AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
+                """, (symbol, entry_side)).fetchall()
+                entry_row = max(entry_candidates, key=_order_sort_key) if entry_candidates else None
+
+                tp1_row = None
+                if entry_row:
+                    # Replay orders chronologically (UTC-normalized created_at, id tie-break) to track TP1
+                    # within the current open episode only. Immune to mixed NY/UTC offsets, out-of-order
+                    # BROKER_IMPORT IDs, unfilled resting orders, partial-fill TP1s, pre-history qty drift,
+                    # and scale-ins after a partial TP1 exit.
+                    ep_orders = sorted(
+                        conn.execute("""
+                            SELECT id, order_side, quantity, dealt_qty, status, source, message, created_at
+                            FROM paper_orders
+                            WHERE symbol = ?
+                        """, (symbol,)).fetchall(),
+                        key=_order_sort_key,
+                    )
+                    net_qty = 0
+                    ep_tp1 = None
+                    for ord_row in ep_orders:
+                        o_status = str(ord_row["status"] or "").upper()
+                        raw_dealt = ord_row["dealt_qty"]
+                        dealt_qty = int(raw_dealt) if raw_dealt is not None else 0
+                        ordered_qty = int(ord_row["quantity"] or 0)
+                        if o_status in _inactive_statuses or o_status in ("SUBMITTED", "PENDING"):
+                            o_qty = dealt_qty if dealt_qty > 0 else 0
+                        else:
+                            o_qty = dealt_qty if dealt_qty > 0 else ordered_qty
+                        if o_qty <= 0:
+                            continue
+                        o_side = str(ord_row["order_side"] or "").upper()
+                        o_src = str(ord_row["source"] or "").upper()
+                        delta = o_qty if o_side == "BUY" else (-o_qty if o_side == "SELL" else 0)
+                        if delta == 0:
+                            continue
+                        is_full_close_exit = (o_src.startswith("EXIT_SENTINEL") and o_src != "EXIT_SENTINEL_TP1")
+                        is_tp1_exit = (
+                            not is_full_close_exit
+                            and o_side == exit_side
+                            and o_src == "EXIT_SENTINEL_TP1"
+                        )
+                        is_partial_fill = (dealt_qty > 0 and ordered_qty > 0 and dealt_qty < ordered_qty)
+                        prev_net = net_qty
+                        net_qty += delta
+                        prev_matches_side = (prev_net < 0) if is_short else (prev_net > 0)
+                        if is_full_close_exit:
+                            if not is_partial_fill:
+                                ep_tp1 = None
+                                net_qty = 0
+                            elif net_qty == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty):
+                                ep_tp1 = None
+                        elif is_tp1_exit:
+                            if prev_matches_side:
+                                ep_tp1 = ord_row
+                                # If unrecorded pre-history shares pushed net_qty past 0 on a partial TP1,
+                                # keep the sign on the live side so subsequent closes/re-entries stay aligned.
+                                if not is_short and net_qty <= 0:
+                                    net_qty = 1
+                                elif is_short and net_qty >= 0:
+                                    net_qty = -1
+                            else:
+                                net_qty = 0
+                                ep_tp1 = None
+                        elif prev_net == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty) or net_qty == 0:
+                            ep_tp1 = None
+                    final_matches_side = (net_qty < 0) if is_short else (net_qty > 0)
+                    if final_matches_side and ep_tp1 is not None:
+                        tp1_row = ep_tp1
 
                 open_exit_row = conn.execute("""
                     SELECT id, order_id, status FROM paper_orders
