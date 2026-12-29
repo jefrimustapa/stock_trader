@@ -35,6 +35,7 @@ The system consists of core components orchestrated via Docker Compose:
    - Container `stock_mcp_bridge` (FastAPI / FastMCP).
    - Provides integration interface and analysis tools for agent team (Tariq, Nawwar, Haziq, Danial).
    - Event-driven L1–L3 dispatch triggered immediately when L0 writes a new `watchlist.json` (`generated_at` change), while L4 Exit Sentinel runs every 60s.
+   - Live position lifecycles in `agent_activity.sqlite` (`paper_orders` & `exit_sentinel_watermarks`) are linked by nullable `position_episode_id` (`EP-<UTC>-<6hex>`), keeping TP1/Chandelier state isolated per open episode while falling back cleanly to chronological replay for legacy `NULL` rows.
    - Bound exclusively to host loopback (`127.0.0.1:8005`).
    - Ensures secure Paperclip agent communication.
    - Persists sanitized application logs to `shared_data/logs/bridge.log` (`RotatingFileHandler`, default `BRIDGE_LOG_MAX_BYTES=10485760` × `BRIDGE_LOG_BACKUP_COUNT=10`, max ~110 MB including active file) so **All Time** bridge logs survive container recreations; `/api/v1/system/logs` reads persisted logs first and falls back to Docker Engine API when unavailable or empty.

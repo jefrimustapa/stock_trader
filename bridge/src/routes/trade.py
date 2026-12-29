@@ -394,13 +394,13 @@ def _build_positions_response(caller: str, force_refresh: bool = False):
                 pos_dict["attribution_date"] = None
 
             entry_row = conn.execute("""
-                SELECT id, quantity, stop_loss_price, take_profit_price, trading_mode, source, created_at
+                SELECT id, quantity, stop_loss_price, take_profit_price, trading_mode, source, position_episode_id, created_at
                 FROM paper_orders
                 WHERE (symbol = ? OR symbol = ?)
                   AND order_side = ?
                   AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
                   AND COALESCE(source, '') NOT IN ('AGENT_EARLY_EXIT', 'MANUAL_LIQUIDATION')
-                  AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED', 'FAILED')
+                  AND status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED')
                 ORDER BY CASE WHEN status = 'FILLED' THEN 0 ELSE 1 END, id DESC LIMIT 1
             """, (code, clean_sym, entry_side)).fetchone()
 
@@ -474,23 +474,54 @@ def _build_positions_response(caller: str, force_refresh: bool = False):
                 if entry_row["trading_mode"]:
                     pos_dict["trading_mode"] = entry_row["trading_mode"]
 
-                tp1_order_row = conn.execute("""
-                    SELECT id FROM paper_orders
-                    WHERE (symbol = ? OR symbol = ?)
-                      AND order_side = ?
-                      AND id > ?
-                      AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
-                      AND status = 'FILLED'
-                    LIMIT 1
-                """, (code, clean_sym, exit_side, entry_row["id"])).fetchone()
+                entry_ep_id = (
+                    str(entry_row["position_episode_id"] or "").strip() or None
+                    if "position_episode_id" in entry_row.keys()
+                    else None
+                )
+                if entry_ep_id:
+                    tp1_order_row = conn.execute("""
+                        SELECT id FROM paper_orders
+                        WHERE (symbol = ? OR symbol = ?)
+                          AND position_episode_id = ?
+                          AND order_side = ?
+                          AND source = 'EXIT_SENTINEL_TP1'
+                          AND (
+                              status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED', 'FAILED', 'SUBMITTED', 'PENDING')
+                              OR COALESCE(dealt_qty, 0) > 0
+                          )
+                        LIMIT 1
+                    """, (code, clean_sym, entry_ep_id, exit_side)).fetchone()
+                else:
+                    tp1_order_row = conn.execute("""
+                        SELECT id FROM paper_orders
+                        WHERE (symbol = ? OR symbol = ?)
+                          AND order_side = ?
+                          AND id > ?
+                          AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
+                          AND status = 'FILLED'
+                        LIMIT 1
+                    """, (code, clean_sym, exit_side, entry_row["id"])).fetchone()
 
                 if tp1_order_row:
                     tp1_hit = True
+                elif entry_ep_id:
+                    wm_ep_row = conn.execute("""
+                        SELECT 1 FROM exit_sentinel_watermarks
+                        WHERE (symbol = ? OR symbol = ?)
+                          AND position_side = ?
+                          AND position_episode_id = ?
+                          AND phase = 'POST_TP1'
+                        LIMIT 1
+                    """, (code, clean_sym, pos_side, entry_ep_id)).fetchone()
+                    if wm_ep_row:
+                        tp1_hit = True
                 else:
                     wm_rows = conn.execute("""
                         SELECT updated_at FROM exit_sentinel_watermarks
                         WHERE (symbol = ? OR symbol = ?)
                           AND position_side = ?
+                          AND (position_episode_id IS NULL OR position_episode_id = '')
                           AND phase = 'POST_TP1'
                         ORDER BY updated_at DESC
                     """, (code, clean_sym, pos_side)).fetchall()
