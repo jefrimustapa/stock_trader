@@ -334,7 +334,7 @@ export const DOC_TOPICS = [
           {
             label: 'Additional Entry Guardrails (BridgeConfig)',
             detail:
-              'DAY max SL cap: 4.0% (DAY_MODE_MAX_SL_PCT=0.04). Max signal age: 180s (MAX_SIGNAL_AGE_SECONDS). DAY min volume_ratio_20: 0.80 (MIN_VOLUME_RATIO_20). DAY max RSI_14: 70.0 (DAY_MAX_RSI_14). DAY min resistance headroom: 2.5% (DAY_MIN_RESISTANCE_HEADROOM_PCT). DAY min ATR%: 0.8% (DAY_MIN_ATR_PCT). POST_TP1 DAY tight trail: 1.25× ATR at >= +8.0% gain or >= 14:30 NY. Post-TP1 L2_EARLY_EXIT cooldown: 600s. Same-day earnings cooldown enabled. Watchlist cooldown: 30m (1.5% price / 25% RVOL delta).',
+              'DAY max SL cap: 4.0% (DAY_MODE_MAX_SL_PCT=0.04). Max signal age: 180s (MAX_SIGNAL_AGE_SECONDS). DAY min volume_ratio_20: 0.80 (MIN_VOLUME_RATIO_20). DAY max RSI_14: 70.0 (DAY_MAX_RSI_14). DAY min resistance headroom: 2.5% (DAY_MIN_RESISTANCE_HEADROOM_PCT). DAY min ATR%: 0.8% (DAY_MIN_ATR_PCT). POST_TP1 DAY tight trail: 1.25× ATR at >= +8.0% gain or >= 14:30 NY. Post-TP1 L2_EARLY_EXIT cooldown: 600s. Pending Entry Guard (PENDING_ENTRY_GUARD_ENABLED=true): cancels unfilled DAY BUY orders past 20m TTL (PENDING_BUY_TTL_MINUTES), +2.0% runaway or TP reached (PENDING_BUY_RUNAWAY_PCT), SL breach, or -1.5% drop below limit (PENDING_BUY_BEARISH_DROP_PCT). Same-day earnings cooldown enabled. Watchlist cooldown: 30m (1.5% price / 25% RVOL delta).',
           },
         ],
       },

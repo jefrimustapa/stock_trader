@@ -6763,6 +6763,383 @@ class AgentPipeline:
             conn.commit()
         return cancelled
 
+    @staticmethod
+    def _parse_finite_positive_float(val: Any) -> Optional[float]:
+        """Parse a finite float strictly > 0; reject bool, None, NaN, inf, and non-positive values."""
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            num = float(val)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(num) or num <= 0.0:
+            return None
+        return num
+
+    def guard_pending_buy_orders(
+        self,
+        mock_market_prices: Optional[Dict[str, float]] = None,
+        now_ny: Optional[datetime] = None,
+        schedule: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Deterministically monitors and cancels unfilled (PENDING/SUBMITTED, dealt_qty=0) DAY BUY orders
+        during regular trading hours to prevent stale fills and falling-knife entries:
+          1. STALE_ENTRY_TTL: order age >= PENDING_BUY_TTL_MINUTES (0 disables TTL).
+          2. SL_BREACH_GUARD: live price <= stop_loss_price (thesis invalidated).
+          3. FALLING_KNIFE_DROP: live price <= entry_price * (1 - PENDING_BUY_BEARISH_DROP_PCT).
+          4. RUNAWAY_PRICE_GUARD: live price >= entry_price * (1 + PENDING_BUY_RUNAWAY_PCT) or >= take_profit_price.
+        Never cancels SWING, SELL, exit-sentinel, or partially filled (dealt_qty > 0) orders.
+        Fails closed when broker is disconnected or returns ambiguous/unexpected cancel payloads.
+        Handles broker FILLED_ALL cancel races by marking the row FILLED and invalidating positions cache.
+        """
+        if not BridgeConfig.get_pending_entry_guard_enabled():
+            return []
+
+        current_ny = now_ny or datetime.now(NY_TZ)
+        if current_ny.tzinfo is None:
+            current_ny = current_ny.replace(tzinfo=NY_TZ)
+        else:
+            current_ny = current_ny.astimezone(NY_TZ)
+
+        resolved_schedule = schedule if isinstance(schedule, dict) else self.get_us_session_schedule(now_ny=current_ny)
+        if not resolved_schedule.get("is_trading_day"):
+            return []
+        open_t = resolved_schedule.get("regular_open") or time(9, 30, 0)
+        close_t = resolved_schedule.get("regular_close") or self.MARKET_CLOSE_TIME
+        if not (open_t <= current_ny.time() < close_t):
+            return []
+
+        client = self.moomoo_client or get_moomoo_client()
+        client_connected = bool(client and hasattr(client, "is_connected") and client.is_connected())
+        if not client_connected:
+            logger.warning(
+                "[Pending Entry Guard] Broker disconnected; failing closed and skipping pending DAY BUY cancellations."
+            )
+            return []
+
+        ttl_minutes = BridgeConfig.get_pending_buy_ttl_minutes()
+        runaway_pct = BridgeConfig.get_pending_buy_runaway_pct()
+        drop_pct = BridgeConfig.get_pending_buy_bearish_drop_pct()
+        now_utc = current_ny.astimezone(timezone.utc)
+
+        # Read candidates in a short transaction so SQLite locks are never held across broker RPCs.
+        with self._get_connection() as conn:
+            open_buy_orders = [
+                dict(r)
+                for r in conn.execute("""
+                    SELECT id, order_id, symbol, order_side, quantity, dealt_qty,
+                           entry_price, stop_loss_price, take_profit_price, status, created_at, message
+                    FROM paper_orders
+                    WHERE UPPER(COALESCE(trading_mode, '')) = 'DAY'
+                      AND UPPER(COALESCE(order_side, '')) = 'BUY'
+                      AND status IN ('SUBMITTED', 'PENDING')
+                      AND COALESCE(dealt_qty, 0) = 0
+                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                      AND COALESCE(source, '') != 'AGENT_EARLY_EXIT'
+                """).fetchall()
+            ]
+
+        if not open_buy_orders:
+            return []
+
+        # Snapshot live broker orders once (fail closed on RPC error) to prevent TOCTOU partial/full-fill races.
+        live_orders_by_id: Dict[str, Dict[str, Any]] = {}
+        if hasattr(client, "query_orders"):
+            try:
+                try:
+                    live_list = client.query_orders(raise_on_error=True)
+                except TypeError:
+                    live_list = client.query_orders()
+                if not isinstance(live_list, list):
+                    logger.warning(
+                        "[Pending Entry Guard] query_orders returned non-list (%s); failing closed.",
+                        type(live_list).__name__,
+                    )
+                    return []
+                for lo in live_list:
+                    if isinstance(lo, dict) and lo.get("order_id") is not None:
+                        live_orders_by_id[str(lo["order_id"])] = lo
+            except Exception as exc:
+                logger.warning(
+                    "[Pending Entry Guard] query_orders pre-check failed (%s); failing closed and skipping cancellations.",
+                    exc,
+                )
+                return []
+
+        norm_mock_prices: Optional[Dict[str, Any]] = (
+            {str(k).strip().upper(): v for k, v in mock_market_prices.items()}
+            if isinstance(mock_market_prices, dict)
+            else None
+        )
+        actions: List[Dict[str, Any]] = []
+        quote_cache: Dict[str, Optional[float]] = {}
+
+        for row in open_buy_orders:
+            oid = str(row["order_id"])
+            symbol = str(row["symbol"] or "")
+            cache_key = symbol.strip().upper()
+            entry_price = self._parse_finite_positive_float(row["entry_price"])
+            sl_price = self._parse_finite_positive_float(row["stop_loss_price"])
+            tp_price = self._parse_finite_positive_float(row["take_profit_price"])
+
+            reason: Optional[str] = None
+            detail = ""
+
+            # 1. Stale TTL check (skip on negative age / clock skew)
+            if ttl_minutes > 0:
+                raw_created = str(row["created_at"] or "").strip()
+                if raw_created:
+                    try:
+                        created_dt = datetime.fromisoformat(raw_created.replace("Z", "+00:00"))
+                        if created_dt.tzinfo is None:
+                            created_dt = created_dt.replace(tzinfo=NY_TZ).astimezone(timezone.utc)
+                        else:
+                            created_dt = created_dt.astimezone(timezone.utc)
+                        age_sec = (now_utc - created_dt).total_seconds()
+                        if age_sec < 0:
+                            logger.warning(
+                                "[Pending Entry Guard] Skipping TTL for %s (%s): negative age %.1fs (clock skew).",
+                                oid, symbol, age_sec,
+                            )
+                        elif age_sec >= ttl_minutes * 60:
+                            reason = "STALE_ENTRY_TTL"
+                            detail = f"age={age_sec / 60.0:.1f}m >= {ttl_minutes}m"
+                    except (ValueError, TypeError) as exc:
+                        logger.warning(
+                            "[Pending Entry Guard] Invalid created_at=%r for %s (%s): %s",
+                            raw_created, oid, symbol, exc,
+                        )
+
+            # 2-4. Price-based guards (only when TTL did not already trigger)
+            if reason is None and (sl_price is not None or entry_price is not None):
+                if cache_key not in quote_cache:
+                    live_px: Optional[float] = None
+                    if norm_mock_prices is not None and cache_key in norm_mock_prices:
+                        live_px = self._parse_finite_positive_float(norm_mock_prices[cache_key])
+                    elif hasattr(client, "get_stock_quote"):
+                        try:
+                            q = client.get_stock_quote(symbol)
+                            if isinstance(q, dict):
+                                live_px = (
+                                    self._parse_finite_positive_float(q.get("cur_price"))
+                                    or self._parse_finite_positive_float(q.get("price"))
+                                )
+                            else:
+                                logger.warning(
+                                    "[Pending Entry Guard] Unexpected quote payload for %s: %r",
+                                    symbol, type(q).__name__,
+                                )
+                        except Exception as exc:
+                            logger.warning(
+                                "[Pending Entry Guard] Quote lookup failed for %s: %s",
+                                symbol, exc,
+                            )
+                    quote_cache[cache_key] = live_px
+
+                cur_px = quote_cache[cache_key]
+                if cur_px is not None:
+                    if sl_price is not None and (entry_price is None or sl_price < entry_price) and cur_px <= sl_price:
+                        reason = "SL_BREACH_GUARD"
+                        detail = f"price=${cur_px:.2f} <= SL=${sl_price:.2f}"
+                    elif entry_price is not None and cur_px <= entry_price * (1.0 - drop_pct):
+                        reason = "FALLING_KNIFE_DROP"
+                        detail = f"price=${cur_px:.2f} <= limit*(1-{drop_pct * 100:.1f}%)=${entry_price * (1.0 - drop_pct):.2f}"
+                    elif entry_price is not None and (
+                        cur_px >= entry_price * (1.0 + runaway_pct)
+                        or (tp_price is not None and tp_price > entry_price and cur_px >= tp_price)
+                    ):
+                        reason = "RUNAWAY_PRICE_GUARD"
+                        if tp_price is not None and tp_price > entry_price and cur_px >= tp_price:
+                            detail = f"price=${cur_px:.2f} >= TP=${tp_price:.2f}"
+                        else:
+                            detail = f"price=${cur_px:.2f} >= limit*(1+{runaway_pct * 100:.1f}%)=${entry_price * (1.0 + runaway_pct):.2f}"
+
+            if reason is None:
+                continue
+
+            # Pre-cancel live broker status/dealt_qty check (mitigates TOCTOU partial-fill race)
+            live_ord = live_orders_by_id.get(oid)
+            if isinstance(live_ord, dict):
+                live_status = str(live_ord.get("order_status") or live_ord.get("status") or "").strip().upper()
+                raw_live_dealt = live_ord.get("dealt_qty")
+                if raw_live_dealt is None:
+                    live_dealt = 0.0
+                elif isinstance(raw_live_dealt, bool):
+                    logger.warning(
+                        "[Pending Entry Guard] Skipping auto-cancel for %s (%s): invalid bool live dealt_qty=%r.",
+                        oid, symbol, raw_live_dealt,
+                    )
+                    continue
+                else:
+                    try:
+                        live_dealt = float(raw_live_dealt)
+                    except (TypeError, ValueError, OverflowError):
+                        logger.warning(
+                            "[Pending Entry Guard] Skipping auto-cancel for %s (%s): unparseable live dealt_qty=%r.",
+                            oid, symbol, raw_live_dealt,
+                        )
+                        continue
+                    if not math.isfinite(live_dealt) or live_dealt < 0:
+                        logger.warning(
+                            "[Pending Entry Guard] Skipping auto-cancel for %s (%s): non-finite/negative live dealt_qty=%r.",
+                            oid, symbol, raw_live_dealt,
+                        )
+                        continue
+                if live_status in ("FILLED_ALL", "FILLED"):
+                    logger.warning(
+                        "[Pending Entry Guard] Live broker order %s (%s) is already %s; skipping cancel and marking FILLED.",
+                        oid, symbol, live_status,
+                    )
+                    with self._get_connection() as conn:
+                        cur = conn.execute("""
+                            UPDATE paper_orders
+                            SET status = 'FILLED',
+                                dealt_qty = MAX(COALESCE(dealt_qty, 0), COALESCE(quantity, 0)),
+                                message = COALESCE(message, '') || ?
+                            WHERE id = ?
+                              AND status IN ('SUBMITTED', 'PENDING')
+                        """, (f" [{reason}: LIVE_ALREADY_FILLED]", row["id"]))
+                        conn.commit()
+                    if client and hasattr(client, "invalidate_positions_cache"):
+                        try:
+                            client.invalidate_positions_cache()
+                        except Exception as exc:
+                            logger.warning(
+                                "[Pending Entry Guard] invalidate_positions_cache failed for %s: %s",
+                                oid, exc,
+                            )
+                    if cur.rowcount > 0:
+                        actions.append({
+                            "order_id": oid,
+                            "symbol": symbol,
+                            "order_side": "BUY",
+                            "status": "FILLED",
+                            "already_filled": True,
+                            "reason": reason,
+                            "detail": detail,
+                        })
+                    continue
+                if live_status in ("FILLED_PART", "PARTIAL", "PARTIALLY_FILLED") or live_dealt > 0:
+                    logger.warning(
+                        "[Pending Entry Guard] Skipping auto-cancel for %s (%s): live broker reports partial fill (status=%s, dealt_qty=%.2f).",
+                        oid, symbol, live_status or "UNKNOWN", live_dealt,
+                    )
+                    continue
+
+            if not hasattr(client, "cancel_order"):
+                logger.error(
+                    "[Pending Entry Guard] Broker client lacks cancel_order; failing closed for %s (%s).",
+                    oid, symbol,
+                )
+                continue
+
+            # Fail closed: broker_ok only becomes True on explicit dict {"success": True}.
+            broker_ok = False
+            broker_filled_all = False
+            broker_err = "unexpected broker cancel response"
+            try:
+                c_res = client.cancel_order(oid)
+                if isinstance(c_res, dict):
+                    msg_text = str(c_res.get("message") or "")
+                    err_text = str(c_res.get("error") or "")
+                    combined = f"{msg_text} {err_text}".strip()
+                    if "FILLED_ALL" in combined.upper():
+                        broker_filled_all = True
+                        broker_err = combined
+                    elif c_res.get("success") is True:
+                        broker_ok = True
+                        broker_err = ""
+                    else:
+                        broker_err = err_text or msg_text or "missing/false success flag"
+                else:
+                    combined = str(c_res or "")
+                    if "FILLED_ALL" in combined.upper():
+                        broker_filled_all = True
+                        broker_err = combined
+                    else:
+                        broker_err = f"non-dict cancel response: {type(c_res).__name__}"
+            except Exception as exc:
+                err_str = str(exc)
+                broker_err = err_str
+                if "FILLED_ALL" in err_str.upper():
+                    broker_filled_all = True
+
+            if broker_filled_all:
+                with self._get_connection() as conn:
+                    cur = conn.execute("""
+                        UPDATE paper_orders
+                        SET status = 'FILLED',
+                            dealt_qty = MAX(COALESCE(dealt_qty, 0), COALESCE(quantity, 0)),
+                            message = COALESCE(message, '') || ?
+                        WHERE id = ?
+                          AND status IN ('SUBMITTED', 'PENDING')
+                    """, (f" [{reason}: FILLED_ALL]", row["id"]))
+                    conn.commit()
+                if client and hasattr(client, "invalidate_positions_cache"):
+                    try:
+                        client.invalidate_positions_cache()
+                    except Exception as exc:
+                        logger.warning(
+                            "[Pending Entry Guard] invalidate_positions_cache failed for %s: %s",
+                            oid, exc,
+                        )
+                if cur.rowcount > 0:
+                    logger.warning(
+                        "[Pending Entry Guard] Order %s (%s) was already FILLED_ALL during %s cancel (%s); marked FILLED.",
+                        oid, symbol, reason, broker_err,
+                    )
+                    actions.append({
+                        "order_id": oid,
+                        "symbol": symbol,
+                        "order_side": "BUY",
+                        "status": "FILLED",
+                        "already_filled": True,
+                        "reason": reason,
+                        "detail": detail,
+                    })
+                else:
+                    logger.warning(
+                        "[Pending Entry Guard] Skipped FILLED update for %s (%s): row changed concurrently.",
+                        oid, symbol,
+                    )
+            elif broker_ok:
+                with self._get_connection() as conn:
+                    cur = conn.execute("""
+                        UPDATE paper_orders
+                        SET status = 'CANCELLED',
+                            message = COALESCE(message, '') || ?
+                        WHERE id = ?
+                          AND status IN ('SUBMITTED', 'PENDING')
+                          AND COALESCE(dealt_qty, 0) = 0
+                    """, (f" [{reason}: {detail}]", row["id"]))
+                    conn.commit()
+                if cur.rowcount > 0:
+                    logger.warning(
+                        "[Pending Entry Guard] Cancelled unfilled DAY BUY %s (%s): %s (%s).",
+                        oid, symbol, reason, detail,
+                    )
+                    actions.append({
+                        "order_id": oid,
+                        "symbol": symbol,
+                        "order_side": "BUY",
+                        "status": "CANCELLED",
+                        "reason": reason,
+                        "detail": detail,
+                    })
+                else:
+                    logger.warning(
+                        "[Pending Entry Guard] Skipped CANCELLED update for %s (%s): row changed concurrently.",
+                        oid, symbol,
+                    )
+            else:
+                logger.error(
+                    "[Pending Entry Guard] Failed to cancel unfilled DAY BUY %s (%s) for %s: %s",
+                    oid, symbol, reason, broker_err,
+                )
+
+        return actions
+
     def evaluate_exit_sentinel(
         self,
         mock_market_prices: Optional[Dict[str, float]] = None,
@@ -6797,6 +7174,12 @@ class AgentPipeline:
         in_day_eod_window = self._is_day_eod_flatten_window(current_ny, schedule=eod_schedule)
         if in_day_eod_window:
             self.cancel_unfilled_day_orders(now_ny=current_ny, schedule=eod_schedule)
+        else:
+            self.guard_pending_buy_orders(
+                mock_market_prices=mock_market_prices,
+                now_ny=current_ny,
+                schedule=eod_schedule,
+            )
 
         client = self.moomoo_client or get_moomoo_client()
         client_connected = bool(client and hasattr(client, "is_connected") and client.is_connected())
