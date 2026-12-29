@@ -6502,21 +6502,53 @@ class AgentPipeline:
                 entry_row = conn.execute("""
                     SELECT id, stop_loss_price, take_profit_price, entry_price, trading_mode, source
                     FROM paper_orders
-                    WHERE symbol = ? AND order_side = ? AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
-                    ORDER BY id DESC LIMIT 1
+                    WHERE symbol = ? AND order_side = ?
+                      AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
+                      AND COALESCE(source, '') NOT LIKE 'EXIT_SENTINEL%'
+                      AND COALESCE(source, '') != 'AGENT_EARLY_EXIT'
+                    ORDER BY COALESCE(created_at, '') DESC, id DESC LIMIT 1
                 """, (symbol, entry_side)).fetchone()
 
-                tp1_row = (
-                    conn.execute("""
-                        SELECT id FROM paper_orders
-                        WHERE symbol = ? AND order_side = ? AND id > ?
-                          AND (source = 'EXIT_SENTINEL_TP1' OR message LIKE '%TP1%')
+                tp1_row = None
+                if entry_row:
+                    # Replay orders chronologically to track TP1 within the current open episode only.
+                    # Using (created_at, id) stays immune to out-of-order BROKER_IMPORT auto-increment IDs,
+                    # and tracking net_qty preserves POST_TP1 across scale-ins while resetting once flat/flipped.
+                    ep_orders = conn.execute("""
+                        SELECT id, order_side, quantity, source, message, created_at
+                        FROM paper_orders
+                        WHERE symbol = ?
                           AND status NOT IN ('CANCELLED', 'REJECTED', 'EXPIRED')
-                        LIMIT 1
-                    """, (symbol, exit_side, entry_row["id"])).fetchone()
-                    if entry_row
-                    else None
-                )
+                        ORDER BY COALESCE(created_at, '') ASC, id ASC
+                    """, (symbol,)).fetchall()
+                    net_qty = 0
+                    ep_tp1 = None
+                    for ord_row in ep_orders:
+                        o_qty = int(ord_row["quantity"] or 0)
+                        if o_qty <= 0:
+                            continue
+                        o_side = str(ord_row["order_side"] or "").upper()
+                        delta = o_qty if o_side == "BUY" else (-o_qty if o_side == "SELL" else 0)
+                        if delta == 0:
+                            continue
+                        prev_net = net_qty
+                        net_qty += delta
+                        if prev_net == 0 or (prev_net > 0 > net_qty) or (prev_net < 0 < net_qty):
+                            ep_tp1 = None
+                        if (
+                            net_qty != 0
+                            and o_side == exit_side
+                            and (
+                                str(ord_row["source"] or "") == "EXIT_SENTINEL_TP1"
+                                or "TP1" in str(ord_row["message"] or "").upper()
+                            )
+                        ):
+                            ep_tp1 = ord_row
+                        if net_qty == 0:
+                            ep_tp1 = None
+                    expected_sign_matches = (net_qty < 0) if is_short else (net_qty > 0)
+                    if expected_sign_matches and ep_tp1 is not None:
+                        tp1_row = ep_tp1
 
                 open_exit_row = conn.execute("""
                     SELECT id, order_id, status FROM paper_orders
