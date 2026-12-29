@@ -132,6 +132,9 @@ class BridgeConfig:
         DAY_MAX_RSI_14 = 70.0
     DAY_MIN_RESISTANCE_HEADROOM_PCT: float = _parse_positive_env_float("DAY_MIN_RESISTANCE_HEADROOM_PCT", 2.5)
     DAY_MIN_ATR_PCT: float = _parse_positive_env_float("DAY_MIN_ATR_PCT", 0.8)
+    DAY_MAX_PULLBACK_FROM_HIGH_PCT: float = _parse_positive_env_float("DAY_MAX_PULLBACK_FROM_HIGH_PCT", 3.5)
+    DAY_MAX_POSITIONS_PER_CLUSTER: int = _parse_non_negative_env_int("DAY_MAX_POSITIONS_PER_CLUSTER", 2, max_val=10)
+    DAY_SECTOR_SL_COOLDOWN_SECONDS: int = _parse_non_negative_env_int("DAY_SECTOR_SL_COOLDOWN_SECONDS", 2700, max_val=86400)
     POST_TP1_TIGHT_ATR_MULTIPLIER: float = _parse_positive_env_float("POST_TP1_TIGHT_ATR_MULTIPLIER", 1.25)
     POST_TP1_TIGHT_GAIN_PCT: float = _parse_positive_env_float("POST_TP1_TIGHT_GAIN_PCT", 8.0)
     POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS: int = _parse_non_negative_env_int("POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS", 600, max_val=86400)
@@ -241,6 +244,45 @@ class BridgeConfig:
     def get_day_min_atr_pct(cls) -> float:
         """Return validated minimum ATR% of entry price for DAY BUY entries."""
         return cls._validated_positive_float("DAY_MIN_ATR_PCT", 0.8, 25.0)
+
+    @classmethod
+    def get_day_max_pullback_from_high_pct(cls) -> float:
+        """Return validated max % pullback from session_high when below VWAP for DAY BUY entries."""
+        return cls._validated_positive_float("DAY_MAX_PULLBACK_FROM_HIGH_PCT", 3.5, 50.0)
+
+    @classmethod
+    def get_day_max_positions_per_cluster(cls) -> int:
+        """Return validated max concurrent open positions per sector/theme cluster (0 disables)."""
+        raw = getattr(cls, "DAY_MAX_POSITIONS_PER_CLUSTER", 2)
+        if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+            logger.warning("Invalid DAY_MAX_POSITIONS_PER_CLUSTER=%r; falling back to 2", raw)
+            return 2
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid DAY_MAX_POSITIONS_PER_CLUSTER=%r; falling back to 2", raw)
+            return 2
+        if val < 0 or val > 10:
+            logger.warning("DAY_MAX_POSITIONS_PER_CLUSTER=%r out of [0, 10]; falling back to 2", val)
+            return 2
+        return val
+
+    @classmethod
+    def get_day_sector_sl_cooldown_seconds(cls) -> int:
+        """Return validated per-sector SL cooldown seconds for DAY BUY entries (0 disables)."""
+        raw = getattr(cls, "DAY_SECTOR_SL_COOLDOWN_SECONDS", 2700)
+        if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+            logger.warning("Invalid DAY_SECTOR_SL_COOLDOWN_SECONDS=%r; falling back to 2700", raw)
+            return 2700
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid DAY_SECTOR_SL_COOLDOWN_SECONDS=%r; falling back to 2700", raw)
+            return 2700
+        if val < 0 or val > 86400:
+            logger.warning("DAY_SECTOR_SL_COOLDOWN_SECONDS=%r out of [0, 86400]; falling back to 2700", val)
+            return 2700
+        return val
 
     @classmethod
     def get_trailing_atr_multiplier(cls) -> float:
