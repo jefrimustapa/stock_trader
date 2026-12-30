@@ -703,6 +703,7 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
             dataPayload={dataPayload}
             laneFilter={laneFilter}
             onLaneFilterChange={setLaneFilter}
+            tradingMode={tradingMode}
           />
         </Box>
       )}

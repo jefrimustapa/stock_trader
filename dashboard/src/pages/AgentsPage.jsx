@@ -3615,6 +3615,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
         open={chartDrawerOpen}
         onClose={() => setChartDrawerOpen(false)}
         stock={selectedChartStock}
+        tradingMode={screenerConfig?.trading_mode || 'DAY'}
       />
     </Box>
   );

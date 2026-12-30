@@ -32,8 +32,10 @@ import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import ShowChartIcon from '@mui/icons-material/ShowChart';
+import BusinessIcon from '@mui/icons-material/Business';
 import { getMoomooTokens } from '../theme';
 import { KlineDrawer } from './KlineDrawer';
+import { CompanyInfoDrawer } from './CompanyInfoDrawer';
 import {
   formatAdv,
   formatExchangeLabel,
@@ -83,6 +85,7 @@ export function WatchlistTable({
   dataPayload,
   laneFilter: controlledLaneFilter,
   onLaneFilterChange,
+  tradingMode = null,
 }) {
   const theme = useTheme();
   const tokens = getMoomooTokens(theme.palette.mode);
@@ -92,6 +95,14 @@ export function WatchlistTable({
   const [sortDir, setSortDir] = useState('desc');
   const [selectedStock, setSelectedStock] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [infoStock, setInfoStock] = useState(null);
+  const [infoDrawerOpen, setInfoDrawerOpen] = useState(false);
+
+  const handleOpenInfo = (e, stock) => {
+    e.stopPropagation();
+    setInfoStock(stock);
+    setInfoDrawerOpen(true);
+  };
 
   const laneFilter = controlledLaneFilter !== undefined ? controlledLaneFilter : internalLaneFilter;
   const setLaneFilter = (nextLane) => {
@@ -633,6 +644,17 @@ export function WatchlistTable({
                                 />
                               </Tooltip>
                             )}
+                            <Tooltip title="Company & counter info" arrow placement="top-end">
+                              <IconButton
+                                size="small"
+                                data-testid={`watchlist-info-${row.symbol || idx}`}
+                                aria-label={`Company info for ${row.symbol}`}
+                                onClick={(e) => handleOpenInfo(e, row)}
+                                sx={{ p: 0.35, color: 'text.secondary', '&:hover': { color: tokens.primary.main } }}
+                              >
+                                <BusinessIcon sx={{ fontSize: 15 }} />
+                              </IconButton>
+                            </Tooltip>
                           </Box>
                         </TableCell>
                       </TableRow>
@@ -711,6 +733,18 @@ export function WatchlistTable({
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         stock={selectedStock}
+        tradingMode={tradingMode}
+      />
+
+      <CompanyInfoDrawer
+        open={infoDrawerOpen}
+        onClose={() => setInfoDrawerOpen(false)}
+        stock={infoStock}
+        onOpenChart={(stk) => {
+          setInfoDrawerOpen(false);
+          setSelectedStock(stk);
+          setDrawerOpen(true);
+        }}
       />
     </Box>
   );

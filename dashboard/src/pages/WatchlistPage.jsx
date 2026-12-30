@@ -407,7 +407,10 @@ export function WatchlistPage({ dataPayload }) {
       </Grid>
 
       {/* Main Watchlist Table Component */}
-      <WatchlistTable dataPayload={dataPayload} />
+      <WatchlistTable
+        dataPayload={dataPayload}
+        tradingMode={String(watchlist.trading_mode || dataPayload?.trading_mode || 'DAY').toUpperCase()}
+      />
     </Box>
   );
 }
