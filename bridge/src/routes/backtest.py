@@ -240,6 +240,38 @@ def get_backtest_run_detail(
     return run
 
 
+@router.post("/runs/{run_id}/cancel")
+def cancel_backtest_run(
+    run_id: str,
+    caller: str = Depends(authenticate_request),
+) -> Dict[str, Any]:
+    """Cancel a PENDING run immediately or request cooperative stop for a RUNNING full_system run."""
+    store = _get_store_safe()
+    res = store.cancel_run(run_id)
+    outcome = res.get("outcome")
+    if outcome == "NOT_FOUND":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Backtest run '{run_id}' not found",
+        )
+    if outcome == "UNSUPPORTED_RUNNING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Running legacy replay backtest '{run_id}' cannot be cancelled mid-run",
+        )
+    if outcome == "NOT_ACTIVE":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Backtest run '{run_id}' is not active (status={res.get('status')})",
+        )
+    return {
+        "run_id": run_id,
+        "status": res.get("status"),
+        "cancel_requested": bool(res.get("cancel_requested", False)),
+        "caller": caller,
+    }
+
+
 @router.delete("/runs/{run_id}")
 def delete_backtest_run(
     run_id: str,

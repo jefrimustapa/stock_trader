@@ -12,6 +12,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .backtest_cache import BacktestKlineCache
 from .backtest_engine import BacktestConfig, _is_same_or_sidecar, run_backtest
+from .backtest_simulator import _clamp_progress_pct
 from .config import BridgeConfig
 from .moomoo_client import get_moomoo_client
 
@@ -29,6 +31,7 @@ HISTORY_KLINE_PAGE_LIMIT = 1000
 MAX_ACTIVE_JOBS = 3
 MAX_DATE_RANGE_DAYS = 90
 ACTIVE_STATUSES = ("PENDING", "RUNNING")
+LIVE_PROGRESS_MIN_INTERVAL_SECONDS = 1.5
 
 
 class BacktestQueueFullError(RuntimeError):
@@ -256,6 +259,7 @@ class BacktestRunStore:
         self._client_provider = client_provider or get_moomoo_client
         self._lifecycle_lock = threading.Lock()
         self._shutting_down = False
+        self._cancel_events: Dict[str, threading.Event] = {}
         self._init_db(recover_stale=recover_stale)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="backtest-job")
 
@@ -278,6 +282,7 @@ class BacktestRunStore:
                         params_json TEXT NOT NULL,
                         summary_json TEXT,
                         result_json TEXT,
+                        progress_json TEXT,
                         error TEXT,
                         caller TEXT,
                         created_at TEXT NOT NULL,
@@ -286,6 +291,9 @@ class BacktestRunStore:
                     )
                     """
                 )
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(backtest_runs)").fetchall()}
+                if "progress_json" not in cols:
+                    conn.execute("ALTER TABLE backtest_runs ADD COLUMN progress_json TEXT")
                 conn.execute(
                     """
                     CREATE INDEX IF NOT EXISTS idx_backtest_runs_created_at
@@ -441,23 +449,181 @@ class BacktestRunStore:
         symbols: Optional[List[str]] = None,
     ) -> None:
         started_at = datetime.now(timezone.utc).isoformat()
-        conn = self._connect()
-        try:
-            with conn:
-                cur = conn.execute(
-                    "UPDATE backtest_runs SET status = 'RUNNING', started_at = ? WHERE run_id = ? AND status = 'PENDING'",
-                    (started_at, run_id),
-                )
-                if cur.rowcount == 0:
-                    logger.info("Skipping backtest run %s: no longer PENDING", run_id)
-                    return
-        finally:
-            conn.close()
+        cancel_event = threading.Event()
+        with self._lifecycle_lock:
+            if self._shutting_down:
+                return
+            self._cancel_events[run_id] = cancel_event
 
         try:
+            conn = self._connect()
+            try:
+                with conn:
+                    cur = conn.execute(
+                        "UPDATE backtest_runs SET status = 'RUNNING', started_at = ? WHERE run_id = ? AND status = 'PENDING'",
+                        (started_at, run_id),
+                    )
+                    if cur.rowcount == 0:
+                        logger.info("Skipping backtest run %s: no longer PENDING", run_id)
+                        return
+            finally:
+                conn.close()
+
+            last_write_mono = 0.0
+
+            def _persist_progress(
+                progress_info: Dict[str, Any],
+                snapshot: Optional[Dict[str, Any]] = None,
+                *,
+                force: bool = False,
+            ) -> None:
+                nonlocal last_write_mono
+                if cancel_event.is_set() or self._shutting_down:
+                    return
+                now_mono = time.monotonic()
+                if not force and (now_mono - last_write_mono) < LIVE_PROGRESS_MIN_INTERVAL_SECONDS:
+                    return
+                try:
+                    eff_progress = dict(progress_info)
+                    progress_json = json.dumps(eff_progress, allow_nan=False)
+                    snap_summary_json = (
+                        json.dumps(snapshot.get("summary", {}), allow_nan=False)
+                        if snapshot is not None
+                        else None
+                    )
+                    snap_result_json = (
+                        json.dumps(snapshot, allow_nan=False)
+                        if snapshot is not None
+                        else None
+                    )
+                    pconn = self._connect()
+                    try:
+                        pconn.execute("BEGIN IMMEDIATE")
+                        prow = pconn.execute(
+                            "SELECT status, progress_json FROM backtest_runs WHERE run_id = ?",
+                            (run_id,),
+                        ).fetchone()
+                        if prow is None or str(prow["status"] or "").upper() != "RUNNING":
+                            pconn.rollback()
+                            return
+                        cur_prog = _safe_json_loads(prow["progress_json"])
+                        if isinstance(cur_prog, dict) and cur_prog.get("cancel_requested"):
+                            pconn.rollback()
+                            return
+                        if snap_result_json is not None:
+                            pconn.execute(
+                                """
+                                UPDATE backtest_runs
+                                SET progress_json = ?,
+                                    summary_json = ?,
+                                    result_json = ?
+                                WHERE run_id = ? AND status = 'RUNNING'
+                                """,
+                                (progress_json, snap_summary_json, snap_result_json, run_id),
+                            )
+                        else:
+                            pconn.execute(
+                                """
+                                UPDATE backtest_runs
+                                SET progress_json = ?
+                                WHERE run_id = ? AND status = 'RUNNING'
+                                """,
+                                (progress_json, run_id),
+                            )
+                        pconn.commit()
+                        last_write_mono = now_mono
+                    except Exception:
+                        pconn.rollback()
+                        raise
+                    finally:
+                        pconn.close()
+                except Exception as pexc:
+                    logger.warning("Failed to persist live progress for %s: %s", run_id, pexc)
+
+            def _finalize_cancelled(partial: Optional[Dict[str, Any]]) -> None:
+                finished_at = datetime.now(timezone.utc).isoformat()
+
+                existing_prog = (
+                    dict(partial.get("meta", {}).get("progress"))
+                    if isinstance(partial, dict) and isinstance(partial.get("meta", {}).get("progress"), dict)
+                    else {}
+                )
+                raw_pct = existing_prog.get("progress_pct", 0.0)
+                if isinstance(raw_pct, bool):
+                    safe_pct = 0.0
+                else:
+                    try:
+                        safe_pct = _clamp_progress_pct(float(raw_pct))
+                    except (TypeError, ValueError):
+                        safe_pct = 0.0
+                cancel_progress = {
+                    **existing_prog,
+                    "progress_pct": safe_pct,
+                    "phase": "CANCELLED",
+                    "cancel_requested": True,
+                    "updated_at": finished_at,
+                }
+                partial_summary_json = None
+                partial_result_json = None
+                if isinstance(partial, dict):
+                    partial_meta = partial.get("meta")
+                    if isinstance(partial_meta, dict):
+                        partial_meta["progress"] = dict(cancel_progress)
+                    try:
+                        partial_summary_json = json.dumps(partial.get("summary", {}), allow_nan=False)
+                        partial_result_json = json.dumps(partial, allow_nan=False)
+                    except (TypeError, ValueError) as ser_exc:
+                        logger.warning("Failed to serialize partial result for cancelled run %s: %s", run_id, ser_exc)
+                        partial_summary_json = None
+                        partial_result_json = None
+                try:
+                    progress_json = json.dumps(cancel_progress, allow_nan=False)
+                except (TypeError, ValueError) as prog_exc:
+                    logger.warning("Failed to serialize cancel_progress for %s: %s", run_id, prog_exc)
+                    progress_json = json.dumps(
+                        {
+                            "progress_pct": safe_pct,
+                            "phase": "CANCELLED",
+                            "cancel_requested": True,
+                            "updated_at": finished_at,
+                        },
+                        allow_nan=False,
+                    )
+                cconn = self._connect()
+                try:
+                    with cconn:
+                        if partial_result_json is not None:
+                            cconn.execute(
+                                """
+                                UPDATE backtest_runs
+                                SET status = 'CANCELLED',
+                                    summary_json = ?,
+                                    result_json = ?,
+                                    progress_json = ?,
+                                    error = 'Cancelled by user',
+                                    finished_at = ?
+                                WHERE run_id = ? AND status = 'RUNNING'
+                                """,
+                                (partial_summary_json, partial_result_json, progress_json, finished_at, run_id),
+                            )
+                        else:
+                            cconn.execute(
+                                """
+                                UPDATE backtest_runs
+                                SET status = 'CANCELLED',
+                                    progress_json = ?,
+                                    error = 'Cancelled by user',
+                                    finished_at = ?
+                                WHERE run_id = ? AND status = 'RUNNING'
+                                """,
+                                (progress_json, finished_at, run_id),
+                            )
+                finally:
+                    cconn.close()
+
             if engine_mode == "full_system":
                 from .backtest_providers import build_moomoo_subscribed_fetcher
-                from .backtest_simulator import run_full_system_backtest
+                from .backtest_simulator import BacktestCancelledError, run_full_system_backtest
 
                 client = self._client_provider()
                 if client is None:
@@ -485,16 +651,24 @@ class BacktestRunStore:
                     if sibling_screener.exists()
                     else (BridgeConfig.SHARED_DATA_DIR / "screener_config.sqlite")
                 )
-                result = run_full_system_backtest(
-                    self.source_db_path,
-                    sim_cache,
-                    config,
-                    screener_db_path=screener_db_path,
-                    data_provider=data_provider,
-                    decision_engine=decision_engine,
-                    include_news=include_news,
-                    symbols=symbols,
-                )
+                try:
+                    result = run_full_system_backtest(
+                        self.source_db_path,
+                        sim_cache,
+                        config,
+                        screener_db_path=screener_db_path,
+                        data_provider=data_provider,
+                        decision_engine=decision_engine,
+                        include_news=include_news,
+                        symbols=symbols,
+                        on_progress=_persist_progress,
+                        cancel_event=cancel_event,
+                    )
+                except BacktestCancelledError as cancel_exc:
+                    if self._shutting_down:
+                        return
+                    _finalize_cancelled(cancel_exc.partial_result)
+                    return
             else:
                 fetcher: Optional[Callable[[str, str, str, str], Dict[str, Any]]] = None
                 quota_fn: Optional[Callable[[], Any]] = None
@@ -515,31 +689,77 @@ class BacktestRunStore:
                     allow_fetch=allow_fetch,
                 )
                 result = run_backtest(self.source_db_path, cache, config)
+
+            if self._shutting_down:
+                return
+            if cancel_event.is_set():
+                _finalize_cancelled(result)
+                return
+
             summary_json = json.dumps(result.get("summary", {}), allow_nan=False)
             result_json = json.dumps(result, allow_nan=False)
             finished_at = datetime.now(timezone.utc).isoformat()
+            final_progress = (
+                result.get("meta", {}).get("progress")
+                if isinstance(result, dict)
+                else None
+            ) or {
+                "progress_pct": 100.0,
+                "phase": "COMPLETED",
+                "cancel_requested": False,
+                "updated_at": finished_at,
+            }
+            final_progress_json = json.dumps(final_progress, allow_nan=False)
 
+            should_finalize_cancelled = False
             conn = self._connect()
             try:
-                with conn:
-                    conn.execute(
-                        """
-                        UPDATE backtest_runs
-                        SET status = 'COMPLETED',
-                            summary_json = ?,
-                            result_json = ?,
-                            error = NULL,
-                            finished_at = ?
-                        WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')
-                        """,
-                        (summary_json, result_json, finished_at, run_id),
-                    )
+                conn.execute("BEGIN IMMEDIATE")
+                crow = conn.execute(
+                    "SELECT status, progress_json FROM backtest_runs WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                if crow is not None and str(crow["status"] or "").upper() == "RUNNING":
+                    cur_prog = _safe_json_loads(crow["progress_json"])
+                    if isinstance(cur_prog, dict) and cur_prog.get("cancel_requested"):
+                        conn.rollback()
+                        should_finalize_cancelled = True
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE backtest_runs
+                            SET status = 'COMPLETED',
+                                summary_json = ?,
+                                result_json = ?,
+                                progress_json = ?,
+                                error = NULL,
+                                finished_at = ?
+                            WHERE run_id = ? AND status = 'RUNNING'
+                            """,
+                            (summary_json, result_json, final_progress_json, finished_at, run_id),
+                        )
+                        conn.commit()
+                else:
+                    conn.rollback()
+            except Exception:
+                conn.rollback()
+                raise
             finally:
                 conn.close()
+            if should_finalize_cancelled and not self._shutting_down:
+                _finalize_cancelled(result)
         except Exception as exc:
             logger.exception("Backtest run %s failed: %s", run_id, exc)
             finished_at = datetime.now(timezone.utc).isoformat()
             safe_error = f"Backtest execution failed ({type(exc).__name__})"
+            failed_progress_json = json.dumps(
+                {
+                    "phase": "FAILED",
+                    "cancel_requested": False,
+                    "updated_at": finished_at,
+                },
+                allow_nan=False,
+            )
             conn = self._connect()
             try:
                 with conn:
@@ -547,14 +767,18 @@ class BacktestRunStore:
                         """
                         UPDATE backtest_runs
                         SET status = 'FAILED',
+                            progress_json = ?,
                             error = ?,
                             finished_at = ?
                         WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')
                         """,
-                        (safe_error, finished_at, run_id),
+                        (failed_progress_json, safe_error, finished_at, run_id),
                     )
             finally:
                 conn.close()
+        finally:
+            with self._lifecycle_lock:
+                self._cancel_events.pop(run_id, None)
 
     def list_runs(self, limit: int = 20, offset: int = 0) -> Dict[str, Any]:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 100:
@@ -567,7 +791,7 @@ class BacktestRunStore:
             total = int(conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0])
             rows = conn.execute(
                 """
-                SELECT run_id, status, params_json, summary_json, error, caller,
+                SELECT run_id, status, params_json, summary_json, progress_json, error, caller,
                        created_at, started_at, finished_at
                 FROM backtest_runs
                 ORDER BY created_at DESC, rowid DESC
@@ -586,6 +810,7 @@ class BacktestRunStore:
                     "status": r["status"],
                     "params": _safe_json_loads(r["params_json"]),
                     "summary": _safe_json_loads(r["summary_json"]),
+                    "progress": _safe_json_loads(r["progress_json"]),
                     "error": r["error"],
                     "caller": r["caller"],
                     "created_at": r["created_at"],
@@ -603,7 +828,7 @@ class BacktestRunStore:
         try:
             row = conn.execute(
                 """
-                SELECT run_id, status, params_json, summary_json, result_json,
+                SELECT run_id, status, params_json, summary_json, result_json, progress_json,
                        error, caller, created_at, started_at, finished_at
                 FROM backtest_runs
                 WHERE run_id = ?
@@ -620,12 +845,101 @@ class BacktestRunStore:
             "params": _safe_json_loads(row["params_json"]),
             "summary": _safe_json_loads(row["summary_json"]),
             "result": _safe_json_loads(row["result_json"]),
+            "progress": _safe_json_loads(row["progress_json"]),
             "error": row["error"],
             "caller": row["caller"],
             "created_at": row["created_at"],
             "started_at": row["started_at"],
             "finished_at": row["finished_at"],
         }
+
+    def cancel_run(self, run_id: str) -> Dict[str, Any]:
+        """Request cancellation for a PENDING or RUNNING full_system backtest run."""
+        clean_id = str(run_id or "").strip()
+        if not clean_id:
+            return {"outcome": "NOT_FOUND"}
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status, params_json, progress_json FROM backtest_runs WHERE run_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return {"outcome": "NOT_FOUND"}
+            cur_status = str(row["status"] or "").upper()
+            if cur_status == "PENDING":
+                cancel_progress = {
+                    "progress_pct": 0.0,
+                    "phase": "CANCELLED",
+                    "cancel_requested": True,
+                    "updated_at": now_iso,
+                }
+                conn.execute(
+                    """
+                    UPDATE backtest_runs
+                    SET status = 'CANCELLED',
+                        progress_json = ?,
+                        error = 'Cancelled by user',
+                        finished_at = ?
+                    WHERE run_id = ? AND status = 'PENDING'
+                    """,
+                    (json.dumps(cancel_progress, allow_nan=False), now_iso, clean_id),
+                )
+                conn.commit()
+                with self._lifecycle_lock:
+                    cancel_event = self._cancel_events.get(clean_id)
+                if cancel_event is not None:
+                    cancel_event.set()
+                return {"outcome": "CANCELLED", "status": "CANCELLED", "cancel_requested": True}
+            if cur_status == "RUNNING":
+                params = _safe_json_loads(row["params_json"])
+                if not isinstance(params, dict):
+                    params = {}
+                engine_mode = str(params.get("engine_mode") or "replay").strip().lower()
+                if engine_mode != "full_system":
+                    conn.rollback()
+                    return {"outcome": "UNSUPPORTED_RUNNING", "status": "RUNNING", "cancel_requested": False}
+                existing_progress = _safe_json_loads(row["progress_json"])
+                if not isinstance(existing_progress, dict):
+                    existing_progress = {}
+                existing_progress["phase"] = "CANCELLING"
+                existing_progress["cancel_requested"] = True
+                existing_progress["updated_at"] = now_iso
+                try:
+                    prog_json = json.dumps(existing_progress, allow_nan=False)
+                except (TypeError, ValueError):
+                    prog_json = json.dumps(
+                        {
+                            "phase": "CANCELLING",
+                            "cancel_requested": True,
+                            "updated_at": now_iso,
+                        },
+                        allow_nan=False,
+                    )
+                conn.execute(
+                    """
+                    UPDATE backtest_runs
+                    SET progress_json = ?
+                    WHERE run_id = ? AND status = 'RUNNING'
+                    """,
+                    (prog_json, clean_id),
+                )
+                conn.commit()
+                with self._lifecycle_lock:
+                    cancel_event = self._cancel_events.get(clean_id)
+                if cancel_event is not None:
+                    cancel_event.set()
+                return {"outcome": "CANCELLING", "status": "RUNNING", "cancel_requested": True}
+            conn.rollback()
+            return {"outcome": "NOT_ACTIVE", "status": cur_status, "cancel_requested": False}
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def delete_run(self, run_id: str) -> str:
         clean_id = str(run_id or "").strip()
@@ -712,9 +1026,19 @@ class BacktestRunStore:
     def shutdown(self, wait: bool = False, cancel_futures: bool = True) -> None:
         with self._lifecycle_lock:
             self._shutting_down = True
-            self._executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+            events = list(self._cancel_events.values())
+            executor = self._executor
+        # Signal active workers to unwind promptly (self._shutting_down ensures FAILED attribution).
+        for ev in events:
+            ev.set()
+        # Release _lifecycle_lock before blocking on worker completion to prevent deadlock.
+        executor.shutdown(wait=wait, cancel_futures=cancel_futures)
         try:
             now_iso = datetime.now(timezone.utc).isoformat()
+            failed_prog = json.dumps(
+                {"phase": "FAILED", "cancel_requested": False, "updated_at": now_iso},
+                allow_nan=False,
+            )
             conn = self._connect()
             try:
                 with conn:
@@ -722,11 +1046,12 @@ class BacktestRunStore:
                         """
                         UPDATE backtest_runs
                         SET status = 'FAILED',
+                            progress_json = ?,
                             error = 'Cancelled during server shutdown',
                             finished_at = ?
                         WHERE status IN ('PENDING', 'RUNNING')
                         """,
-                        (now_iso,),
+                        (failed_prog, now_iso),
                     )
             finally:
                 conn.close()

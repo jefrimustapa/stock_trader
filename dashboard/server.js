@@ -1815,6 +1815,24 @@ app.get('/api/backtest/runs/:runId', authenticateDashboard, async (req, res) => 
     }
 });
 
+app.post('/api/backtest/runs/:runId/cancel', authenticateDashboard, async (req, res) => {
+    const targetUrl = ensureBridgeToken(res);
+    if (!targetUrl) return;
+    const runId = String(req.params.runId || '').trim();
+    if (!BACKTEST_RUN_ID_RE.test(runId)) {
+        return res.status(400).json({ error: 'Invalid run_id format' });
+    }
+    try {
+        const bridgeRes = await axios.post(`${targetUrl}/api/v1/backtest/runs/${encodeURIComponent(runId)}/cancel`, {}, {
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 15000
+        });
+        return res.json(bridgeRes.data);
+    } catch (err) {
+        return handleBacktestProxyError(res, err, 'Failed to cancel backtest run');
+    }
+});
+
 app.delete('/api/backtest/runs/:runId', authenticateDashboard, async (req, res) => {
     const targetUrl = ensureBridgeToken(res);
     if (!targetUrl) return;

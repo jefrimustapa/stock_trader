@@ -538,6 +538,7 @@ export function summarizeRuns(runs) {
   let completed = 0;
   let active = 0;
   let failed = 0;
+  let cancelled = 0;
   let profitable = 0;
   let bestNetPnl = null;
 
@@ -555,6 +556,8 @@ export function summarizeRuns(runs) {
       active += 1;
     } else if (status === 'FAILED') {
       failed += 1;
+    } else if (status === 'CANCELLED') {
+      cancelled += 1;
     }
   }
 
@@ -563,6 +566,7 @@ export function summarizeRuns(runs) {
     completed,
     active,
     failed,
+    cancelled,
     profitable,
     bestNetPnl,
   };

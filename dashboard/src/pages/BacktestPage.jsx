@@ -11,6 +11,7 @@ import {
   Chip,
   Alert,
   CircularProgress,
+  LinearProgress,
   Table,
   TableBody,
   TableCell,
@@ -25,6 +26,7 @@ import {
   useTheme,
 } from '@mui/material';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import StopCircleIcon from '@mui/icons-material/StopCircle';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import CompareArrowsIcon from '@mui/icons-material/CompareArrows';
@@ -289,6 +291,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   const [historyRowsPerPage, setHistoryRowsPerPage] = useState(10);
   const [cacheStatus, setCacheStatus] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [cancellingRunId, setCancellingRunId] = useState(null);
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
   const [infoMsg, setInfoMsg] = useState(null);
@@ -435,10 +438,29 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       pollTimerRef.current = setTimeout(async () => {
         if (cancelled || !mountedRef.current || activeRunIdRef.current !== runId) return;
         const outcome = await loadRunDetail(runId);
-        if (cancelled || outcome.stale || activeRunIdRef.current !== runId) return;
+        if (cancelled || activeRunIdRef.current !== runId) return;
+        if (outcome.stale) {
+          scheduleNext();
+          return;
+        }
         if (outcome.detail) {
           consecutiveErrors = 0;
+          setRuns((prev) =>
+            prev.map((r) =>
+              r.run_id === runId
+                ? {
+                    ...r,
+                    status: outcome.detail.status,
+                    progress: outcome.detail.progress,
+                    summary: outcome.detail.summary ?? r.summary,
+                  }
+                : r
+            )
+          );
           if (outcome.detail.status !== 'PENDING' && outcome.detail.status !== 'RUNNING') {
+            if (outcome.detail.status === 'CANCELLED') {
+              setInfoMsg(`Cancelled backtest run ${runId}.`);
+            }
             clearPoll();
             fetchRuns();
             fetchCacheStatus();
@@ -597,6 +619,50 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     setSelectedIds([]);
     setConfirmBulkDelete(false);
     setHistoryPage(0);
+  };
+
+  const handleCancelRun = async (runId) => {
+    if (!runId || cancellingRunId) return;
+    setCancellingRunId(runId);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const res = await apiFetch(`/api/backtest/runs/${encodeURIComponent(runId)}/cancel`, {
+        method: 'POST',
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        setErrorMsg(body?.error || body?.detail || `Failed to cancel run (HTTP ${res.status})`);
+        if (res.status === 409) {
+          await Promise.all([
+            activeRunIdRef.current === runId ? loadRunDetail(runId) : Promise.resolve(),
+            fetchRuns(),
+          ]);
+        }
+        return;
+      }
+      const stillViewing = activeRunIdRef.current === runId;
+      if (stillViewing) {
+        if (body?.status === 'CANCELLED') {
+          setInfoMsg(`Cancelled backtest run ${runId}.`);
+        } else {
+          setInfoMsg(`Cancellation requested for ${runId}. Stopping safely...`);
+        }
+      }
+      await Promise.all([
+        stillViewing ? loadRunDetail(runId) : Promise.resolve(),
+        fetchRuns(),
+      ]);
+    } catch (err) {
+      if (mountedRef.current) {
+        setErrorMsg(err?.message || 'Failed to cancel backtest run');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setCancellingRunId(null);
+      }
+    }
   };
 
   const toggleSelectRow = (runId) => {
@@ -1376,14 +1442,114 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
               />
             )}
             {(selectedRun.status === 'PENDING' || selectedRun.status === 'RUNNING') && (
-              <CircularProgress size={16} />
+              <>
+                <CircularProgress size={16} />
+                {(() => {
+                  const isRunningReplay =
+                    selectedRun.status === 'RUNNING' &&
+                    String(selectedRun?.params?.engine_mode || 'replay').toLowerCase() !== 'full_system';
+                  const isCancelRequested = Boolean(selectedRun?.progress?.cancel_requested);
+                  return (
+                    <Tooltip
+                      title={
+                        isRunningReplay
+                          ? 'Running legacy replay runs cannot be cancelled mid-run'
+                          : isCancelRequested
+                          ? 'Cancellation already requested; stopping safely'
+                          : 'Cancel this backtest run'
+                      }
+                      arrow
+                    >
+                      <span>
+                        <Button
+                          id="backtest-cancel-run-btn"
+                          size="small"
+                          color="error"
+                          variant="outlined"
+                          startIcon={<StopCircleIcon fontSize="small" />}
+                          disabled={isRunningReplay || isCancelRequested || cancellingRunId === selectedRun.run_id}
+                          onClick={() => handleCancelRun(selectedRun.run_id)}
+                        >
+                          {isCancelRequested ? 'Cancelling...' : 'Cancel Run'}
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  );
+                })()}
+              </>
             )}
             {selectedRun.error && (
-              <Typography variant="body2" color="error">
+              <Typography variant="body2" color={selectedRun.status === 'CANCELLED' ? 'text.secondary' : 'error'}>
                 {selectedRun.error}
               </Typography>
             )}
           </Box>
+
+          {/* Live Backtest Progress Bar */}
+          {(selectedRun.status === 'PENDING' || selectedRun.status === 'RUNNING') && (() => {
+            const prog = selectedRun?.progress || selectedRun?.result?.meta?.progress || null;
+            const rawPct = safeNum(prog?.progress_pct, null);
+            const pct = rawPct !== null ? Math.max(0, Math.min(100, rawPct)) : null;
+            const phase = String(prog?.phase || selectedRun.status || 'PENDING').toUpperCase();
+            const simClock = prog?.sim_time
+              ? String(prog.sim_time)
+              : prog?.current_symbol
+              ? String(prog.current_symbol)
+              : '';
+            const dayIdx = safeNum(prog?.day_index, null);
+            const totalDays = safeNum(prog?.total_days, null);
+            const llmCalls = safeNum(prog?.llm_calls_used, null);
+            const openPos = safeNum(prog?.open_positions_count, null);
+            return (
+              <Paper
+                id="backtest-live-progress"
+                sx={{
+                  px: 2,
+                  py: 1.25,
+                  borderRadius: 2,
+                  border: `1px solid ${theme.palette.divider}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 0.75,
+                }}
+              >
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.75 }}>
+                    <Chip size="small" color={phase === 'CANCELLING' ? 'error' : 'warning'} variant="outlined" label={phase} />
+                    {simClock && (
+                      <Typography variant="caption" sx={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                        {simClock}
+                      </Typography>
+                    )}
+                    {dayIdx !== null && dayIdx > 0 && totalDays !== null && totalDays > 0 && (
+                      <Typography variant="caption" color="text.secondary">
+                        Day {dayIdx}/{totalDays}
+                      </Typography>
+                    )}
+                    {openPos !== null && (
+                      <Typography variant="caption" color="text.secondary">
+                        Open: {openPos}
+                      </Typography>
+                    )}
+                    {llmCalls !== null && llmCalls > 0 && (
+                      <Typography variant="caption" color="text.secondary">
+                        LLM Calls: {llmCalls}
+                      </Typography>
+                    )}
+                  </Box>
+                  <Typography variant="caption" sx={{ fontWeight: 700, fontFamily: 'monospace' }}>
+                    {pct !== null ? `${pct.toFixed(1)}%` : 'Starting...'}
+                  </Typography>
+                </Box>
+                <LinearProgress
+                  variant={pct !== null ? 'determinate' : 'indeterminate'}
+                  value={pct !== null ? pct : 0}
+                  color={phase === 'CANCELLING' ? 'error' : 'primary'}
+                  sx={{ height: 8, borderRadius: 4 }}
+                />
+              </Paper>
+            );
+          })()}
 
           {/* Saved Run Parameters Snapshot */}
           {selectedRun?.params && (
@@ -1563,7 +1729,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             </Paper>
           )}
 
-          {summary && summary.executed_trades === 0 && (
+          {summary && summary.executed_trades === 0 && selectedRun.status !== 'PENDING' && selectedRun.status !== 'RUNNING' && (
             <Alert severity="warning">
               {selectedRun?.params?.allow_fetch
                 ? `0 executed trades (${summary.no_data ?? 0} no_data, ${summary.filtered_out ?? 0} filtered_out). Check date range, filters, or K-line availability for these symbols.`
@@ -1835,6 +2001,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 { value: 'ALL', label: `All (${historySummary.total})`, color: 'neutral' },
                 { value: 'COMPLETED', label: `Completed (${historySummary.completed})`, color: 'success' },
                 { value: 'ACTIVE', label: `Active (${historySummary.active})`, color: 'warning' },
+                { value: 'CANCELLED', label: `Cancelled (${historySummary.cancelled || 0})`, color: 'neutral' },
                 { value: 'FAILED', label: `Failed (${historySummary.failed})`, color: 'error' },
               ]}
             />
@@ -2112,14 +2279,22 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                         </Box>
                       </TableCell>
                       <TableCell>
-                        <Tooltip title={r.status === 'FAILED' && r.error ? String(r.error) : ''} arrow>
-                          <Chip
-                            size="small"
-                            label={r.status}
-                            color={getStatusChipColor(r.status)}
-                            icon={active ? <CircularProgress size={12} color="inherit" /> : undefined}
-                          />
-                        </Tooltip>
+                        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.35, alignItems: 'flex-start' }}>
+                          <Tooltip title={(r.status === 'FAILED' || r.status === 'CANCELLED') && r.error ? String(r.error) : ''} arrow>
+                            <Chip
+                              size="small"
+                              label={r.status}
+                              color={getStatusChipColor(r.status)}
+                              icon={active ? <CircularProgress size={12} color="inherit" /> : undefined}
+                            />
+                          </Tooltip>
+                          {active && safeNum(r.progress?.progress_pct, null) !== null && (
+                            <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+                              {Math.max(0, Math.min(100, safeNum(r.progress?.progress_pct, 0))).toFixed(1)}%
+                              {r.progress?.phase === 'CANCELLING' ? ' · cancelling' : ''}
+                            </Typography>
+                          )}
+                        </Box>
                       </TableCell>
                       <TableCell>
                         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.4 }}>

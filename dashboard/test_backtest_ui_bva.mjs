@@ -256,7 +256,7 @@ assert.equal(formatProfitFactor(1.456), '1.46');
 // 9. Run History helpers BVA & branch coverage
 {
   // Empty / malformed safety
-  assert.deepEqual(summarizeRuns(null), { total: 0, completed: 0, active: 0, failed: 0, profitable: 0, bestNetPnl: null });
+  assert.deepEqual(summarizeRuns(null), { total: 0, completed: 0, active: 0, failed: 0, cancelled: 0, profitable: 0, bestNetPnl: null });
   assert.deepEqual(filterAndSortRuns(undefined, { status: 'COMPLETED' }), []);
   assert.deepEqual(dedupeRunsById([{ run_id: 'r1' }, null], [{ run_id: 'r1' }, { run_id: 'r2' }, { run_id: '' }]), [{ run_id: 'r1' }, { run_id: 'r2' }]);
   assert.equal(isRunActive('PENDING'), true);
@@ -306,7 +306,7 @@ assert.equal(formatProfitFactor(1.456), '1.46');
 
   // summarizeRuns
   const sum = summarizeRuns(sampleRuns);
-  assert.deepEqual(sum, { total: 5, completed: 2, active: 2, failed: 1, profitable: 1, bestNetPnl: 120.5 });
+  assert.deepEqual(sum, { total: 5, completed: 2, active: 2, failed: 1, cancelled: 0, profitable: 1, bestNetPnl: 120.5 });
 
   // status filter (ACTIVE includes PENDING + RUNNING)
   assert.deepEqual(filterAndSortRuns(sampleRuns, { status: 'ACTIVE' }).map((r) => r.run_id), ['bt_005', 'bt_002']);
@@ -526,6 +526,24 @@ assert.equal(formatProfitFactor(1.456), '1.46');
     assert.equal(res.payload, null, `expected rejection for ${JSON.stringify(tc)}`);
     assert.ok(res.error && res.error.length > 0);
   }
+}
+
+// 10. CANCELLED status summary count, filter, and bulk-delete eligibility
+{
+  const runs = [
+    { run_id: 'bt_c1', status: 'CANCELLED', created_at: '2026-12-29T10:00:00Z', params: { engine_mode: 'full_system' } },
+    { run_id: 'bt_c2', status: 'RUNNING', created_at: '2026-12-29T10:01:00Z', params: { engine_mode: 'full_system' } },
+    { run_id: 'bt_c3', status: 'COMPLETED', created_at: '2026-12-29T09:00:00Z', summary: { net_pnl: 50 }, params: { engine_mode: 'full_system' } },
+  ];
+  const sum = summarizeRuns(runs);
+  assert.equal(sum.cancelled, 1);
+  assert.equal(sum.active, 1);
+  assert.equal(sum.completed, 1);
+  assert.deepEqual(filterAndSortRuns(runs, { status: 'CANCELLED' }).map((r) => r.run_id), ['bt_c1']);
+  assert.equal(isRunActive('CANCELLED'), false);
+  const sel = getBulkSelectionSummary(runs, ['bt_c1']);
+  assert.equal(sel.canDelete, true);
+  assert.equal(sel.canCompare, false);
 }
 
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');
