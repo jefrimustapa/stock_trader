@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {
   getDefaultKlineInterval,
   getUsMarketSession,
+  getNyDateKey,
+  groupCandlesBySession,
   getSessionMeta,
   formatNyCrosshairTime,
   formatNyTickMark,
@@ -50,18 +52,72 @@ assert.equal(getUsMarketSession(-100), null);
 assert.equal(getUsMarketSession(NaN), null);
 assert.equal(getUsMarketSession(true), null);
 
-// 5. Session metadata
+// 5. NY date keys include year (no cross-year collisions)
+assert.equal(getNyDateKey('2025-12-30 10:00:00'), '2025-12-30');
+assert.equal(getNyDateKey('2026-12-30 10:00:00'), '2026-12-30');
+assert.equal(getNyDateKey('2026-12-30'), null);
+
+// 6. groupCandlesBySession BVA
+assert.deepEqual(groupCandlesBySession([]), []);
+assert.deepEqual(groupCandlesBySession(null), []);
+assert.deepEqual(groupCandlesBySession('bad'), []);
+
+const singleSeg = groupCandlesBySession([{ time: '2026-12-30 10:00:00' }]);
+assert.equal(singleSeg.length, 1);
+assert.equal(singleSeg[0].session, 'RTH');
+assert.equal(singleSeg[0].startIndex, 0);
+assert.equal(singleSeg[0].endIndex, 0);
+
+const seqSegs = groupCandlesBySession([
+  { time: '2026-12-30 08:30:00' },
+  { time: '2026-12-30 09:00:00' },
+  { time: '2026-12-30 09:30:00' },
+  { time: '2026-12-30 15:45:00' },
+  { time: '2026-12-30 16:00:00' },
+  { time: '2026-12-30 20:00:00' },
+]);
+assert.deepEqual(
+  seqSegs.map((s) => [s.session, s.startIndex, s.endIndex]),
+  [
+    ['PRE', 0, 1],
+    ['RTH', 2, 3],
+    ['POST', 4, 4],
+    ['OVN', 5, 5],
+  ]
+);
+
+// Multi-day RTH -> RTH splits on NY calendar day boundary
+const multiDay = groupCandlesBySession([
+  { time: '2026-12-29 10:00:00' },
+  { time: '2026-12-30 10:00:00' },
+]);
+assert.equal(multiDay.length, 2);
+assert.equal(multiDay[0].nyDate, '2026-12-29');
+assert.equal(multiDay[1].nyDate, '2026-12-30');
+
+// Invalid bar between valid bars acts as clean break without merging
+const withInvalid = groupCandlesBySession([
+  { time: '2026-12-30 10:00:00' },
+  { time: null },
+  { time: '2026-12-30 10:15:00' },
+]);
+assert.equal(withInvalid.length, 2);
+assert.equal(withInvalid[0].endIndex, 0);
+assert.equal(withInvalid[1].startIndex, 2);
+
+// 7. Session metadata
 for (const code of ['PRE', 'RTH', 'POST', 'OVN']) {
   const metaLight = getSessionMeta(code, false);
   const metaDark = getSessionMeta(code, true);
   assert.equal(metaLight.code, code);
   assert.equal(metaDark.code, code);
   assert.ok(metaLight.shortLabel.length > 0);
-  assert.ok(metaDark.bgColor.length > 0);
+  assert.ok(metaDark.dividerColor.length > 0);
+  assert.ok(metaDark.pillBorder.length > 0);
 }
 assert.equal(getSessionMeta('INVALID', false), null);
 
-// 6. NY crosshair & tick-mark formatting
+// 8. NY crosshair & tick-mark formatting
 assert.equal(formatNyCrosshairTime(jul0930EdtUtcSec, '15m'), '07/15 09:30 NY');
 assert.equal(formatNyCrosshairTime('2026-12-30 00:00:00', 'day'), '2026-12-30');
 assert.equal(formatNyCrosshairTime('', '15m'), '');

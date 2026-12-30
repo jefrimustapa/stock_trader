@@ -24,15 +24,35 @@ import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import FullscreenIcon from '@mui/icons-material/Fullscreen';
 import FullscreenExitIcon from '@mui/icons-material/FullscreenExit';
 import BusinessIcon from '@mui/icons-material/Business';
+import WbTwilightIcon from '@mui/icons-material/WbTwilight';
+import WbSunnyIcon from '@mui/icons-material/WbSunny';
+import DarkModeIcon from '@mui/icons-material/DarkMode';
+import NightsStayIcon from '@mui/icons-material/NightsStay';
 import axios from 'axios';
 import { createChart, createSeriesMarkers, ColorType, CandlestickSeries, HistogramSeries, CrosshairMode, LineStyle } from 'lightweight-charts';
 import { getMoomooTokens, sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
 import { buildTradeMarkers, parseNyTimestampToUnix } from '../utils/klineTradeMarkers';
 import { computeDailyChangeFromCandles, computeKlineHeaderMetrics } from '../utils/klineHeaderMetrics';
-import { getDefaultKlineInterval, getUsMarketSession, getSessionMeta, formatNyCrosshairTime, formatNyTickMark } from '../utils/klineSessions';
+import { getDefaultKlineInterval, getUsMarketSession, getSessionMeta, groupCandlesBySession, formatNyCrosshairTime, formatNyTickMark } from '../utils/klineSessions';
+import { KlineSessionPrimitive } from '../utils/klineSessionPrimitive';
 import CompanyInfoDrawer from './CompanyInfoDrawer';
 import SegmentedTabs from './SegmentedTabs';
+
+function renderSessionIcon(sessionCode, fontSize = 13, color = 'inherit') {
+  switch (sessionCode) {
+    case 'PRE':
+      return <WbTwilightIcon sx={{ fontSize, color }} />;
+    case 'RTH':
+      return <WbSunnyIcon sx={{ fontSize, color }} />;
+    case 'POST':
+      return <DarkModeIcon sx={{ fontSize, color }} />;
+    case 'OVN':
+      return <NightsStayIcon sx={{ fontSize, color }} />;
+    default:
+      return null;
+  }
+}
 
 function formatVol(val) {
   const n = Number(val || 0);
@@ -70,10 +90,12 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
   const [showTrades, setShowTrades] = useState(true);
   const [tradeMarkerMeta, setTradeMarkerMeta] = useState({ matchedCount: 0, outOfRangeCount: 0 });
   const [dailyChangeCache, setDailyChangeCache] = useState({ symbol: null, changePct: null });
+  const [hasOvnCandles, setHasOvnCandles] = useState(false);
 
   const chartContainerRef = useRef(null);
   const chartInstanceRef = useRef(null);
   const seriesMarkersRef = useRef(null);
+  const sessionPrimitiveRef = useRef(null);
   const formattedCandlesRef = useRef([]);
   const ordersReqIdRef = useRef(0);
   const klineReqIdRef = useRef(0);
@@ -385,6 +407,11 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
       : (isSmallHeight ? 220 : isMobilePortrait ? 280 : 460);
     const chartHeight = Math.max(160, initialHeight);
     const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
+    const isIntraday = interval !== 'day';
+    const candleScaleMargins = {
+      top: isIntraday ? 0.13 : 0.08,
+      bottom: 0.22,
+    };
     const chart = createChart(container, {
       width: container.clientWidth || 590,
       height: chartHeight,
@@ -410,10 +437,7 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
       },
       rightPriceScale: {
         borderColor: tokens.surface.border,
-        scaleMargins: {
-          top: 0.08,
-          bottom: 0.22,
-        },
+        scaleMargins: candleScaleMargins,
       },
       timeScale: {
         borderColor: tokens.surface.border,
@@ -447,27 +471,6 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
 
     chartInstanceRef.current = chart;
 
-    // Extended-hours background shading series (added before candleSeries so it renders behind candles)
-    const isIntraday = interval !== 'day';
-    const sessionBgSeries = isIntraday
-      ? chart.addSeries(HistogramSeries, {
-          priceScaleId: 'session_bg',
-          lastValueVisible: false,
-          priceLineVisible: false,
-          base: 0,
-        })
-      : null;
-
-    if (sessionBgSeries) {
-      chart.priceScale('session_bg').applyOptions({
-        scaleMargins: {
-          top: 0,
-          bottom: 0,
-        },
-        visible: false,
-      });
-    }
-
     // Candlestick Series - Moomoo high-contrast market colors
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: tokens.success.main,
@@ -500,10 +503,7 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
     });
 
     candleSeries.priceScale().applyOptions({
-      scaleMargins: {
-        top: 0.08,
-        bottom: 0.22,
-      },
+      scaleMargins: candleScaleMargins,
     });
 
     // Format candles for lightweight-charts
@@ -517,7 +517,6 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
     const seenTimes = new Set();
     const formattedCandles = [];
     const formattedVolumes = [];
-    const formattedSessionBands = [];
 
     for (const c of sortedCandles) {
       let timeVal = c.time || c.timestamp;
@@ -549,24 +548,22 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
         value: Number(c.volume || 0),
         color: isUp ? 'rgba(40, 199, 111, 0.45)' : 'rgba(234, 84, 85, 0.45)',
       });
-
-      if (sessionBgSeries) {
-        const sess = getUsMarketSession(timeVal);
-        const sessMeta = getSessionMeta(sess, isDark);
-        formattedSessionBands.push({
-          time: timeVal,
-          value: sess && sess !== 'RTH' ? 1 : 0,
-          color: sessMeta ? sessMeta.bgColor : 'rgba(0, 0, 0, 0)',
-        });
-      }
     }
 
-    if (sessionBgSeries) {
-      sessionBgSeries.setData(formattedSessionBands);
-    }
     candleSeries.setData(formattedCandles);
     volumeSeries.setData(formattedVolumes);
     formattedCandlesRef.current = formattedCandles;
+
+    // Attach Moomoo-style Sunrise / Sun / Moon intraday session primitive
+    if (isIntraday) {
+      const sessionSegments = groupCandlesBySession(formattedCandles);
+      setHasOvnCandles(sessionSegments.some((s) => s.session === 'OVN'));
+      const primitive = new KlineSessionPrimitive(sessionSegments, isDark);
+      candleSeries.attachPrimitive(primitive);
+      sessionPrimitiveRef.current = primitive;
+    } else {
+      setHasOvnCandles(false);
+    }
 
     // Initialize series markers plugin; marker data syncs in dedicated effect
     // so async order fetches never tear down the chart or reset user zoom.
@@ -679,6 +676,14 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
       if (seriesMarkersRef.current) {
         seriesMarkersRef.current.detach();
         seriesMarkersRef.current = null;
+      }
+      if (sessionPrimitiveRef.current) {
+        try {
+          candleSeries.detachPrimitive(sessionPrimitiveRef.current);
+        } catch (err) {
+          // Chart may already be disposing
+        }
+        sessionPrimitiveRef.current = null;
       }
       if (chartInstanceRef.current) {
         chartInstanceRef.current.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
@@ -1346,6 +1351,7 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
                     <Chip
                       data-testid="kline-session-badge"
                       size="small"
+                      icon={renderSessionIcon(displaySessionMeta.code, 13, displaySessionMeta.badgeColor)}
                       label={displaySessionMeta.shortLabel}
                       sx={{
                         fontWeight: 800,
@@ -1353,6 +1359,11 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
                         height: isSmallHeight || isMobilePortrait ? 18 : 20,
                         backgroundColor: displaySessionMeta.badgeBg,
                         color: displaySessionMeta.badgeColor,
+                        '& .MuiChip-icon': {
+                          color: displaySessionMeta.badgeColor,
+                          ml: 0.6,
+                          mr: -0.25,
+                        },
                       }}
                     />
                   )}
@@ -1514,22 +1525,28 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
               {interval !== 'day' ? (
                 <Box data-testid="kline-session-legend" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
                   {[
-                    { code: 'PRE', label: 'Pre-Market (04:00–09:30 NY)' },
-                    { code: 'RTH', label: 'Regular (09:30–16:00 NY)' },
+                    { code: 'PRE', label: 'Pre-Market (04:00–09:30)' },
+                    { code: 'RTH', label: 'Regular (09:30–16:00)' },
                     { code: 'POST', label: 'After-Hours (16:00–20:00 NY)' },
+                    ...(hasOvnCandles ? [{ code: 'OVN', label: 'Overnight (20:00–04:00)' }] : []),
                   ].map((s) => {
                     const meta = getSessionMeta(s.code, isDark);
                     return (
                       <Box key={s.code} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                         <Box
                           sx={{
-                            width: 10,
-                            height: 10,
-                            borderRadius: '2px',
-                            backgroundColor: s.code === 'RTH' ? (isDark ? '#121316' : '#FFFFFF') : meta.swatchColor,
-                            border: (t) => `1px solid ${t.palette.divider}`,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            width: 18,
+                            height: 18,
+                            borderRadius: '9px',
+                            backgroundColor: meta.pillBg,
+                            border: `1px solid ${meta.pillBorder}`,
                           }}
-                        />
+                        >
+                          {renderSessionIcon(s.code, 11, meta.badgeColor)}
+                        </Box>
                         <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: isMobilePortrait ? '0.6rem' : '0.66rem', fontWeight: 600 }}>
                           {s.label}
                         </Typography>

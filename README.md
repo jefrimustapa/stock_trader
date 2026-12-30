@@ -221,5 +221,5 @@ Use **Reset to Live Settings** in Backtest Lab to clear manual overrides and re-
   - Never fabricates missing data: returns `null` (rendered as `—`) alongside per-source status flags (`sector_cache`, `finnhub`, `moomoo_snapshot`).
 - **K-Line Chart Drawer Defaults & Session Shading**
   - Automatically defaults to **`15M`** in `DAY` mode and **`1D`** in `SWING` mode whenever opened or closed.
-  - On intraday charts (`15M`, `5M`, `1M`), distinguishes **Pre-Market (04:00–09:30 NY)**, **Regular Hours (09:30–16:00 NY)**, and **After-Hours (16:00–20:00 NY)** with subtle background bands, a legend strip, NY-time crosshair labels, and a session badge (plus `OVN` badge/shading if overnight bars are present).
+  - On intraday charts (`15M`, `5M`, `1M`), distinguishes **Pre-Market (04:00–09:30 NY, sunrise)**, **Regular Hours (09:30–16:00 NY, sun)**, **After-Hours (16:00–20:00 NY, crescent moon)**, and **Overnight (`OVN`, moon & star when present)** with continuous shaded bands, dashed vertical session dividers, Moomoo-style vector badges on the chart canvas, NY-time crosshair/axis labels, a matching legend strip, and a hover session badge.
   - Header includes a Company Info button opening `CompanyInfoDrawer` for the active counter.
