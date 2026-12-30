@@ -523,6 +523,39 @@ class TestBacktestStoreAndApi(unittest.TestCase):
                         ).status_code,
                         422,
                     )
+
+                    # 13. Default include_news=True, explicit false preserved, and today/future NY dates return 422
+                    from datetime import datetime, timedelta
+                    from bridge.src.backtest_engine import NY_TZ
+
+                    today_ny = datetime.now(NY_TZ).date()
+                    yesterday_ny = (today_ny - timedelta(days=1)).isoformat()
+                    tomorrow_ny = (today_ny + timedelta(days=1)).isoformat()
+
+                    r_default_news = api.post(
+                        "/api/v1/backtest/run",
+                        json={"from_date": yesterday_ny, "to_date": yesterday_ny},
+                    )
+                    self.assertEqual(r_default_news.status_code, 202)
+                    self.assertIs(r_default_news.json()["params"]["include_news"], True)
+
+                    r_news_off = api.post(
+                        "/api/v1/backtest/run",
+                        json={"from_date": yesterday_ny, "to_date": yesterday_ny, "include_news": False},
+                    )
+                    self.assertEqual(r_news_off.status_code, 202)
+                    self.assertIs(r_news_off.json()["params"]["include_news"], False)
+
+                    for bad_dates in (
+                        {"from_date": yesterday_ny, "to_date": today_ny.isoformat()},
+                        {"from_date": today_ny.isoformat(), "to_date": today_ny.isoformat()},
+                        {"from_date": yesterday_ny, "to_date": tomorrow_ny},
+                    ):
+                        self.assertEqual(
+                            api.post("/api/v1/backtest/run", json=bad_dates).status_code,
+                            422,
+                            f"Expected 422 for future/today dates {bad_dates}",
+                        )
             finally:
                 store.shutdown()
 

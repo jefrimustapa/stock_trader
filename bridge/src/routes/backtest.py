@@ -75,7 +75,7 @@ class BacktestRunRequest(BaseModel):
     engine_mode: Literal["replay", "full_system"] = Field("replay", description="Backtest engine mode: replay or full_system")
     data_provider: Literal["moomoo_subscribed"] = Field("moomoo_subscribed", description="Full system K-line provider: moomoo_subscribed (Moomoo OpenD only)")
     decision_engine: Literal["rule_based", "llm"] = Field("rule_based", description="Full system decision engine: rule_based or llm")
-    include_news: bool = Field(False, description="Fetch point-in-time historical news (strict <= cutoff)")
+    include_news: bool = Field(True, description="Fetch point-in-time historical news (strict <= cutoff)")
     symbols: Optional[List[str]] = Field(None, max_length=20, description="Optional ticker list override (max 20)")
 
     @field_validator(

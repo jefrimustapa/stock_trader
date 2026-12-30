@@ -155,6 +155,9 @@ class BacktestConfig:
         self.to_date = validate_trade_date(self.to_date)
         if self.from_date > self.to_date:
             raise ValueError(f"from_date ({self.from_date}) must be <= to_date ({self.to_date})")
+        today_ny = datetime.now(NY_TZ).date().isoformat()
+        if self.from_date >= today_ny or self.to_date >= today_ny:
+            raise ValueError(f"Backtest dates must be past NY dates (before {today_ny})")
 
         self.source = str(self.source or "").strip().lower()
         if self.source not in ALLOWED_SOURCES:
