@@ -1,6 +1,7 @@
 import concurrent.futures
 import json
 import logging
+import math
 import os
 import signal
 import socket
@@ -187,6 +188,34 @@ def determine_market_status(dt: Optional[datetime] = None) -> Tuple[str, bool]:
         return "OPEN", True
 
     return "PRE_POST", False
+
+
+def compute_next_scan_sleep_seconds(
+    now_ny: datetime,
+    interval_seconds: int,
+    trading_mode: str = "DAY",
+) -> int:
+    """
+    Cap screener sleep duration during pre-entry DAY hours [09:30, 09:45) NY so
+    the daemon wakes right at 09:45:00 NY instead of overshooting the entry window.
+    """
+    safe_interval = max(1, int(interval_seconds))
+    mode = str(trading_mode or "DAY").strip().upper()
+    if mode != "DAY":
+        return safe_interval
+
+    ny_tz = ZoneInfo("America/New_York")
+    dt_ny = now_ny.replace(tzinfo=ny_tz) if now_ny.tzinfo is None else now_ny.astimezone(ny_tz)
+    if dt_ny.weekday() >= 5 or is_nyse_holiday(dt_ny.date()):
+        return safe_interval
+
+    market_open = dt_ny.replace(hour=9, minute=30, second=0, microsecond=0)
+    entry_open = dt_ny.replace(hour=9, minute=45, second=0, microsecond=0)
+    if not (market_open <= dt_ny < entry_open):
+        return safe_interval
+
+    remaining = (entry_open - dt_ny).total_seconds()
+    return min(safe_interval, max(1, math.ceil(remaining)))
 
 
 _OPEND_US_MARKET_STATE_MAP: Dict[str, Tuple[str, bool]] = {
@@ -999,7 +1028,18 @@ def main():
         except Exception as e:
             logger.error("Error during screener execution: %s", e, exc_info=True)
 
-        for _ in range(interval):
+        sleep_seconds = compute_next_scan_sleep_seconds(
+            now_ny=datetime.now(ZoneInfo("America/New_York")),
+            interval_seconds=interval,
+            trading_mode=screener.trading_mode,
+        )
+        if sleep_seconds < interval:
+            logger.info(
+                "Aligning next DAY screener scan with 09:45 NY entry window: sleeping %ds (normal interval %ds).",
+                sleep_seconds,
+                interval,
+            )
+        for _ in range(sleep_seconds):
             if not running:
                 break
             time.sleep(1)

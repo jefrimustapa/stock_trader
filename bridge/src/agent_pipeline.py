@@ -4310,6 +4310,7 @@ class AgentPipeline:
         mode = _resolve_effective_mode(trading_mode)
         now_utc = datetime.now(timezone.utc)
         now_ny = now_ny or datetime.now(NY_TZ)
+        now_ny = now_ny.replace(tzinfo=NY_TZ) if now_ny.tzinfo is None else now_ny.astimezone(NY_TZ)
 
         pending_skip = self._check_or_expire_active_cycle(now_utc)
         if pending_skip is not None:
@@ -4357,13 +4358,57 @@ class AgentPipeline:
         )
         allow_scale_in_enabled = self.get_allow_scale_in_status()
         min_rvol_threshold = BridgeConfig.get_min_rvol()
+        buy_window_deferred = False
+        buy_window_retry_at: Optional[str] = None
 
         if candidates is None:
             raw_watchlist = self.load_watchlist_candidates(max_candidates=None)
             watchlist_candidates_count = len(raw_watchlist)
             seen_symbols = set()
 
-            if not is_buying_paused:
+            buy_window_open = True
+            if not is_buying_paused and mode == "DAY" and raw_watchlist:
+                try:
+                    session_schedule = self.get_us_session_schedule(now_ny=now_ny)
+                except Exception as sched_err:
+                    logger.warning(
+                        "[Dispatcher] Could not resolve US session schedule for pre-L1 DAY BUY gate: %s",
+                        sched_err,
+                    )
+                    session_schedule = build_unavailable_schedule(now_ny.date())
+                window_meta = resolve_rule6_window(
+                    session_schedule=session_schedule,
+                    trading_mode=mode,
+                    is_sell=False,
+                    check_date=now_ny.date(),
+                )
+                win_start = window_meta.get("start")
+                win_cutoff = window_meta.get("cutoff")
+                if (
+                    window_meta.get("is_open")
+                    and win_start is not None
+                    and win_cutoff is not None
+                    and win_start <= now_ny.time() < win_cutoff
+                ):
+                    buy_window_open = True
+                else:
+                    buy_window_open = False
+                    if window_meta.get("is_open") and win_start is not None and now_ny.time() < win_start:
+                        buy_window_deferred = True
+                        buy_window_retry_at = (
+                            datetime.combine(now_ny.date(), win_start, tzinfo=NY_TZ)
+                            .astimezone(timezone.utc)
+                            .isoformat()
+                        )
+                    logger.info(
+                        "[Dispatcher] Skipping automatic DAY BUY watchlist dispatch outside Rule 6 window (%s NY, label=%s, reason=%s, deferred=%s).",
+                        now_ny.strftime("%H:%M:%S"),
+                        window_meta.get("label"),
+                        window_meta.get("reason"),
+                        buy_window_deferred,
+                    )
+
+            if not is_buying_paused and buy_window_open:
                 filtered_watchlist, skipped_cooldown = self._filter_watchlist_changes(raw_watchlist, now_utc)
                 logger.info(
                     "[Dispatcher] Watchlist change filter: total=%d kept=%d skipped_cooldown=%d",
@@ -4492,7 +4537,7 @@ class AgentPipeline:
                 is_buying_paused,
                 watchlist_candidates_count,
             )
-            return {
+            no_cand_payload: Dict[str, Any] = {
                 "cycle_id": cycle_id,
                 "created_at": now_utc.isoformat(),
                 "status": "NO_CANDIDATES",
@@ -4501,7 +4546,11 @@ class AgentPipeline:
                 "monitored_positions_count": monitored_positions_count,
                 "candidates_dispatched": 0,
                 "candidates": [],
+                "buy_window_deferred": buy_window_deferred,
             }
+            if buy_window_retry_at is not None:
+                no_cand_payload["buy_window_retry_at"] = buy_window_retry_at
+            return no_cand_payload
 
         buy_cands = [c for c in cycle_candidates if c.get("flow_type") == "BUY"]
         sell_cands = [c for c in cycle_candidates if c.get("flow_type") == "SELL"]
@@ -4622,7 +4671,10 @@ class AgentPipeline:
             "candidates_dispatched": len(cycle_candidates),
             "candidates": cycle_candidates,
             "dispatch": dispatch_res,
+            "buy_window_deferred": buy_window_deferred,
         }
+        if buy_window_retry_at is not None:
+            result_payload["buy_window_retry_at"] = buy_window_retry_at
         if dispatch_error is not None:
             result_payload["dispatch_error"] = dispatch_error
         return result_payload
