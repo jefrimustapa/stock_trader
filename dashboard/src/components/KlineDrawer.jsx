@@ -34,7 +34,7 @@ import { getMoomooTokens, sneatTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
 import { buildTradeMarkers, parseNyTimestampToUnix } from '../utils/klineTradeMarkers';
 import { computeDailyChangeFromCandles, computeKlineHeaderMetrics } from '../utils/klineHeaderMetrics';
-import { getDefaultKlineInterval, getUsMarketSession, getSessionMeta, groupCandlesBySession, formatNyCrosshairTime, formatNyTickMark } from '../utils/klineSessions';
+import { getDefaultKlineInterval, getUsMarketSession, getSessionMeta, groupCandlesBySession, getNextKlineCandleLimit, formatNyCrosshairTime, formatNyTickMark } from '../utils/klineSessions';
 import { KlineSessionPrimitive } from '../utils/klineSessionPrimitive';
 import CompanyInfoDrawer from './CompanyInfoDrawer';
 import SegmentedTabs from './SegmentedTabs';
@@ -52,6 +52,52 @@ function renderSessionIcon(sessionCode, fontSize = 13, color = 'inherit') {
     default:
       return null;
   }
+}
+
+function formatCandlesForChart(rawCandles, interval) {
+  const sortedCandles = [...rawCandles].sort((a, b) => {
+    const ta = typeof a.time === 'number' ? a.time : (a.timestamp || new Date(a.time).getTime());
+    const tb = typeof b.time === 'number' ? b.time : (b.timestamp || new Date(b.time).getTime());
+    return ta - tb;
+  });
+
+  const seenTimes = new Set();
+  const formattedCandles = [];
+  const formattedVolumes = [];
+
+  for (const c of sortedCandles) {
+    let timeVal = c.time || c.timestamp;
+    if (!timeVal) continue;
+    if (typeof timeVal === 'string') {
+      if (interval === 'day' && timeVal.includes(' ')) {
+        timeVal = timeVal.split(' ')[0];
+      } else if (interval !== 'day' && timeVal.includes(' ')) {
+        const parsedUnix = parseNyTimestampToUnix(timeVal);
+        if (parsedUnix === null) continue;
+        timeVal = parsedUnix;
+      }
+    }
+    const timeKey = String(timeVal);
+    if (seenTimes.has(timeKey)) continue;
+    seenTimes.add(timeKey);
+
+    formattedCandles.push({
+      time: timeVal,
+      open: Number(c.open),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close),
+    });
+
+    const isUp = Number(c.close) >= Number(c.open);
+    formattedVolumes.push({
+      time: timeVal,
+      value: Number(c.volume || 0),
+      color: isUp ? 'rgba(40, 199, 111, 0.45)' : 'rgba(234, 84, 85, 0.45)',
+    });
+  }
+
+  return { formattedCandles, formattedVolumes };
 }
 
 function formatVol(val) {
@@ -91,12 +137,25 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
   const [tradeMarkerMeta, setTradeMarkerMeta] = useState({ matchedCount: 0, outOfRangeCount: 0 });
   const [dailyChangeCache, setDailyChangeCache] = useState({ symbol: null, changePct: null });
   const [hasOvnCandles, setHasOvnCandles] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const chartContainerRef = useRef(null);
   const chartInstanceRef = useRef(null);
+  const candleSeriesRef = useRef(null);
+  const volumeSeriesRef = useRef(null);
   const seriesMarkersRef = useRef(null);
   const sessionPrimitiveRef = useRef(null);
   const formattedCandlesRef = useRef([]);
+  const klineDataRef = useRef(null);
+  const filledOrdersRef = useRef([]);
+  const showTradesRef = useRef(true);
+  const candleLimitRef = useRef(150);
+  const lastRequestedLimitRef = useRef(150);
+  const hasMoreCandlesRef = useRef(false);
+  const loadingMoreRef = useRef(false);
+  const shiftingRangeRef = useRef(false);
+  const shiftTimerRef = useRef(null);
+  const fetchMoreRef = useRef(null);
   const ordersReqIdRef = useRef(0);
   const klineReqIdRef = useRef(0);
   const markersDataRef = useRef({ markers: [], byCandleTime: new Map() });
@@ -212,9 +271,27 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
     }
   };
 
+  const resetPaginationState = () => {
+    if (shiftTimerRef.current) {
+      clearTimeout(shiftTimerRef.current);
+      shiftTimerRef.current = null;
+    }
+    candleLimitRef.current = 150;
+    lastRequestedLimitRef.current = 150;
+    hasMoreCandlesRef.current = false;
+    loadingMoreRef.current = false;
+    shiftingRangeRef.current = false;
+    setLoadingMore(false);
+  };
+
+  klineDataRef.current = klineData;
+  filledOrdersRef.current = filledOrders;
+  showTradesRef.current = showTrades;
+
   const fetchKline = async (sym, intv) => {
     const reqId = ++klineReqIdRef.current;
     if (!sym) return;
+    resetPaginationState();
     setLoading(true);
     setErrorMsg(null);
 
@@ -230,6 +307,11 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
       const data = res.data;
       setKlineData(data);
       activeSubRef.current = { symbol: sym, interval: intv };
+      hasMoreCandlesRef.current = (
+        data?.status === 'HEALTHY' &&
+        Array.isArray(data.candles) &&
+        data.candles.length >= 150
+      );
       if (intv === 'day' && data.status === 'HEALTHY' && Array.isArray(data.candles)) {
         const computedDailyPct = computeDailyChangeFromCandles(data.candles);
         setDailyChangeCache({ symbol: sym, changePct: computedDailyPct });
@@ -255,6 +337,115 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
       }
     }
   };
+
+  const fetchMoreKline = async (sym, intv) => {
+    if (!sym || loadingMoreRef.current || !hasMoreCandlesRef.current) return;
+    const prevCount = klineDataRef.current?.candles?.length || 0;
+    const nextLimit = getNextKlineCandleLimit(candleLimitRef.current, prevCount);
+    if (!nextLimit || nextLimit <= lastRequestedLimitRef.current) {
+      hasMoreCandlesRef.current = false;
+      return;
+    }
+
+    const reqId = klineReqIdRef.current;
+    loadingMoreRef.current = true;
+    lastRequestedLimitRef.current = nextLimit;
+    setLoadingMore(true);
+
+    try {
+      const res = await axios.get('/api/kline', {
+        params: {
+          symbol: sym,
+          interval: intv,
+          num: nextLimit,
+          acquire_sub: false,
+        },
+      });
+      if (klineReqIdRef.current !== reqId) return;
+      const data = res.data;
+      if (data?.status !== 'HEALTHY' || !Array.isArray(data.candles) || data.candles.length === 0) {
+        hasMoreCandlesRef.current = false;
+        return;
+      }
+
+      candleLimitRef.current = nextLimit;
+      hasMoreCandlesRef.current = nextLimit < 1000 && data.candles.length >= nextLimit;
+
+      const chart = chartInstanceRef.current;
+      const cSeries = candleSeriesRef.current;
+      const vSeries = volumeSeriesRef.current;
+      if (chart && cSeries && vSeries) {
+        const prevRange = chart.timeScale().getVisibleLogicalRange();
+        const prevFirstTime = formattedCandlesRef.current[0]?.time;
+        const { formattedCandles, formattedVolumes } = formatCandlesForChart(data.candles, intv);
+
+        let prependedCount = 0;
+        if (prevFirstTime !== undefined) {
+          prependedCount = formattedCandles.filter((c) => c.time < prevFirstTime).length;
+        }
+
+        shiftingRangeRef.current = true;
+        cSeries.setData(formattedCandles);
+        vSeries.setData(formattedVolumes);
+        formattedCandlesRef.current = formattedCandles;
+
+        if (intv !== 'day' && sessionPrimitiveRef.current) {
+          const sessionSegments = groupCandlesBySession(formattedCandles);
+          setHasOvnCandles(sessionSegments.some((s) => s.session === 'OVN'));
+          sessionPrimitiveRef.current.update(sessionSegments, isDark);
+        }
+
+        if (seriesMarkersRef.current) {
+          const tokens = getMoomooTokens(isDark ? 'dark' : 'light');
+          const markerResult = buildTradeMarkers(
+            formattedCandles,
+            filledOrdersRef.current,
+            sym,
+            intv,
+            { buyColor: tokens.success.main, sellColor: tokens.error.main }
+          );
+          markersDataRef.current = markerResult;
+          setTradeMarkerMeta({
+            matchedCount: markerResult.matchedCount,
+            outOfRangeCount: markerResult.outOfRangeCount,
+          });
+          seriesMarkersRef.current.setMarkers(
+            showTradesRef.current ? markerResult.markers : []
+          );
+        }
+
+        if (prevRange && prependedCount > 0) {
+          chart.timeScale().setVisibleLogicalRange({
+            from: prevRange.from + prependedCount,
+            to: prevRange.to + prependedCount,
+          });
+        }
+        if (shiftTimerRef.current) {
+          clearTimeout(shiftTimerRef.current);
+        }
+        shiftTimerRef.current = setTimeout(() => {
+          shiftingRangeRef.current = false;
+          shiftTimerRef.current = null;
+        }, 120);
+      }
+
+      setKlineData(data);
+      if (intv === 'day') {
+        const computedDailyPct = computeDailyChangeFromCandles(data.candles);
+        setDailyChangeCache({ symbol: sym, changePct: computedDailyPct });
+      }
+    } catch (err) {
+      if (klineReqIdRef.current !== reqId) return;
+      console.warn(`[KlineDrawer] Failed to load older candles for ${sym} (${intv}):`, err.message);
+      hasMoreCandlesRef.current = false;
+    } finally {
+      if (klineReqIdRef.current === reqId) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  };
+  fetchMoreRef.current = fetchMoreKline;
 
   const fetchFilledOrders = async (sym) => {
     const reqId = ++ordersReqIdRef.current;
@@ -381,17 +572,21 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
     setDailyChangeCache({ symbol: null, changePct: null });
     setErrorMsg(null);
     setCompanyInfoOpen(false);
-    setInterval(getDefaultKlineInterval(tradingMode));
+    resetPaginationState();
     setZoomMode('40');
     setVisibleCandleCount(40);
     programmaticModeRef.current = '40';
     onClose();
   };
 
+  // Stable flag so loadingMore in-place updates never tear down and recreate the chart
+  const hasHealthyChart = !loading && klineData?.status === 'HEALTHY' && Array.isArray(klineData.candles) && klineData.candles.length > 0;
+
   // Render TradingView Lightweight Chart
   useEffect(() => {
-    if (!open || loading || !chartContainerRef.current) return;
-    if (!klineData || klineData.status !== 'HEALTHY' || !Array.isArray(klineData.candles) || klineData.candles.length === 0) {
+    const activeData = klineDataRef.current;
+    if (!open || loading || !hasHealthyChart || !chartContainerRef.current) return;
+    if (!activeData || activeData.status !== 'HEALTHY' || !Array.isArray(activeData.candles) || activeData.candles.length === 0) {
       return;
     }
 
@@ -506,50 +701,11 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
       scaleMargins: candleScaleMargins,
     });
 
-    // Format candles for lightweight-charts
-    const sortedCandles = [...klineData.candles].sort((a, b) => {
-      const ta = typeof a.time === 'number' ? a.time : (a.timestamp || new Date(a.time).getTime());
-      const tb = typeof b.time === 'number' ? b.time : (b.timestamp || new Date(b.time).getTime());
-      return ta - tb;
-    });
+    // Format candles for lightweight-charts (reusable helper shared with loadingMore)
+    const { formattedCandles, formattedVolumes } = formatCandlesForChart(activeData.candles, interval);
 
-    // Deduplicate timestamps
-    const seenTimes = new Set();
-    const formattedCandles = [];
-    const formattedVolumes = [];
-
-    for (const c of sortedCandles) {
-      let timeVal = c.time || c.timestamp;
-      if (!timeVal) continue;
-      if (typeof timeVal === 'string') {
-        if (interval === 'day' && timeVal.includes(' ')) {
-          timeVal = timeVal.split(' ')[0];
-        } else if (interval !== 'day' && timeVal.includes(' ')) {
-          const parsedUnix = parseNyTimestampToUnix(timeVal);
-          if (parsedUnix === null) continue;
-          timeVal = parsedUnix;
-        }
-      }
-      const timeKey = String(timeVal);
-      if (seenTimes.has(timeKey)) continue;
-      seenTimes.add(timeKey);
-
-      formattedCandles.push({
-        time: timeVal,
-        open: Number(c.open),
-        high: Number(c.high),
-        low: Number(c.low),
-        close: Number(c.close),
-      });
-
-      const isUp = Number(c.close) >= Number(c.open);
-      formattedVolumes.push({
-        time: timeVal,
-        value: Number(c.volume || 0),
-        color: isUp ? 'rgba(40, 199, 111, 0.45)' : 'rgba(234, 84, 85, 0.45)',
-      });
-    }
-
+    candleSeriesRef.current = candleSeries;
+    volumeSeriesRef.current = volumeSeries;
     candleSeries.setData(formattedCandles);
     volumeSeries.setData(formattedVolumes);
     formattedCandlesRef.current = formattedCandles;
@@ -607,13 +763,27 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
       }
     }
 
-    // Subscribe to visible logical range changes to track visible candle count & zoom mode
+    // Subscribe to visible logical range changes to track visible candle count & scroll-load older candles
     const handleRangeChange = (newRange) => {
       if (!newRange) return;
+      const curTotal = formattedCandlesRef.current.length;
       const from = Math.max(0, Math.ceil(newRange.from));
-      const to = Math.min(totalBars - 1, Math.floor(newRange.to));
+      const to = Math.min(curTotal - 1, Math.floor(newRange.to));
       const count = from <= to ? to - from + 1 : 0;
       setVisibleCandleCount(count);
+
+      if (shiftingRangeRef.current) {
+        return;
+      }
+
+      if (
+        newRange.from <= 10 &&
+        hasMoreCandlesRef.current &&
+        !loadingMoreRef.current &&
+        typeof fetchMoreRef.current === 'function'
+      ) {
+        fetchMoreRef.current(symbol, interval);
+      }
 
       if (programmaticModeRef.current) {
         const activeProgMode = programmaticModeRef.current;
@@ -685,13 +855,15 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
         }
         sessionPrimitiveRef.current = null;
       }
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
       if (chartInstanceRef.current) {
         chartInstanceRef.current.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
         chartInstanceRef.current.remove();
         chartInstanceRef.current = null;
       }
     };
-  }, [open, loading, klineData, isDark, interval, isSmallHeight, isMobileLandscape, isMobilePortrait, symbol]);
+  }, [open, loading, hasHealthyChart, isDark, interval, isSmallHeight, isMobileLandscape, isMobilePortrait, symbol]);
 
   // Sync BUY/SELL markers when orders load or toggle changes without recreating the chart
   useEffect(() => {
@@ -1028,6 +1200,20 @@ export function KlineDrawer({ open, onClose, stock, tradingMode = null }) {
                     fontSize: '0.62rem',
                     backgroundColor: sneatTokens.info.soft,
                     color: sneatTokens.info.main,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
+              {loadingMore && (
+                <Chip
+                  data-testid="kline-loading-more"
+                  size="small"
+                  label="Loading older..."
+                  sx={{
+                    height: 18,
+                    fontSize: '0.62rem',
+                    backgroundColor: sneatTokens.warning.soft,
+                    color: sneatTokens.warning.main,
                     fontWeight: 600,
                   }}
                 />

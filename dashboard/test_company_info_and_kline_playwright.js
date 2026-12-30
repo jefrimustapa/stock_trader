@@ -175,7 +175,9 @@ async function run() {
     }
     if (p === '/api/kline') {
       const interval = url.searchParams.get('interval') || 'day';
-      klineIntervalsRequested.push({ mode: activeMode, interval });
+      const num = Number(url.searchParams.get('num') || '150');
+      const acquireSub = url.searchParams.get('acquire_sub');
+      klineIntervalsRequested.push({ mode: activeMode, interval, num, acquireSub });
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -328,6 +330,51 @@ async function run() {
 
   await page.waitForTimeout(450);
   await page.screenshot({ path: path.join(OUT_DIR, 'e2e_kline_swing_1d.png') });
+  await page.click('[aria-label="Close panel"]');
+
+  // 6. AC1–AC3 (Scroll Load More): 150 initial candles -> drag left -> triggers num=350&acquire_sub=false
+  const scrollReqs = [];
+  await page.unroute('**/api/kline*');
+  await page.route('**/api/kline*', async (route) => {
+    const u = new URL(route.request().url());
+    const num = Number(u.searchParams.get('num') || '150');
+    const acquireSub = u.searchParams.get('acquire_sub');
+    scrollReqs.push({ num, acquireSub });
+    const count = num >= 350 ? 220 : 150;
+    const baseMs = Date.parse('2026-12-30T15:00:00Z');
+    const candles = Array.from({ length: count }, (_, idx) => {
+      const ts = Math.floor((baseMs - (count - 1 - idx) * 900 * 1000) / 1000);
+      const p = 135 + (idx % 10) * 0.25;
+      return { time: ts, timestamp: ts, open: p, high: p + 0.5, low: p - 0.4, close: p + 0.15, volume: 100000 + idx * 100 };
+    });
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ status: 'HEALTHY', connected: true, opend_status: 'CONNECTED', symbol: 'US.NVDA', interval: 'day', candles }),
+    });
+  });
+
+  await page.click('text=US.NVDA');
+  await page.waitForSelector('#kline-chart-container canvas', { timeout: 10000 });
+  await page.waitForTimeout(300);
+  const canvasBox = await page.locator('#kline-chart-container canvas').first().boundingBox();
+  assert.ok(canvasBox && canvasBox.width > 100, 'Canvas bounding box missing');
+  // Drag chart right multiple times to scroll toward the left edge (from <= 10)
+  for (let i = 0; i < 6; i += 1) {
+    await page.mouse.move(canvasBox.x + 120, canvasBox.y + canvasBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(canvasBox.x + canvasBox.width - 80, canvasBox.y + canvasBox.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(180);
+  }
+  await page.waitForTimeout(400);
+  const initialScrollReq = scrollReqs[0];
+  assert.equal(initialScrollReq.num, 150, `Expected initial scroll load num=150, got ${JSON.stringify(scrollReqs)}`);
+  const expandReq = scrollReqs.find((r) => r.num === 350 && r.acquireSub === 'false');
+  assert.ok(expandReq, `Expected scroll-left to trigger num=350&acquire_sub=false, got ${JSON.stringify(scrollReqs)}`);
+  const countLabel = await page.textContent('[data-testid="kline-candle-count-label"]');
+  assert.ok(countLabel.includes('220'), `Expected candle count label to reflect 220 loaded bars, got ${countLabel}`);
+  console.log('SCROLL_LOAD_REQS:', JSON.stringify(scrollReqs));
 
   // Verify no critical uncaught JS errors
   const realErrors = consoleErrors.filter((e) => !e.includes('favicon'));

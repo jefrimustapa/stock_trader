@@ -238,7 +238,7 @@ class SubscriptionManager:
                     logger.info("Marked %s pending_unsub (held %.1fs, waiting for 65s cooldown)", key, now - sub["subscribed_at"])
             return {"status": "OK", "released": norm_sym, "interval": norm_int, "active": sub["ref_count"] > 0}
 
-    def get_kline(self, symbol: str, interval: str = "day", num: int = 100) -> Dict[str, Any]:
+    def get_kline(self, symbol: str, interval: str = "day", num: int = 100, acquire_sub: bool = True) -> Dict[str, Any]:
         norm_sym = self.normalize_symbol(symbol)
         if not norm_sym:
             return {
@@ -277,8 +277,9 @@ class SubscriptionManager:
             if key in self.subscriptions:
                 sub = self.subscriptions[key]
                 sub["last_accessed"] = time.time()
-                sub["pending_unsub"] = False
-                sub["ref_count"] = max(1, sub["ref_count"] + 1)
+                if acquire_sub:
+                    sub["pending_unsub"] = False
+                    sub["ref_count"] = max(1, sub["ref_count"] + 1)
             else:
                 ctx = self.client.get_quote_context()
                 if ctx is None:
@@ -353,18 +354,19 @@ class SubscriptionManager:
                         "error": f"Gagal melanggan data K-line untuk {norm_sym}: {sub_data}"
                     }
 
+                now_ts = time.time()
                 self.subscriptions[key] = {
                     "symbol": norm_sym,
                     "interval": norm_int,
                     "subtype": subtype,
                     "kltype": kltype,
-                    "subscribed_at": time.time(),
-                    "last_accessed": time.time(),
-                    "ref_count": 1,
-                    "pending_unsub": False,
-                    "release_time": None
+                    "subscribed_at": now_ts,
+                    "last_accessed": now_ts,
+                    "ref_count": 1 if acquire_sub else 0,
+                    "pending_unsub": False if acquire_sub else True,
+                    "release_time": None if acquire_sub else now_ts,
                 }
-                logger.info("Subscribed to %s (%s). Active slots: %d", norm_sym, norm_int, len(self.subscriptions))
+                logger.info("Subscribed to %s (%s, acquire_sub=%s). Active slots: %d", norm_sym, norm_int, acquire_sub, len(self.subscriptions))
 
         # Query candle data
         ctx = self.client.get_quote_context()
@@ -376,7 +378,7 @@ class SubscriptionManager:
                 "symbol": norm_sym,
                 "interval": norm_int,
                 "candles": [],
-                "sub_acquired": True,
+                "sub_acquired": bool(acquire_sub),
                 "error": "OpenQuoteContext tidak tersedia"
             }
 
@@ -390,7 +392,7 @@ class SubscriptionManager:
                     "symbol": norm_sym,
                     "interval": norm_int,
                     "candles": [],
-                    "sub_acquired": True,
+                    "sub_acquired": bool(acquire_sub),
                     "error": f"get_cur_kline returned {ret}: {kl_data}"
                 }
 
@@ -430,7 +432,7 @@ class SubscriptionManager:
                 "interval": norm_int,
                 "count": len(candles),
                 "candles": candles,
-                "sub_acquired": True,
+                "sub_acquired": bool(acquire_sub),
                 "error": None
             }
         except Exception as e:
@@ -438,7 +440,7 @@ class SubscriptionManager:
             return {
                 "status": "ERROR",
                 "connected": True,
-                "sub_acquired": True,
+                "sub_acquired": bool(acquire_sub),
                 "symbol": norm_sym,
                 "interval": norm_int,
                 "candles": [],
@@ -753,9 +755,9 @@ class MoomooClient:
                 self._quote_ctx = None
         return self._quote_ctx
 
-    def get_cur_kline_with_sub(self, symbol: str, interval: str = "day", num: int = 100) -> Dict[str, Any]:
+    def get_cur_kline_with_sub(self, symbol: str, interval: str = "day", num: int = 100, acquire_sub: bool = True) -> Dict[str, Any]:
         """Fetches current K-line candles using live subscription without burning 30-day quota."""
-        return self.subscription_manager.get_kline(symbol=symbol, interval=interval, num=num)
+        return self.subscription_manager.get_kline(symbol=symbol, interval=interval, num=num, acquire_sub=acquire_sub)
 
     def release_kline_subscription(self, symbol: str, interval: str = "day") -> Dict[str, Any]:
         """Decrements ref count and triggers delayed unsubscribe cooldown."""

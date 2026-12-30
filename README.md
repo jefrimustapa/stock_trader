@@ -221,5 +221,6 @@ Use **Reset to Live Settings** in Backtest Lab to clear manual overrides and re-
   - Never fabricates missing data: returns `null` (rendered as `—`) alongside per-source status flags (`sector_cache`, `finnhub`, `moomoo_snapshot`).
 - **K-Line Chart Drawer Defaults & Session Shading**
   - Automatically defaults to **`15M`** in `DAY` mode and **`1D`** in `SWING` mode whenever opened or closed.
+  - Starts at **`150`** candles (default zoom `40`) and progressively loads older candles when scrolling near the left edge (`150 → 350 → 650 → 1000`, zero 30-day history quota; uses `acquire_sub=false` so OpenD subscription `ref_count` never leaks). Dashboard `/api/kline` proxy caches by `symbol:interval:num`.
   - On intraday charts (`15M`, `5M`, `1M`), distinguishes **Pre-Market (04:00–09:30 NY, sunrise)**, **Regular Hours (09:30–16:00 NY, sun)**, **After-Hours (16:00–20:00 NY, crescent moon)**, and **Overnight (`OVN`, moon & star when present)** with continuous shaded bands, dashed vertical session dividers, Moomoo-style vector badges on the chart canvas, NY-time crosshair/axis labels, a matching legend strip, and a hover session badge.
   - Header includes a Company Info button opening `CompanyInfoDrawer` for the active counter.
