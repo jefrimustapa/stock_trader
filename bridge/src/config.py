@@ -34,6 +34,20 @@ def _parse_positive_env_int(name: str, default: int) -> int:
     return default
 
 
+def _parse_non_negative_env_float(name: str, default: float, max_val: float | None = None) -> float:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = float(str(raw).strip())
+        if math.isfinite(val) and val >= 0.0 and (max_val is None or val <= max_val):
+            return val
+    except (TypeError, ValueError):
+        pass
+    logger.warning("Invalid %s=%r; falling back to default %s", name, raw, default)
+    return default
+
+
 def _parse_non_negative_env_int(name: str, default: int, max_val: int | None = None) -> int:
     raw = os.getenv(name)
     if raw is None or not str(raw).strip():
@@ -133,8 +147,27 @@ class BridgeConfig:
     DAY_MIN_RESISTANCE_HEADROOM_PCT: float = _parse_positive_env_float("DAY_MIN_RESISTANCE_HEADROOM_PCT", 2.5)
     DAY_MIN_ATR_PCT: float = _parse_positive_env_float("DAY_MIN_ATR_PCT", 0.8)
     DAY_MAX_PULLBACK_FROM_HIGH_PCT: float = _parse_positive_env_float("DAY_MAX_PULLBACK_FROM_HIGH_PCT", 3.5)
-    DAY_MAX_POSITIONS_PER_CLUSTER: int = _parse_non_negative_env_int("DAY_MAX_POSITIONS_PER_CLUSTER", 2, max_val=10)
+    DAY_MAX_POSITIONS_PER_CLUSTER: int = _parse_non_negative_env_int("DAY_MAX_POSITIONS_PER_CLUSTER", 1, max_val=10)
     DAY_SECTOR_SL_COOLDOWN_SECONDS: int = _parse_non_negative_env_int("DAY_SECTOR_SL_COOLDOWN_SECONDS", 2700, max_val=86400)
+    DAY_MAX_DAILY_NET_LOSS_PCT: float = _parse_non_negative_env_float("DAY_MAX_DAILY_NET_LOSS_PCT", 2.5, max_val=50.0)
+    DAY_MAX_CONSECUTIVE_SL: int = _parse_non_negative_env_int("DAY_MAX_CONSECUTIVE_SL", 2, max_val=20)
+    SYMBOL_EXIT_COOLDOWN_SECONDS: int = _parse_non_negative_env_int("SYMBOL_EXIT_COOLDOWN_SECONDS", 3600, max_val=86400)
+    _raw_reject_wide_atr = os.getenv("DAY_REJECT_WIDE_ATR_SL", "true").strip().lower()
+    if _raw_reject_wide_atr in ("true", "1", "yes"):
+        DAY_REJECT_WIDE_ATR_SL: bool = True
+    elif _raw_reject_wide_atr in ("false", "0", "no"):
+        DAY_REJECT_WIDE_ATR_SL = False
+    else:
+        logger.warning("Invalid DAY_REJECT_WIDE_ATR_SL=%r; falling back to default True", _raw_reject_wide_atr)
+        DAY_REJECT_WIDE_ATR_SL = True
+    _raw_rule1_fees = os.getenv("RULE1_INCLUDE_FEES", "true").strip().lower()
+    if _raw_rule1_fees in ("true", "1", "yes"):
+        RULE1_INCLUDE_FEES: bool = True
+    elif _raw_rule1_fees in ("false", "0", "no"):
+        RULE1_INCLUDE_FEES = False
+    else:
+        logger.warning("Invalid RULE1_INCLUDE_FEES=%r; falling back to default True", _raw_rule1_fees)
+        RULE1_INCLUDE_FEES = True
     POST_TP1_TIGHT_ATR_MULTIPLIER: float = _parse_positive_env_float("POST_TP1_TIGHT_ATR_MULTIPLIER", 1.25)
     POST_TP1_TIGHT_GAIN_PCT: float = _parse_positive_env_float("POST_TP1_TIGHT_GAIN_PCT", 8.0)
     POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS: int = _parse_non_negative_env_int("POST_TP1_EARLY_EXIT_COOLDOWN_SECONDS", 600, max_val=86400)
@@ -253,19 +286,100 @@ class BridgeConfig:
     @classmethod
     def get_day_max_positions_per_cluster(cls) -> int:
         """Return validated max concurrent open positions per sector/theme cluster (0 disables)."""
-        raw = getattr(cls, "DAY_MAX_POSITIONS_PER_CLUSTER", 2)
+        raw = getattr(cls, "DAY_MAX_POSITIONS_PER_CLUSTER", 1)
         if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
-            logger.warning("Invalid DAY_MAX_POSITIONS_PER_CLUSTER=%r; falling back to 2", raw)
+            logger.warning("Invalid DAY_MAX_POSITIONS_PER_CLUSTER=%r; falling back to 1", raw)
+            return 1
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid DAY_MAX_POSITIONS_PER_CLUSTER=%r; falling back to 1", raw)
+            return 1
+        if val < 0 or val > 10:
+            logger.warning("DAY_MAX_POSITIONS_PER_CLUSTER=%r out of [0, 10]; falling back to 1", val)
+            return 1
+        return val
+
+    @classmethod
+    def get_day_max_daily_net_loss_pct(cls) -> float:
+        """Return validated DAY net daily loss cap % of effective equity including fees (0 disables)."""
+        raw = getattr(cls, "DAY_MAX_DAILY_NET_LOSS_PCT", 2.5)
+        if isinstance(raw, bool):
+            logger.warning("Invalid DAY_MAX_DAILY_NET_LOSS_PCT=%r; falling back to 2.5", raw)
+            return 2.5
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid DAY_MAX_DAILY_NET_LOSS_PCT=%r; falling back to 2.5", raw)
+            return 2.5
+        if not math.isfinite(val) or val < 0.0 or val > 50.0:
+            logger.warning("DAY_MAX_DAILY_NET_LOSS_PCT=%r out of [0.0, 50.0]; falling back to 2.5", val)
+            return 2.5
+        return val
+
+    @classmethod
+    def get_day_max_consecutive_sl(cls) -> int:
+        """Return validated max consecutive DAY EXIT_SENTINEL_STOP_LOSS exits before circuit breaker (0 disables)."""
+        raw = getattr(cls, "DAY_MAX_CONSECUTIVE_SL", 2)
+        if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+            logger.warning("Invalid DAY_MAX_CONSECUTIVE_SL=%r; falling back to 2", raw)
             return 2
         try:
             val = int(raw)
         except (TypeError, ValueError):
-            logger.warning("Invalid DAY_MAX_POSITIONS_PER_CLUSTER=%r; falling back to 2", raw)
+            logger.warning("Invalid DAY_MAX_CONSECUTIVE_SL=%r; falling back to 2", raw)
             return 2
-        if val < 0 or val > 10:
-            logger.warning("DAY_MAX_POSITIONS_PER_CLUSTER=%r out of [0, 10]; falling back to 2", val)
+        if val < 0 or val > 20:
+            logger.warning("DAY_MAX_CONSECUTIVE_SL=%r out of [0, 20]; falling back to 2", val)
             return 2
         return val
+
+    @classmethod
+    def get_symbol_exit_cooldown_seconds(cls) -> int:
+        """Return validated same-symbol DAY re-entry cooldown seconds after SL/Chandelier exit (0 disables)."""
+        raw = getattr(cls, "SYMBOL_EXIT_COOLDOWN_SECONDS", 3600)
+        if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+            logger.warning("Invalid SYMBOL_EXIT_COOLDOWN_SECONDS=%r; falling back to 3600", raw)
+            return 3600
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid SYMBOL_EXIT_COOLDOWN_SECONDS=%r; falling back to 3600", raw)
+            return 3600
+        if val < 0 or val > 86400:
+            logger.warning("SYMBOL_EXIT_COOLDOWN_SECONDS=%r out of [0, 86400]; falling back to 3600", val)
+            return 3600
+        return val
+
+    @classmethod
+    def get_day_reject_wide_atr_sl(cls) -> bool:
+        """Return whether DAY BUY orders reject when natural 1.5*ATR exceeds DAY_MODE_MAX_SL_PCT."""
+        raw = getattr(cls, "DAY_REJECT_WIDE_ATR_SL", True)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if norm in ("true", "1", "yes"):
+                return True
+            if norm in ("false", "0", "no"):
+                return False
+        logger.warning("Invalid DAY_REJECT_WIDE_ATR_SL=%r; falling back to True", raw)
+        return True
+
+    @classmethod
+    def get_rule1_include_fees(cls) -> bool:
+        """Return whether COMBINED_RISK_CAP adds estimated round-trip fee to new DAY BUY risk."""
+        raw = getattr(cls, "RULE1_INCLUDE_FEES", True)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if norm in ("true", "1", "yes"):
+                return True
+            if norm in ("false", "0", "no"):
+                return False
+        logger.warning("Invalid RULE1_INCLUDE_FEES=%r; falling back to True", raw)
+        return True
 
     @classmethod
     def get_day_sector_sl_cooldown_seconds(cls) -> int:

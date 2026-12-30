@@ -436,6 +436,13 @@ def _extract_position_prices(pos: Optional[Dict[str, Any]]) -> tuple[float, floa
     return live_price, cost_price, nominal_price
 
 
+def _normalize_us_symbol(symbol: Optional[str]) -> str:
+    s = str(symbol or "").strip().upper()
+    if not s:
+        return ""
+    return s if "." in s else f"US.{s}"
+
+
 def _assess_position_sellability(
     pos: Optional[Dict[str, Any]],
     exit_side: str = "SELL",
@@ -731,14 +738,14 @@ class AgentPipeline:
                     position_side TEXT NOT NULL,
                     high_water_mark REAL,
                     low_water_mark REAL,
-                    phase TEXT NOT NULL DEFAULT 'POST_TP1',
+                    phase TEXT NOT NULL DEFAULT 'PRE_TP1',
                     position_episode_id TEXT,
                     updated_at TEXT NOT NULL
                 )
             """)
             wm_cols = [r["name"] for r in conn.execute("PRAGMA table_info(exit_sentinel_watermarks)").fetchall()]
             if "phase" not in wm_cols:
-                conn.execute("ALTER TABLE exit_sentinel_watermarks ADD COLUMN phase TEXT NOT NULL DEFAULT 'POST_TP1'")
+                conn.execute("ALTER TABLE exit_sentinel_watermarks ADD COLUMN phase TEXT NOT NULL DEFAULT 'PRE_TP1'")
             if "position_episode_id" not in wm_cols:
                 conn.execute("ALTER TABLE exit_sentinel_watermarks ADD COLUMN position_episode_id TEXT")
 
@@ -2950,6 +2957,167 @@ class AgentPipeline:
             "existing_symbol_risk": round(held_risk + pending_buy_risk, 2),
         }
 
+    def _compute_today_day_risk_stats(self, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+        """
+        Compute today's NY-date realized net P&L (FIFO, including actual/estimated fees)
+        and consecutive trailing EXIT_SENTINEL_STOP_LOSS count from paper_orders.
+        Naive created_at timestamps are treated as NY_TZ (matching _order_sort_key).
+        Returns {"ok": False, "error": ...} on sqlite3.Error so callers fail closed.
+        """
+        ref_utc = now_utc or datetime.now(timezone.utc)
+        if ref_utc.tzinfo is None:
+            ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+        today_ny_str = ref_utc.astimezone(NY_TZ).strftime("%Y-%m-%d")
+
+        def _order_fee(row: sqlite3.Row, *, is_partial: bool = False, px: float = 0.0, qty: float = 0.0, side: str = "BUY") -> float:
+            raw_actual = row["actual_fee"]
+            if raw_actual is not None and not isinstance(raw_actual, bool) and not (isinstance(raw_actual, str) and not raw_actual.strip()):
+                try:
+                    val = float(raw_actual)
+                    if math.isfinite(val) and val >= 0.0:
+                        return val
+                except (TypeError, ValueError):
+                    pass
+            if is_partial and px > 0.0 and qty > 0.0:
+                recomputed = compute_order_estimated_fee(px, int(round(qty)), side=side)
+                if recomputed is not None and math.isfinite(recomputed) and recomputed >= 0.0:
+                    return float(recomputed)
+            raw_est = row["estimated_fee"]
+            if raw_est is not None and not isinstance(raw_est, bool) and not (isinstance(raw_est, str) and not raw_est.strip()):
+                try:
+                    val = float(raw_est)
+                    if math.isfinite(val) and val >= 0.0:
+                        return val
+                except (TypeError, ValueError):
+                    pass
+            return 0.0
+
+        def _order_ny_date(raw_ts: Any) -> Optional[str]:
+            ts = str(raw_ts or "").strip()
+            if not ts:
+                return None
+            try:
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=NY_TZ)
+                return dt.astimezone(NY_TZ).strftime("%Y-%m-%d")
+            except (TypeError, ValueError):
+                return None
+
+        try:
+            with self._get_connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, symbol, order_side, quantity, dealt_qty, entry_price,
+                           dealt_avg_price, status, source, actual_fee, estimated_fee,
+                           position_episode_id, created_at
+                    FROM paper_orders
+                    WHERE UPPER(TRIM(status)) = 'FILLED'
+                       OR COALESCE(dealt_qty, 0) > 0
+                    """
+                ).fetchall()
+        except sqlite3.Error as exc:
+            logger.warning("Failed to compute today DAY risk stats: %s", exc)
+            return {"ok": False, "error": str(exc), "today_net_pnl": 0.0, "consecutive_sl": 0}
+
+        ordered_rows = sorted(rows, key=self._order_sort_key)
+        lots_by_sym: Dict[str, List[List[float]]] = {}
+        today_net_pnl = 0.0
+        consecutive_sl = 0
+        seen_sl_episodes: set = set()
+
+        for row in ordered_rows:
+            sym = _normalize_us_symbol(row["symbol"])
+            if not sym:
+                continue
+            side = str(row["order_side"] or "").strip().upper()
+            raw_dealt = row["dealt_qty"]
+            dealt_q = 0.0
+            if raw_dealt is not None and not isinstance(raw_dealt, bool):
+                try:
+                    _dq = float(raw_dealt)
+                    if math.isfinite(_dq) and _dq > 0.0:
+                        dealt_q = _dq
+                except (TypeError, ValueError):
+                    dealt_q = 0.0
+            raw_ord_q = row["quantity"]
+            ord_q = 0.0
+            if raw_ord_q is not None and not isinstance(raw_ord_q, bool):
+                try:
+                    _oq = float(raw_ord_q)
+                    if math.isfinite(_oq) and _oq > 0.0:
+                        ord_q = _oq
+                except (TypeError, ValueError):
+                    ord_q = 0.0
+            qty = dealt_q if dealt_q > 0.0 else ord_q
+            if not math.isfinite(qty) or qty <= 0.0:
+                continue
+
+            raw_px = row["dealt_avg_price"]
+            px = 0.0
+            if raw_px is not None and not isinstance(raw_px, bool):
+                try:
+                    cand_px = float(raw_px)
+                    if math.isfinite(cand_px) and cand_px > 0.0:
+                        px = cand_px
+                except (TypeError, ValueError):
+                    px = 0.0
+            if px <= 0.0:
+                raw_ep = row["entry_price"]
+                if raw_ep is not None and not isinstance(raw_ep, bool):
+                    try:
+                        cand_px = float(raw_ep)
+                        if math.isfinite(cand_px) and cand_px > 0.0:
+                            px = cand_px
+                    except (TypeError, ValueError):
+                        px = 0.0
+            if px <= 0.0:
+                continue
+
+            is_partial = bool(0.0 < dealt_q < ord_q and ord_q > 0.0)
+            fee_total = _order_fee(row, is_partial=is_partial, px=px, qty=qty, side=side)
+            fee_per_sh = fee_total / qty if qty > 0.0 else 0.0
+            if side == "BUY":
+                lots_by_sym.setdefault(sym, []).append([qty, px, fee_per_sh])
+            elif side == "SELL":
+                lots = lots_by_sym.setdefault(sym, [])
+                rem = qty
+                gross = 0.0
+                entry_fee_alloc = 0.0
+                matched_qty = 0.0
+                while rem > 1e-9 and lots:
+                    lot = lots[0]
+                    take = min(rem, lot[0])
+                    gross += (px - lot[1]) * take
+                    entry_fee_alloc += lot[2] * take
+                    matched_qty += take
+                    lot[0] -= take
+                    rem -= take
+                    if lot[0] <= 1e-9:
+                        lots.pop(0)
+                if _order_ny_date(row["created_at"]) == today_ny_str:
+                    # Always count full exit fee on today's SELL (including unmatched/excess qty)
+                    order_net_pnl = gross - entry_fee_alloc - fee_total
+                    today_net_pnl += order_net_pnl
+                    src = str(row["source"] or "").strip().upper()
+                    ep_id = str(row["position_episode_id"] or "").strip() or None
+                    if src == "EXIT_SENTINEL_STOP_LOSS":
+                        if ep_id is not None:
+                            if ep_id not in seen_sl_episodes:
+                                seen_sl_episodes.add(ep_id)
+                                consecutive_sl += 1
+                        else:
+                            consecutive_sl += 1
+                    elif matched_qty > 0.0 and order_net_pnl > 0.0 and src != "EXIT_SENTINEL_TP1":
+                        consecutive_sl = 0
+
+        return {
+            "ok": True,
+            "trade_date": today_ny_str,
+            "today_net_pnl": round(today_net_pnl, 2),
+            "consecutive_sl": consecutive_sl,
+        }
+
     def check_post_exit_cooldown(
         self,
         symbol: str,
@@ -4847,7 +5015,10 @@ class AgentPipeline:
 
         # 2) Combined scale-in exposure, max concurrent positions & risk check (auto-adjusted by total ceiling)
         max_rule1_pct = BridgeConfig.get_max_single_trade_risk_pct()
-        _is_day_cluster_check = str(mode or "").strip().upper() == "DAY"
+        _mode_clean_pre = str(mode or "").strip().upper()
+        _order_mode_clean_pre = str(order_req_obj.trading_mode or "").strip().upper()
+        _db_mode_clean_pre = str(BridgeConfig.get_trading_mode() or "").strip().upper()
+        _is_day_cluster_check = "DAY" in (_db_mode_clean_pre, _mode_clean_pre, _order_mode_clean_pre)
         _pre_resolved_cluster_keys: Dict[str, set] = {}
         if _is_day_cluster_check:
             _pre_max_cluster = BridgeConfig.get_day_max_positions_per_cluster()
@@ -4867,7 +5038,8 @@ class AgentPipeline:
                             _pre_open_syms = _pre_conn.execute(
                                 """
                                 SELECT UPPER(TRIM(symbol)) AS sym FROM paper_orders
-                                WHERE status = 'FILLED' AND order_side = 'BUY'
+                                WHERE (UPPER(TRIM(status)) = 'FILLED' OR COALESCE(dealt_qty, 0) > 0)
+                                  AND order_side = 'BUY'
                                 GROUP BY UPPER(TRIM(symbol))
                                 ORDER BY MAX(id) DESC LIMIT 20
                                 """
@@ -4883,7 +5055,8 @@ class AgentPipeline:
                             _pre_sl_syms = _pre_conn.execute(
                                 """
                                 SELECT UPPER(TRIM(symbol)) AS sym FROM paper_orders
-                                WHERE status = 'FILLED' AND order_side = 'SELL'
+                                WHERE (UPPER(TRIM(status)) = 'FILLED' OR COALESCE(dealt_qty, 0) > 0)
+                                  AND order_side = 'SELL'
                                   AND source = 'EXIT_SENTINEL_STOP_LOSS'
                                 GROUP BY UPPER(TRIM(symbol))
                                 ORDER BY MAX(id) DESC LIMIT 50
@@ -4972,10 +5145,10 @@ class AgentPipeline:
                 existing_val = round(pending_val + broker_held_val, 2)
 
             if _is_day_cluster_check:
+                norm_bare_sym = norm_symbol[3:] if norm_symbol.startswith("US.") else norm_symbol
                 max_per_cluster = BridgeConfig.get_day_max_positions_per_cluster()
                 sector_sl_cooldown_s = BridgeConfig.get_day_sector_sl_cooldown_seconds()
                 if max_per_cluster > 0 or sector_sl_cooldown_s > 0:
-                    norm_bare_sym = norm_symbol[3:] if norm_symbol.startswith("US.") else norm_symbol
                     if norm_bare_sym not in _pre_resolved_cluster_keys:
                         _pre_resolved_cluster_keys[norm_bare_sym] = self._resolve_symbol_cluster_keys(
                             symbol,
@@ -5009,14 +5182,15 @@ class AgentPipeline:
                                     sl_rows = conn.execute(
                                         """
                                         SELECT symbol, created_at FROM paper_orders
-                                        WHERE status = 'FILLED' AND order_side = 'SELL'
+                                        WHERE (UPPER(TRIM(status)) = 'FILLED' OR COALESCE(dealt_qty, 0) > 0)
+                                          AND order_side = 'SELL'
                                           AND source = 'EXIT_SENTINEL_STOP_LOSS'
                                         ORDER BY id DESC LIMIT 50
                                         """
                                     ).fetchall()
                             except sqlite3.Error as sl_err:
                                 logger.warning("SECTOR_SL_COOLDOWN query failed for %s: %s", symbol, sl_err)
-                                sl_rows = []
+                                return _reject_guardrail(f"SECTOR_SL_COOLDOWN_UNAVAILABLE: {sl_err}")
                             now_dt = datetime.now(timezone.utc)
                             for sl_row in sl_rows:
                                 sl_sym = str(sl_row["symbol"] or "").strip().upper()
@@ -5026,7 +5200,7 @@ class AgentPipeline:
                                 try:
                                     sl_dt = datetime.fromisoformat(str(sl_ts).replace("Z", "+00:00"))
                                     if sl_dt.tzinfo is None:
-                                        sl_dt = sl_dt.replace(tzinfo=timezone.utc)
+                                        sl_dt = sl_dt.replace(tzinfo=NY_TZ)
                                     sl_age = (now_dt - sl_dt.astimezone(timezone.utc)).total_seconds()
                                 except (ValueError, TypeError) as ts_err:
                                     logger.warning("Invalid SL created_at=%r for %s: %s", sl_ts, sl_sym, ts_err)
@@ -5050,6 +5224,78 @@ class AgentPipeline:
                                         f"SECTOR_SL_COOLDOWN: {sl_sym} hit SL {sl_age:.0f}s ago "
                                         f"(< {sector_sl_cooldown_s}s) in cluster {shared_keys}."
                                     )
+
+                # DAY net daily loss cap & consecutive stop-loss circuit breaker (fail-closed on DB error)
+                max_daily_net_loss_pct = BridgeConfig.get_day_max_daily_net_loss_pct()
+                max_consec_sl = BridgeConfig.get_day_max_consecutive_sl()
+                if max_daily_net_loss_pct > 0.0 or max_consec_sl > 0:
+                    risk_stats = self._compute_today_day_risk_stats(now_utc=datetime.now(timezone.utc))
+                    if not risk_stats.get("ok"):
+                        return _reject_guardrail(
+                            f"DAY_RISK_STATS_UNAVAILABLE: {risk_stats.get('error') or 'database error'}"
+                        )
+                    today_net_pnl = float(risk_stats.get("today_net_pnl", 0.0))
+                    consec_sl = int(risk_stats.get("consecutive_sl", 0))
+                    if max_daily_net_loss_pct > 0.0:
+                        loss_cap_usd = round(effective_equity * (max_daily_net_loss_pct / 100.0), 2)
+                        if today_net_pnl <= -loss_cap_usd:
+                            return _reject_guardrail(
+                                f"DAILY_NET_LOSS_CAP: today net realized P&L ${today_net_pnl:.2f} "
+                                f"breached -{max_daily_net_loss_pct:.2f}% cap (-${loss_cap_usd:.2f})."
+                            )
+                    if max_consec_sl > 0 and consec_sl >= max_consec_sl:
+                        return _reject_guardrail(
+                            f"CONSECUTIVE_SL_CIRCUIT_BREAKER: {consec_sl} consecutive "
+                            f"EXIT_SENTINEL_STOP_LOSS exit(s) today (max {max_consec_sl})."
+                        )
+
+                # Same-symbol re-entry cooldown after SL or Chandelier trailing exit (DAY only)
+                sym_cd_s = BridgeConfig.get_symbol_exit_cooldown_seconds()
+                if sym_cd_s > 0:
+                    try:
+                        with self._get_connection() as conn:
+                            sym_exits = conn.execute(
+                                """
+                                SELECT symbol, source, created_at FROM paper_orders
+                                WHERE (UPPER(TRIM(status)) = 'FILLED' OR COALESCE(dealt_qty, 0) > 0)
+                                  AND order_side = 'SELL'
+                                  AND UPPER(TRIM(symbol)) IN (?, ?)
+                                  AND source IN ('EXIT_SENTINEL_STOP_LOSS', 'EXIT_SENTINEL_CHANDELIER_TRAILING')
+                                ORDER BY id DESC LIMIT 20
+                                """,
+                                (norm_bare_sym, f"US.{norm_bare_sym}"),
+                            ).fetchall()
+                    except sqlite3.Error as sym_cd_err:
+                        logger.warning("SYMBOL_EXIT_COOLDOWN query failed for %s: %s", symbol, sym_cd_err)
+                        return _reject_guardrail(f"SYMBOL_EXIT_COOLDOWN_UNAVAILABLE: {sym_cd_err}")
+                    now_cd_dt = datetime.now(timezone.utc)
+                    for ex_row in sym_exits:
+                        ex_sym = str(ex_row["symbol"] or "").strip().upper()
+                        ex_bare = ex_sym[3:] if ex_sym.startswith("US.") else ex_sym
+                        if ex_bare != norm_bare_sym:
+                            continue
+                        ex_ts = ex_row["created_at"]
+                        if not ex_ts:
+                            continue
+                        try:
+                            ex_dt = datetime.fromisoformat(str(ex_ts).replace("Z", "+00:00"))
+                            if ex_dt.tzinfo is None:
+                                ex_dt = ex_dt.replace(tzinfo=NY_TZ)
+                            ex_age = (now_cd_dt - ex_dt.astimezone(timezone.utc)).total_seconds()
+                        except (ValueError, TypeError) as ts_err:
+                            logger.warning("Invalid exit created_at=%r for %s: %s", ex_ts, ex_sym, ts_err)
+                            continue
+                        if ex_age < 0.0:
+                            logger.warning(
+                                "Negative exit age %.1fs for %s (clock skew/future created_at=%r); skipping SYMBOL_EXIT_COOLDOWN.",
+                                ex_age, ex_sym, ex_ts,
+                            )
+                            continue
+                        if ex_age < sym_cd_s:
+                            return _reject_guardrail(
+                                f"SYMBOL_EXIT_COOLDOWN: {ex_sym} exited via {ex_row['source']} "
+                                f"{ex_age:.0f}s ago (< {sym_cd_s}s)."
+                            )
             if held_pos_qty > 0 and (
                 held_risk_from_exposure <= 0.0
                 or broker_held_val > held_val_from_exposure
@@ -5084,8 +5330,13 @@ class AgentPipeline:
                 )
             new_notional = round(order_req_obj.entry_price * order_req_obj.quantity, 2)
             new_risk = round(max(0.0, order_req_obj.entry_price - order_req_obj.stop_loss_price) * order_req_obj.quantity, 2)
+            est_rt_fee = 0.0
+            if _is_day_cluster_check and BridgeConfig.get_rule1_include_fees():
+                _buy_fee = compute_order_estimated_fee(order_req_obj.entry_price, order_req_obj.quantity, side="BUY") or 0.0
+                _sell_fee = compute_order_estimated_fee(order_req_obj.entry_price, order_req_obj.quantity, side="SELL") or 0.0
+                est_rt_fee = round(float(_buy_fee) + float(_sell_fee), 2)
             combined_notional = round(existing_val + new_notional, 2)
-            combined_risk = round(existing_risk + new_risk, 2)
+            combined_risk = round(existing_risk + new_risk + est_rt_fee, 2)
             max_notional_cap = round(effective_equity * max_pos_pct, 2)
             max_risk_cap = round(effective_equity * max_rule1_pct, 2)
             if combined_notional > max_notional_cap:
@@ -5094,8 +5345,9 @@ class AgentPipeline:
                 )
             if combined_risk > max_risk_cap:
                 risk_pct_label = f"{max_rule1_pct * 100.0:.2f}".rstrip("0").rstrip(".")
+                fee_note = f" (incl. est. RT fee ${est_rt_fee:.2f})" if est_rt_fee > 0.0 else ""
                 return _reject_guardrail(
-                    f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f} exceeds {risk_pct_label}% cap (${max_risk_cap:.2f})."
+                    f"COMBINED_RISK_CAP: Combined risk ${combined_risk:.2f}{fee_note} exceeds {risk_pct_label}% cap (${max_risk_cap:.2f})."
                 )
 
             # 2b) DAY-mode max stop-loss % cap & mode-spoofing guard (fail-closed if DB is DAY)
@@ -5116,6 +5368,33 @@ class AgentPipeline:
                         f"DAY_MODE_MAX_SL_CAP: Stop-loss distance {dist_label} "
                         f"exceeds DAY cap {day_max_sl_pct * 100.0:.2f}%."
                     )
+                if BridgeConfig.get_day_reject_wide_atr_sl():
+                    _atr_candidates: List[Any] = []
+                    if isinstance(tariq_analysis, dict):
+                        _inds = tariq_analysis.get("indicators") if isinstance(tariq_analysis.get("indicators"), dict) else {}
+                        _atr_candidates.extend([_inds.get("atr_14"), tariq_analysis.get("atr_14")])
+                    _c_inds = candidate.get("indicators") if isinstance(candidate.get("indicators"), dict) else {}
+                    _atr_candidates.extend([candidate.get("atr_14"), _c_inds.get("atr_14")])
+                    atr_val = 0.0
+                    for _raw_a in _atr_candidates:
+                        if _raw_a is None or isinstance(_raw_a, bool) or (isinstance(_raw_a, str) and not _raw_a.strip()):
+                            continue
+                        try:
+                            _cand_a = float(_raw_a)
+                        except (TypeError, ValueError):
+                            continue
+                        if math.isfinite(_cand_a) and _cand_a > 0.0:
+                            atr_val = _cand_a
+                            break
+                    if atr_val > 0.0 and order_req_obj.entry_price > 0.0:
+                        sl_atr_mult = BridgeConfig._validated_positive_float("SL_ATR_MULTIPLIER", 1.5, 10.0)
+                        nat_sl_pct = (sl_atr_mult * atr_val) / order_req_obj.entry_price
+                        if nat_sl_pct > day_max_sl_pct + 1e-9:
+                            return _reject_guardrail(
+                                f"DAY_NATURAL_ATR_SL_CAP: {sl_atr_mult:g}*ATR ({atr_val:.4f}) is {nat_sl_pct * 100.0:.2f}% "
+                                f"of entry ${order_req_obj.entry_price:.2f} (> DAY cap {day_max_sl_pct * 100.0:.2f}%); "
+                                "refusing forced tight stop-loss."
+                            )
 
             # 3) Moomoo fee-drag & minimum notional gate
             fee_gate = MoomooFeeModel.evaluate_fee_drag_gate(
@@ -5801,6 +6080,8 @@ class AgentPipeline:
                                     "UPDATE simulation_cycles SET orders_placed = orders_placed + 1 WHERE cycle_id = ?",
                                     (cycle_id,),
                                 )
+                            elif exit_res.get("skip_code") == "SENTINEL_EXIT_IN_FLIGHT":
+                                final_decision = "SKIPPED_SENTINEL_EXIT_IN_FLIGHT"
                             elif exit_res.get("skipped") or exit_res.get("retry_next_cycle"):
                                 final_decision = "AGENT_EARLY_EXIT_RETRY_DEFERRED"
                             else:
@@ -6257,6 +6538,70 @@ class AgentPipeline:
             matching_pos, exit_side=exit_side, client=client
         )
         if not allowed:
+            if can_sell_qty is not None and can_sell_qty <= 0:
+                norm_ex_sym = _normalize_us_symbol(symbol)
+                bare_ex_sym = norm_ex_sym[3:] if norm_ex_sym.startswith("US.") else norm_ex_sym
+                in_flight_match = None
+                try:
+                    with self._get_connection() as conn:
+                        ex_candidates = conn.execute(
+                            """
+                            SELECT order_id, symbol, status, source, created_at
+                            FROM paper_orders
+                            WHERE order_side = ?
+                              AND UPPER(TRIM(symbol)) IN (?, ?)
+                              AND source LIKE 'EXIT_SENTINEL%'
+                            ORDER BY id DESC LIMIT 20
+                            """,
+                            (exit_side, bare_ex_sym, f"US.{bare_ex_sym}"),
+                        ).fetchall()
+                    now_if_dt = datetime.now(timezone.utc)
+                    for ex_cand in ex_candidates:
+                        if _normalize_us_symbol(ex_cand["symbol"]) != norm_ex_sym:
+                            continue
+                        ex_status = str(ex_cand["status"] or "").strip().upper()
+                        if ex_status in ("CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILED"):
+                            continue
+                        ex_ts = ex_cand["created_at"]
+                        if not ex_ts:
+                            continue
+                        try:
+                            ex_dt = datetime.fromisoformat(str(ex_ts).replace("Z", "+00:00"))
+                            if ex_dt.tzinfo is None:
+                                ex_dt = ex_dt.replace(tzinfo=NY_TZ)
+                            ex_age = (now_if_dt - ex_dt.astimezone(timezone.utc)).total_seconds()
+                        except (ValueError, TypeError):
+                            continue
+                        if ex_age < 0.0:
+                            logger.warning(
+                                "[AgentPipeline] Negative sentinel exit age %.1fs for %s (clock skew/future created_at=%r); skipping in-flight match.",
+                                ex_age, symbol, ex_ts,
+                            )
+                            continue
+                        if ex_status in ("SUBMITTED", "PENDING"):
+                            if ex_age <= 3600.0:
+                                in_flight_match = ex_cand
+                                break
+                            continue
+                        if ex_age <= 120.0:
+                            in_flight_match = ex_cand
+                            break
+                except sqlite3.Error as if_err:
+                    logger.warning("In-flight sentinel exit check failed for %s: %s", symbol, if_err)
+                if in_flight_match is not None:
+                    logger.info(
+                        "[AgentPipeline] Skipping exit %s for %s: sentinel exit %s (%s) already in flight.",
+                        reason, symbol, in_flight_match["order_id"], in_flight_match["source"],
+                    )
+                    return {
+                        "success": False,
+                        "skipped": True,
+                        "skip_code": "SENTINEL_EXIT_IN_FLIGHT",
+                        "symbol": symbol,
+                        "reason": reason,
+                        "status": "SKIPPED",
+                        "message": f"Exit skipped for {symbol}: sentinel exit {in_flight_match['order_id']} ({in_flight_match['source']}) already in flight.",
+                    }
             logger.warning(
                 "[AgentPipeline] Rejecting exit %s for %s (%s): %s",
                 reason, symbol, exit_side, skip_reason,
@@ -6694,7 +7039,7 @@ class AgentPipeline:
                 str(row["symbol"]),
                 str(row["position_side"]),
                 norm_mode,
-                str(row["phase"] or "POST_TP1").strip().upper(),
+                str(row["phase"] or "PRE_TP1").strip().upper(),
                 hwm,
                 lwm,
                 self._coerce_optional_positive_float(entry_price),
@@ -6798,7 +7143,7 @@ class AgentPipeline:
         symbol: str,
         is_short: bool,
         current_price: float,
-        phase: str = "POST_TP1",
+        phase: str = "PRE_TP1",
         *,
         trading_mode: Optional[str] = None,
         entry_price: Optional[float] = None,
@@ -6858,7 +7203,7 @@ class AgentPipeline:
                 (symbol,),
             ).fetchone()
             same_side = bool(row and row["position_side"] == side)
-            prev_phase = str(row["phase"] or "POST_TP1").strip().upper() if row else None
+            prev_phase = str(row["phase"] or "PRE_TP1").strip().upper() if row else None
             prev_ep = str(row["position_episode_id"] or "").strip() or None if row else None
             episode_changed = bool(prev_ep != norm_ep and (prev_ep is not None or norm_ep is not None))
             if same_side and not episode_changed and prev_phase == norm_phase:
