@@ -546,4 +546,53 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   assert.equal(sel.canCompare, false);
 }
 
+// 11. Default include_news = true and past-only NY date validation (BVA & DST)
+{
+  const { maxPastTradeDate, nyTodayStr, shiftIsoDateDays } = await import('./src/utils/backtestHelpers.js');
+  const fixedNow = new Date('2026-12-30T15:00:00Z'); // 10:00 NY on 2026-12-30
+  assert.equal(nyTodayStr(fixedNow), '2026-12-30');
+  assert.equal(maxPastTradeDate(fixedNow), '2026-12-29');
+
+  // DST spring-forward boundary in NY (2026-03-08 06:00Z = 01:00 EST -> 2026-03-09 06:00Z = 02:00 EDT)
+  assert.equal(maxPastTradeDate(new Date('2026-03-09T06:00:00Z')), '2026-03-08');
+  assert.equal(shiftIsoDateDays('2026-03-08', -7), '2026-03-01');
+  // DST fall-back boundary in NY (2026-11-02 06:00Z = 01:00 EST)
+  assert.equal(maxPastTradeDate(new Date('2026-11-02T06:00:00Z')), '2026-11-01');
+  assert.equal(shiftIsoDateDays('2026-11-01', -7), '2026-10-25');
+
+  const baseForm = {
+    from_date: '2026-12-22',
+    to_date: '2026-12-29', // exact yesterday NY -> allowed
+    sl_pct: '0.02',
+    tp_pct: '0.04',
+  };
+  const omittedNews = buildBacktestPayload(baseForm, { now: fixedNow });
+  assert.equal(omittedNews.error, null);
+  assert.equal(omittedNews.payload.include_news, true);
+
+  const nullNews = buildBacktestPayload({ ...baseForm, include_news: null }, { now: fixedNow });
+  assert.equal(nullNews.error, null);
+  assert.equal(nullNews.payload.include_news, true);
+
+  const explicitFalse = buildBacktestPayload({ ...baseForm, include_news: false }, { now: fixedNow });
+  assert.equal(explicitFalse.error, null);
+  assert.equal(explicitFalse.payload.include_news, false);
+
+  const explicitTrue = buildBacktestPayload({ ...baseForm, include_news: true }, { now: fixedNow });
+  assert.equal(explicitTrue.error, null);
+  assert.equal(explicitTrue.payload.include_news, true);
+
+  // Today NY and future NY must be rejected
+  for (const badDates of [
+    { from_date: '2026-12-22', to_date: '2026-12-30' },
+    { from_date: '2026-12-30', to_date: '2026-12-30' },
+    { from_date: '2026-12-22', to_date: '2026-12-31' },
+    { from_date: '2026-12-31', to_date: '2027-01-02' },
+  ]) {
+    const res = buildBacktestPayload({ ...baseForm, ...badDates }, { now: fixedNow });
+    assert.equal(res.payload, null, `expected rejection for ${JSON.stringify(badDates)}`);
+    assert.match(res.error, /past NY dates/i);
+  }
+}
+
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');

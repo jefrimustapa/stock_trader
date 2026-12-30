@@ -989,7 +989,7 @@ def run_full_system_backtest(
     screener_db_path: Optional[Path | str] = None,
     data_provider: str = "moomoo_subscribed",
     decision_engine: str = "rule_based",
-    include_news: bool = False,
+    include_news: bool = True,
     symbols: Optional[List[str]] = None,
     news_fetcher: Optional[Callable[[str, str, str, datetime], Tuple[List[Dict[str, Any]], int]]] = None,
     llm_caller: Optional[Callable[..., Dict[str, Any]]] = None,

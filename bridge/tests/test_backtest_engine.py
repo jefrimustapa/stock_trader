@@ -233,6 +233,21 @@ class TestBacktestEngine(unittest.TestCase):
         with self.assertRaises(ValueError):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", entry_start="14:45:00", entry_cutoff="14:45:00")
 
+        # Past-only NY date boundary validation (dynamic so tests never drift)
+        from datetime import datetime, timedelta
+        from bridge.src.backtest_engine import NY_TZ
+        today_ny = datetime.now(NY_TZ).date()
+        yesterday_ny = (today_ny - timedelta(days=1)).isoformat()
+        tomorrow_ny = (today_ny + timedelta(days=1)).isoformat()
+        cfg_yesterday = BacktestConfig(from_date=yesterday_ny, to_date=yesterday_ny)
+        self.assertEqual(cfg_yesterday.to_date, yesterday_ny)
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date=yesterday_ny, to_date=today_ny.isoformat())
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date=today_ny.isoformat(), to_date=today_ny.isoformat())
+        with self.assertRaises(ValueError):
+            BacktestConfig(from_date=yesterday_ny, to_date=tomorrow_ny)
+
     def test_candidate_dynamic_sizing_rule1_zero_qty_filtered(self) -> None:
         from bridge.src.backtest_engine import _check_entry_eligibility, _load_records
         with tempfile.TemporaryDirectory() as tmp:

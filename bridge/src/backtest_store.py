@@ -73,7 +73,7 @@ def _serialize_config(
     engine_mode: str = "replay",
     data_provider: str = "moomoo_subscribed",
     decision_engine: str = "rule_based",
-    include_news: bool = False,
+    include_news: bool = True,
     symbols: Optional[List[str]] = None,
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
@@ -325,7 +325,7 @@ class BacktestRunStore:
         engine_mode: str = "replay",
         data_provider: str = "moomoo_subscribed",
         decision_engine: str = "rule_based",
-        include_news: bool = False,
+        include_news: bool = True,
         symbols: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         if engine_mode not in ("replay", "full_system"):
@@ -445,7 +445,7 @@ class BacktestRunStore:
         engine_mode: str = "replay",
         data_provider: str = "moomoo_subscribed",
         decision_engine: str = "rule_based",
-        include_news: bool = False,
+        include_news: bool = True,
         symbols: Optional[List[str]] = None,
     ) -> None:
         started_at = datetime.now(timezone.utc).isoformat()

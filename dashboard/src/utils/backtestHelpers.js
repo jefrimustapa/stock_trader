@@ -21,10 +21,44 @@ function parseIsoDateUtcMs(dateStr) {
 }
 
 /**
+ * Formats a Date object as YYYY-MM-DD in America/New_York timezone.
+ */
+export function nyTodayStr(now = new Date()) {
+  const dateObj = now instanceof Date ? now : new Date(now);
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(dateObj);
+  } catch {
+    return dateObj.toISOString().slice(0, 10);
+  }
+}
+
+/**
+ * Shifts a valid YYYY-MM-DD date string by deltaDays using UTC calendar math (DST-safe).
+ */
+export function shiftIsoDateDays(isoDate, deltaDays) {
+  const ms = parseIsoDateUtcMs(isoDate);
+  if (ms === null || !Number.isFinite(deltaDays)) return null;
+  const shifted = new Date(ms + Math.trunc(deltaDays) * 86400000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+/**
+ * Returns yesterday's date in America/New_York (YYYY-MM-DD), the latest allowed past trade date.
+ */
+export function maxPastTradeDate(now = new Date()) {
+  return shiftIsoDateDays(nyTodayStr(now), -1);
+}
+
+/**
  * Validates form values and builds a strict payload for POST /api/backtest/run.
  * Returns `{ payload, error }`.
  */
-export function buildBacktestPayload(form = {}) {
+export function buildBacktestPayload(form = {}, { now } = {}) {
   const fromDate = String(form.from_date || '').trim();
   const toDate = String(form.to_date || '').trim();
   const fromMs = parseIsoDateUtcMs(fromDate);
@@ -35,6 +69,10 @@ export function buildBacktestPayload(form = {}) {
   }
   if (fromMs > toMs) {
     return { payload: null, error: 'Start date must be on or before end date.' };
+  }
+  const maxDate = maxPastTradeDate(now ?? new Date());
+  if (fromDate > maxDate || toDate > maxDate) {
+    return { payload: null, error: `Only past NY dates are allowed (on or before ${maxDate}).` };
   }
   const spanDays = Math.round((toMs - fromMs) / 86400000);
   if (spanDays > MAX_DATE_RANGE_DAYS) {
@@ -237,7 +275,7 @@ export function buildBacktestPayload(form = {}) {
       engine_mode: engineMode,
       data_provider: dataProvider,
       decision_engine: decisionEngine,
-      include_news: Boolean(form.include_news),
+      include_news: form.include_news === undefined || form.include_news === null ? true : Boolean(form.include_news),
       symbols,
       from_date: fromDate,
       to_date: toDate,

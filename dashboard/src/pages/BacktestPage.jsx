@@ -43,6 +43,8 @@ import { KlineDrawer } from '../components/KlineDrawer';
 import SegmentedTabs from '../components/SegmentedTabs';
 import {
   buildBacktestPayload,
+  maxPastTradeDate,
+  shiftIsoDateDays,
   computeRunComparison,
   normalizeEquityPoints,
   formatCurrency,
@@ -66,24 +68,9 @@ function safeNum(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function nyDateStr(dateObj) {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/New_York',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(dateObj);
-  } catch {
-    return dateObj.toISOString().slice(0, 10);
-  }
-}
-
 function defaultDateRange() {
-  const now = new Date();
-  const to = nyDateStr(now);
-  const fromDate = new Date(now.getTime() - 7 * 86400000);
-  const from = nyDateStr(fromDate);
+  const to = maxPastTradeDate();
+  const from = shiftIsoDateDays(to, -7);
   return { from, to };
 }
 
@@ -188,6 +175,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
   const isDark = theme.palette.mode === 'dark';
   const tokens = getMoomooTokens(theme.palette.mode);
   const initialDates = defaultDateRange();
+  const maxDate = initialDates.to;
 
   const systemDefaults = useMemo(
     () => resolveSystemStrategyDefaults({ statusData, screenerConfig, portfolioData }),
@@ -198,7 +186,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     engine_mode: 'replay',
     data_provider: 'moomoo_subscribed',
     decision_engine: 'rule_based',
-    include_news: false,
+    include_news: true,
     symbols: '',
     from_date: initialDates.from,
     to_date: initialDates.to,
@@ -982,8 +970,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
             gap: 1.5,
           }}
         >
-          <TextField size="small" type="date" label="From (NY)" InputLabelProps={{ shrink: true }} value={form.from_date} onChange={handleField('from_date')} />
-          <TextField size="small" type="date" label="To (NY)" InputLabelProps={{ shrink: true }} value={form.to_date} onChange={handleField('to_date')} />
+          <TextField size="small" type="date" label="From (NY)" InputLabelProps={{ shrink: true }} inputProps={{ max: maxDate }} value={form.from_date} onChange={handleField('from_date')} />
+          <TextField size="small" type="date" label="To (NY)" InputLabelProps={{ shrink: true }} inputProps={{ max: maxDate }} value={form.to_date} onChange={handleField('to_date')} />
           <TextField size="small" select label="Trading Mode" value={form.trading_mode} onChange={handleField('trading_mode')}>
             <MenuItem value="DAY">DAY</MenuItem>
             <MenuItem value="SWING">SWING</MenuItem>
