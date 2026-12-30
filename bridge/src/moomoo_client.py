@@ -309,7 +309,10 @@ class SubscriptionManager:
                         "error": f"Had kuota langganan OpenD penuh ({self.max_slots} slot serentak)"
                     }
 
-                ret, sub_data = ctx.subscribe([norm_sym], [subtype])
+                if norm_int != "day":
+                    ret, sub_data = ctx.subscribe([norm_sym], [subtype], extended_time=True)
+                else:
+                    ret, sub_data = ctx.subscribe([norm_sym], [subtype])
                 if ret != RET_OK:
                     err_str = str(sub_data or "")
                     is_otc = "OTC" in err_str.upper()
