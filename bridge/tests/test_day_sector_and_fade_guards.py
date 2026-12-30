@@ -132,7 +132,8 @@ class TestDaySectorAndFadeGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pipeline = _make_pipeline(tmp)
             with patch.object(BridgeConfig, "DAY_MAX_POSITIONS_PER_CLUSTER", 0), \
-                 patch.object(BridgeConfig, "DAY_SECTOR_SL_COOLDOWN_SECONDS", 0):
+                 patch.object(BridgeConfig, "DAY_SECTOR_SL_COOLDOWN_SECONDS", 0), \
+                 patch.object(BridgeConfig, "RULE1_INCLUDE_FEES", False):
                 # 3.50% pullback below VWAP -> PASS
                 self.assertEqual(self._call_buy(pipeline, entry_price=9.65, session_high=10.0, vwap=9.80)["status"], "FILLED")
                 # 3.51% pullback below VWAP -> REJECT
@@ -219,12 +220,11 @@ class TestDaySectorAndFadeGuards(unittest.TestCase):
         # Untimestamped candles must NOT compute multi-day session_high
         self.assertIsNone(compute_intraday_indicators([{"high": 99.0, "low": 98.0, "close": 98.5, "volume": 1000}])["session_high"])
 
-    def test_ac3_sector_cluster_cap_default_2_and_scale_in_allowed(self):
+    def test_ac3_sector_cluster_cap_default_1_and_scale_in_allowed(self):
         with tempfile.TemporaryDirectory() as tmp:
             mock_client = _make_mock_client(
                 positions=[
                     {"code": "US.RGTI", "qty": 10, "can_sell_qty": 10, "cost_price": 10.0, "nominal_price": 10.5},
-                    {"code": "US.QBTS", "qty": 10, "can_sell_qty": 10, "cost_price": 9.0, "nominal_price": 9.2},
                 ]
             )
             pipeline = _make_pipeline(tmp, mock_client=mock_client)
@@ -233,10 +233,11 @@ class TestDaySectorAndFadeGuards(unittest.TestCase):
             _seed_sector_cache(pipeline, "IONQ", "Semiconductors", "quantum", "IonQ, Inc.")
             _seed_sector_cache(pipeline, "USAR", "Metals & Mining", "rare_earth", "USA Rare Earth, Inc.")
 
-            # Holding RGTI + QBTS (2/2 in quantum) blocks IONQ
-            r_blk = self._call_buy(pipeline, symbol="US.IONQ", entry_price=32.5, sl=31.5, tp=34.5, qty=9, resistance_level=34.45, atr_14=0.6, session_high=33.0, vwap=32.4)
-            self.assertEqual(r_blk["status"], "REJECTED")
-            self.assertIn("SECTOR_CLUSTER_CAP", r_blk["message"])
+            # Default max=1: holding RGTI (1/1 in quantum) blocks QBTS
+            r_blk_default = self._call_buy(pipeline, symbol="US.QBTS", entry_price=9.2, sl=8.95, tp=9.7, qty=20, resistance_level=9.6, atr_14=0.2, session_high=9.3, vwap=9.15)
+            self.assertEqual(r_blk_default["status"], "REJECTED")
+            self.assertIn("SECTOR_CLUSTER_CAP", r_blk_default["message"])
+            self.assertIn("max 1", r_blk_default["message"])
 
             # Same-symbol scale-in on RGTI is NOT blocked by SECTOR_CLUSTER_CAP
             r_scale = self._call_buy(pipeline, symbol="US.RGTI", entry_price=10.5, sl=10.2, tp=11.1, qty=10, resistance_level=11.4, atr_14=0.2, session_high=10.7, vwap=10.4)
@@ -246,11 +247,10 @@ class TestDaySectorAndFadeGuards(unittest.TestCase):
             r_ok = self._call_buy(pipeline, symbol="US.USAR", entry_price=7.2, sl=7.0, tp=7.6, qty=20, resistance_level=7.6, atr_14=0.2, session_high=7.3, vwap=7.15)
             self.assertNotIn("SECTOR_CLUSTER_CAP", r_ok.get("message", ""))
 
-            # Dynamic override max=1: bare ticker 'RGTI' still self-excludes 'US.RGTI' position
-            with patch.object(BridgeConfig, "DAY_MAX_POSITIONS_PER_CLUSTER", 1):
-                r_one = self._call_buy(pipeline, symbol="US.IONQ", entry_price=32.5, sl=31.5, tp=34.5, qty=9, resistance_level=34.45, atr_14=0.6, session_high=33.0, vwap=32.4)
-                self.assertIn("SECTOR_CLUSTER_CAP", r_one["message"])
-                self.assertIn("max 1", r_one["message"])
+            # Dynamic override max=2: 1/2 quantum allows QBTS
+            with patch.object(BridgeConfig, "DAY_MAX_POSITIONS_PER_CLUSTER", 2):
+                r_two = self._call_buy(pipeline, symbol="US.QBTS", entry_price=9.2, sl=8.95, tp=9.7, qty=20, resistance_level=9.6, atr_14=0.2, session_high=9.3, vwap=9.15)
+                self.assertNotIn("SECTOR_CLUSTER_CAP", r_two.get("message", ""))
 
             # Whitespace-padded mode=' DAY ' is rejected by OrderRequest validation (cannot bypass guards)
             r_spoof = self._call_buy(pipeline, symbol="US.USAR", mode=" DAY ", entry_price=9.50, session_high=10.0, vwap=9.80, resistance_level=10.5, atr_14=0.2)
@@ -293,7 +293,7 @@ class TestDaySectorAndFadeGuards(unittest.TestCase):
             self.assertIn("INTRADAY_FADE", self._call_buy(pipeline, symbol="US.QBTS", entry_price=9.14, sl=8.93, tp=9.68, qty=30, resistance_level=9.58, atr_14=0.18, session_high=9.58, vwap=9.25)["message"])
             # Even if QBTS/IONQ reclaim VWAP, SECTOR_SL_COOLDOWN blocks them for 45m after RGTI SL
             self.assertIn("SECTOR_SL_COOLDOWN", self._call_buy(pipeline, symbol="US.IONQ", entry_price=32.49, sl=31.46, tp=34.55, qty=9, resistance_level=34.45, atr_14=0.60, session_high=33.00, vwap=32.40)["message"])
-            r_ngl = self._call_buy(pipeline, symbol="US.NGL", entry_price=16.50, sl=16.10, tp=17.40, qty=20, resistance_level=17.20, atr_14=0.30, session_high=16.65, vwap=16.40)
+            r_ngl = self._call_buy(pipeline, symbol="US.NGL", entry_price=16.50, sl=16.10, tp=17.40, qty=18, resistance_level=17.20, atr_14=0.30, session_high=16.65, vwap=16.40)
             self.assertEqual(r_ngl["status"], "FILLED")
 
     def test_ac4_sector_sl_cooldown_and_unrelated_sector_open(self):
