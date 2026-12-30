@@ -262,7 +262,12 @@ export function App() {
           />
         );
       case 'quota':
-        return <QuotaPage onNavigate={navigateTo} />;
+        return (
+          <QuotaPage
+            onNavigate={navigateTo}
+            tradingMode={statusData?.trading_mode || screenerConfig?.trading_mode || 'DAY'}
+          />
+        );
       case 'logs':
         return <LogsPage />;
       case 'docs':

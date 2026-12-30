@@ -69,7 +69,7 @@ const SORT_OPTIONS = [
   { value: 'watchlist:asc', label: 'Removed First' },
 ];
 
-export function QuotaPage({ initialQuotaData = null, onNavigate = null }) {
+export function QuotaPage({ initialQuotaData = null, onNavigate = null, tradingMode = 'DAY' }) {
   const theme = useTheme();
   const tokens = getMoomooTokens(theme.palette.mode);
 
@@ -1359,6 +1359,7 @@ export function QuotaPage({ initialQuotaData = null, onNavigate = null }) {
           open={Boolean(chartStock)}
           onClose={() => setChartStock(null)}
           stock={chartStock}
+          tradingMode={tradingMode}
         />
       )}
     </Box>

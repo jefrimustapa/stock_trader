@@ -1940,6 +1940,99 @@ app.get('/api/agents/activity', authenticateDashboard, async (req, res) => {
     }
 });
 
+// Canonical company info proxy cache (60s TTL, bounded size)
+const companyInfoCacheMap = new Map();
+const COMPANY_INFO_CACHE_TTL_MS = 60 * 1000;
+const COMPANY_INFO_CACHE_MAX_ENTRIES = 500;
+
+function normalizeCanonicalUsSymbol(rawSymbol) {
+    if (!rawSymbol || typeof rawSymbol !== 'string') return '';
+    const upper = rawSymbol.trim().toUpperCase();
+    const clean = upper.startsWith('US.') ? upper.slice(3) : upper;
+    if (!clean || clean.length > 12 || !/^[A-Z0-9.-]+$/.test(clean)) return '';
+    return `US.${clean}`;
+}
+
+function setCompanyInfoCache(cacheKey, data, now) {
+    if (companyInfoCacheMap.size >= COMPANY_INFO_CACHE_MAX_ENTRIES) {
+        for (const [k, v] of companyInfoCacheMap.entries()) {
+            if (now - v.timestamp >= COMPANY_INFO_CACHE_TTL_MS) {
+                companyInfoCacheMap.delete(k);
+            }
+        }
+        if (companyInfoCacheMap.size >= COMPANY_INFO_CACHE_MAX_ENTRIES) {
+            const oldestKey = companyInfoCacheMap.keys().next().value;
+            if (oldestKey) companyInfoCacheMap.delete(oldestKey);
+        }
+    }
+    companyInfoCacheMap.set(cacheKey, { data, timestamp: now });
+}
+
+app.get('/api/market/company-info', authenticateDashboard, async (req, res) => {
+    const rawSymbol = req.query.symbol;
+    const cacheKey = normalizeCanonicalUsSymbol(rawSymbol);
+    if (!cacheKey) {
+        return res.status(400).json({ error: 'Invalid or missing symbol parameter' });
+    }
+    const force = String(req.query.refresh || '').toLowerCase() === 'true';
+    const now = Date.now();
+    const cached = companyInfoCacheMap.get(cacheKey);
+    if (!force && cached && (now - cached.timestamp < COMPANY_INFO_CACHE_TTL_MS)) {
+        return res.json({
+            ...cached.data,
+            cached: true,
+        });
+    }
+    if (!BRIDGE_SERVICE_TOKEN) {
+        return res.status(503).json({
+            symbol: cacheKey,
+            ticker: cacheKey.slice(3),
+            profile: {},
+            snapshot: {},
+            sources: {
+                sector_cache: { status: 'UNAVAILABLE' },
+                finnhub: { status: 'UNAVAILABLE' },
+                moomoo_snapshot: { status: 'UNAVAILABLE' },
+            },
+            error: 'Bridge service token is not configured',
+        });
+    }
+    try {
+        const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const bridgeRes = await axios.get(`${targetUrl}/api/v1/market/company-info`, {
+            params: { symbol: cacheKey },
+            headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
+            timeout: 12000,
+        });
+        const data = bridgeRes.data;
+        setCompanyInfoCache(cacheKey, data, now);
+        return res.json({
+            ...data,
+            cached: false,
+        });
+    } catch (err) {
+        const statusCode = err.response?.status;
+        if (statusCode === 400) {
+            return res.status(400).json({
+                error: err.response?.data?.detail || 'Invalid ticker symbol',
+            });
+        }
+        const errMsg = err.response?.data?.detail || err.response?.data?.error || err.message;
+        return res.status(502).json({
+            symbol: cacheKey,
+            ticker: cacheKey.slice(3),
+            profile: {},
+            snapshot: {},
+            sources: {
+                sector_cache: { status: 'ERROR' },
+                finnhub: { status: 'ERROR' },
+                moomoo_snapshot: { status: 'ERROR' },
+            },
+            error: errMsg,
+        });
+    }
+});
+
 app.get('/api/market/news/search', authenticateDashboard, async (req, res) => {
     try {
         if (!BRIDGE_SERVICE_TOKEN) {

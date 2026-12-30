@@ -2441,6 +2441,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         open={Boolean(drawerStock)}
         onClose={() => setDrawerStock(null)}
         stock={drawerStock}
+        tradingMode={form?.trading_mode || systemDefaults?.trading_mode || 'DAY'}
       />
     </Box>
   );
