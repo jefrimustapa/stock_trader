@@ -285,9 +285,13 @@ async function run() {
   assert.ok(legendText.includes('Pre-Market'), legendText);
   assert.ok(legendText.includes('Regular'), legendText);
   assert.ok(legendText.includes('After-Hours'), legendText);
+  const legendIcons = await page.locator('[data-testid="kline-session-legend"] svg').count();
+  assert.ok(legendIcons >= 3, `Expected at least 3 Sun/Moon SVG icons in legend, got ${legendIcons}`);
 
   const badgeText = await page.textContent('[data-testid="kline-session-badge"]');
   assert.equal(badgeText.trim(), 'POST');
+  const badgeIconCount = await page.locator('[data-testid="kline-session-badge"] svg').count();
+  assert.equal(badgeIconCount, 1, 'Expected Moon SVG icon in POST session badge');
 
   const dayReqs = klineIntervalsRequested.filter((r) => r.mode === 'DAY');
   assert.equal(dayReqs.length, 1, `Expected exactly 1 DAY request, got ${JSON.stringify(klineIntervalsRequested)}`);
