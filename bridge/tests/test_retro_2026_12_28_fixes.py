@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 from bridge.src.agent_pipeline import AgentPipeline
+from bridge.src.config import BridgeConfig
 from bridge.src.retrospective import build_session_retrospective
 
 NY_TZ = ZoneInfo("America/New_York")
@@ -518,7 +519,9 @@ class TestRetro20261228ProfitImprovements(unittest.TestCase):
                 self.assertEqual(len(exits) > 0, expect_exit, msg=f"{label}: exits={exits}")
 
     def test_ac2_ac3_day_entry_quality_and_volatility_bva(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(BridgeConfig, "RULE1_INCLUDE_FEES", False), \
+             patch.object(BridgeConfig, "DAY_REJECT_WIDE_ATR_SL", False):
             pipeline = _make_pipeline(tmp)
             # RSI boundary: 70.0 pass vs 70.1 reject
             self.assertEqual(self._call_buy_guardrail(pipeline, rsi_14=70.0)["status"], "FILLED")
@@ -771,7 +774,9 @@ class TestRetro20261228ProfitImprovements(unittest.TestCase):
         self.assertTrue(ctx.exception.detail["retry_next_cycle"])
 
     def test_e2e_replay_2026_12_28_five_counters(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(BridgeConfig, "RULE1_INCLUDE_FEES", False), \
+             patch.object(BridgeConfig, "DAY_REJECT_WIDE_ATR_SL", False):
             pipeline = _make_pipeline(tmp)
             # US.USAR: RSI 59.81, VR20 2.85, res 7.06 (+10.1%), ATR 0.209 (3.26%) -> PASS
             self.assertEqual(
