@@ -603,7 +603,7 @@ export const DOC_TOPICS = [
           headers: ['Column', 'Definition & Formula'],
           rows: [
             ['GROSS P&L ($)', 'Gross FIFO realized profit or loss before trading fees (realized_pnl_usd).'],
-            ['FEES ($)', 'Total round-trip trading fees incurred on the closed trade (fees_usd).'],
+            ['FEES ($)', 'Trading fees allocated to the closed trade (fees_usd), with entry fees pro-rated across partial exits and flip-order exit legs pro-rated to match Session Retrospective and prevent double-counting.'],
             ['NET P&L ($)', 'Net realized profit or loss after fees (GROSS P&L ($) - FEES ($), net_realized_pnl_usd).'],
             ['NET RETURN (%)', 'Net realized return percentage relative to the closed trade cost basis (net_realized_pnl_pct).'],
           ],

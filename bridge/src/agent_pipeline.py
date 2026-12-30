@@ -35,6 +35,8 @@ from .trading_engine import (
     evaluate_tp1_fee_eligibility as _shared_evaluate_tp1_fee_eligibility,
 )
 from .retrospective import (
+    _resolve_order_fee,
+    _resolve_order_qty,
     build_session_retrospective,
     compute_entry_slippage,
     compute_order_estimated_fee,
@@ -8613,7 +8615,7 @@ class AgentPipeline:
             SELECT id, client_order_id, order_id, cycle_id, symbol, order_side,
                    quantity, entry_price, market_price, stop_loss_price, take_profit_price,
                    status, opend_status, message, time_in_force, trading_mode, source,
-                   dealt_qty, dealt_avg_price, acc_id, borrowed_amount, created_at
+                   dealt_qty, dealt_avg_price, estimated_fee, acc_id, borrowed_amount, created_at
             FROM paper_orders
             ORDER BY created_at ASC, id ASC
         """)
@@ -8892,13 +8894,14 @@ class AgentPipeline:
 
         def consume_fifo_queue(
             queue: List[Dict[str, Any]], needed_qty: int, mutate: bool
-        ) -> Tuple[float, int, List[str], Optional[str], int, Optional[float], float, List[Dict[str, Any]]]:
-            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining, avg_market_price, borrowed_sum, matched_allocations)."""
+        ) -> Tuple[float, int, List[str], Optional[str], int, Optional[float], float, List[Dict[str, Any]], float]:
+            """Consume or peek FIFO lots from queue. Returns (cost_sum, matched_qty, refs, first_time, remaining, avg_market_price, borrowed_sum, matched_allocations, matched_entry_fee_sum)."""
             matched_cost_sum = 0.0
             matched_qty_sum = 0
             matched_mkt_sum = 0.0
             matched_mkt_qty = 0
             matched_borrowed_sum = 0.0
+            matched_entry_fee_sum = 0.0
             matched_refs: List[str] = []
             first_entry_time = None
             remaining = needed_qty
@@ -8919,6 +8922,17 @@ class AgentPipeline:
                     matched_cost_sum += take_qty * head["price"]
                     matched_qty_sum += take_qty
                     matched_borrowed_sum += take_qty * float(head.get("borrowed_per_share") or 0.0)
+                    lot_order_fee = max(0.0, float(head.get("entry_order_fee") or 0.0))
+                    lot_order_qty = float(head.get("entry_order_qty") or 0.0)
+                    lot_fee_rem = max(0.0, float(head.get("entry_fee_remaining") or 0.0))
+                    if take_qty >= head["qty_remaining"]:
+                        fee_share = round(lot_fee_rem, 2)
+                    elif lot_order_qty > 0.0:
+                        fee_share = round(min(lot_fee_rem, lot_order_fee * (take_qty / lot_order_qty)), 2)
+                    else:
+                        fee_share = 0.0
+                    matched_entry_fee_sum += fee_share
+                    head["entry_fee_remaining"] = round(max(0.0, lot_fee_rem - fee_share), 2)
                     lot_mkt = _resolve_market_price(head.get("market_price"))
                     if lot_mkt is not None:
                         matched_mkt_sum += take_qty * lot_mkt
@@ -8946,6 +8960,16 @@ class AgentPipeline:
                     matched_cost_sum += take_qty * lot["price"]
                     matched_qty_sum += take_qty
                     matched_borrowed_sum += take_qty * float(lot.get("borrowed_per_share") or 0.0)
+                    lot_order_fee = max(0.0, float(lot.get("entry_order_fee") or 0.0))
+                    lot_order_qty = float(lot.get("entry_order_qty") or 0.0)
+                    lot_fee_rem = max(0.0, float(lot.get("entry_fee_remaining") or 0.0))
+                    if take_qty >= rem:
+                        fee_share = round(lot_fee_rem, 2)
+                    elif lot_order_qty > 0.0:
+                        fee_share = round(min(lot_fee_rem, lot_order_fee * (take_qty / lot_order_qty)), 2)
+                    else:
+                        fee_share = 0.0
+                    matched_entry_fee_sum += fee_share
                     lot_mkt = _resolve_market_price(lot.get("market_price"))
                     if lot_mkt is not None:
                         matched_mkt_sum += take_qty * lot_mkt
@@ -8959,7 +8983,17 @@ class AgentPipeline:
                     remaining -= take_qty
 
             avg_mkt_price = round(matched_mkt_sum / matched_mkt_qty, 2) if matched_mkt_qty > 0 else None
-            return matched_cost_sum, matched_qty_sum, matched_refs, first_entry_time, remaining, avg_mkt_price, round(matched_borrowed_sum, 2), matched_allocations
+            return (
+                matched_cost_sum,
+                matched_qty_sum,
+                matched_refs,
+                first_entry_time,
+                remaining,
+                avg_mkt_price,
+                round(matched_borrowed_sum, 2),
+                matched_allocations,
+                matched_entry_fee_sum,
+            )
 
         def format_hold_duration(start_ts: Any, end_ts: Any) -> str:
             if not start_ts or not end_ts:
@@ -8979,7 +9013,16 @@ class AgentPipeline:
             except Exception:
                 return "< 1h"
 
-        def make_lot(ord_id_val: int, ord_data: Dict[str, Any], lot_qty: int, lot_price: float, sym_val: str, summ: str, det: Dict[str, Any]) -> Dict[str, Any]:
+        def make_lot(
+            ord_id_val: int,
+            ord_data: Dict[str, Any],
+            lot_qty: int,
+            lot_price: float,
+            sym_val: str,
+            summ: str,
+            det: Dict[str, Any],
+            consumed_exit_fee: float = 0.0,
+        ) -> Dict[str, Any]:
             raw_borrowed = ord_data.get("borrowed_amount")
             try:
                 borrowed_val = float(raw_borrowed) if raw_borrowed is not None and not isinstance(raw_borrowed, bool) else 0.0
@@ -8989,6 +9032,17 @@ class AgentPipeline:
                 borrowed_per_share = 0.0
             else:
                 borrowed_per_share = borrowed_val / lot_qty
+            entry_order_qty = _resolve_order_qty(ord_data)
+            entry_order_fee = max(0.0, _resolve_order_fee(ord_data)) if entry_order_qty > 0 else 0.0
+            if entry_order_qty > 0 and lot_qty > 0:
+                if consumed_exit_fee > 0.0:
+                    entry_fee_remaining = round(max(0.0, entry_order_fee - consumed_exit_fee), 2)
+                elif lot_qty < entry_order_qty:
+                    entry_fee_remaining = round(min(entry_order_fee, entry_order_fee * (lot_qty / entry_order_qty)), 2)
+                else:
+                    entry_fee_remaining = entry_order_fee
+            else:
+                entry_fee_remaining = 0.0
             return {
                 "id": ord_id_val,
                 "order_id": ord_data.get("order_id"),
@@ -8997,6 +9051,9 @@ class AgentPipeline:
                 "price": lot_price,
                 "market_price": _resolve_market_price(ord_data.get("market_price")),
                 "qty_remaining": lot_qty,
+                "entry_order_qty": entry_order_qty,
+                "entry_order_fee": entry_order_fee,
+                "entry_fee_remaining": entry_fee_remaining,
                 "borrowed_per_share": borrowed_per_share,
                 "thesis": summ,
                 "thesis_detail": det,
@@ -9063,9 +9120,9 @@ class AgentPipeline:
             sym = str(ord_row.get("symbol") or "").upper()
             clean_sym = sym.split(".")[-1]
             side = str(ord_row.get("order_side") or "").upper()
-            qty = max(0, _safe_int(ord_row.get("quantity"), default=0))
-            raw_limit_price = _safe_float(ord_row.get("entry_price"), default=0.0)
             status = str(ord_row.get("status") or "").upper()
+            qty = _resolve_order_qty(ord_row) if status == "FILLED" else max(0, _safe_int(ord_row.get("quantity"), default=0))
+            raw_limit_price = _safe_float(ord_row.get("entry_price"), default=0.0)
 
             summary, detail = extract_thesis(ord_row)
             trade_meta = _classify_trade_metadata(ord_row, detail)
@@ -9112,9 +9169,10 @@ class AgentPipeline:
 
             if side == "BUY":
                 sell_queue = sell_queues.get(clean_sym, [])
-                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty, sell_market_price, _, matched_sell_allocs = (
+                matched_cost_sum, matched_qty_sum, matched_sell_refs, first_sell_time, remaining_qty, sell_market_price, _, matched_sell_allocs, matched_entry_fee_sum = (
                     consume_fifo_queue(sell_queue, qty, is_filled)
                 )
+                buy_flip_exit_fee = 0.0
 
                 if matched_qty_sum > 0:
                     # BUY covers an existing SHORT position
@@ -9158,15 +9216,14 @@ class AgentPipeline:
                     entry["thesis_detail"]["executive_summary"] = updated_rationale
 
                     if is_filled:
-                        if avg_sell_entry > 0 and price > 0:
-                            fee_info = MoomooFeeModel.calculate_roundtrip_fee(
-                                entry_price=avg_sell_entry,
-                                quantity=matched_qty_sum,
-                                exit_price=price,
-                            )
-                            fees_usd = round(float(fee_info["total_fee"]), 2)
+                        full_exit_fee = max(0.0, _resolve_order_fee(ord_row))
+                        exit_order_qty = _resolve_order_qty(ord_row)
+                        if exit_order_qty > 0 and 0 < matched_qty_sum < exit_order_qty:
+                            exit_leg_fee = round(min(full_exit_fee, full_exit_fee * (matched_qty_sum / exit_order_qty)), 2)
                         else:
-                            fees_usd = 0.0
+                            exit_leg_fee = full_exit_fee
+                        buy_flip_exit_fee = exit_leg_fee
+                        fees_usd = round(matched_entry_fee_sum + exit_leg_fee, 2)
 
                         net_pnl_usd = round(pnl_usd - fees_usd, 2)
                         total_cost_val = round(matched_cost_sum, 2) if matched_cost_sum > 0 else None
@@ -9220,15 +9277,23 @@ class AgentPipeline:
 
                 if remaining_qty > 0 and status in ACTIVE_LOT_STATUSES:
                     buy_queues.setdefault(clean_sym, []).append(
-                        make_lot(ord_id, ord_row, remaining_qty, price, sym, summary, detail)
+                        make_lot(ord_id, ord_row, remaining_qty, price, sym, summary, detail, consumed_exit_fee=buy_flip_exit_fee)
                     )
                 enriched_orders[ord_id] = entry
 
             elif side == "SELL":
                 queue = buy_queues.get(clean_sym, [])
-                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty, buy_market_price, matched_borrowed_sum, matched_buy_allocs = (
+                matched_cost_sum, matched_qty_sum, matched_buy_refs, first_buy_time, remaining_qty, buy_market_price, matched_borrowed_sum, matched_buy_allocs, matched_entry_fee_sum = (
                     consume_fifo_queue(queue, qty, is_filled)
                 )
+                sell_flip_exit_fee = 0.0
+                if status == "FILLED" and matched_qty_sum > 0:
+                    full_exit_fee = max(0.0, _resolve_order_fee(ord_row))
+                    exit_order_qty = _resolve_order_qty(ord_row)
+                    if exit_order_qty > 0 and 0 < matched_qty_sum < exit_order_qty:
+                        sell_flip_exit_fee = round(min(full_exit_fee, full_exit_fee * (matched_qty_sum / exit_order_qty)), 2)
+                    else:
+                        sell_flip_exit_fee = full_exit_fee
 
                 if matched_qty_sum > 0:
                     avg_cost = matched_cost_sum / matched_qty_sum
@@ -9248,7 +9313,7 @@ class AgentPipeline:
 
                 if remaining_qty > 0 and status in ACTIVE_LOT_STATUSES:
                     sell_queues.setdefault(clean_sym, []).append(
-                        make_lot(ord_id, ord_row, remaining_qty, price, sym, summary, detail)
+                        make_lot(ord_id, ord_row, remaining_qty, price, sym, summary, detail, consumed_exit_fee=sell_flip_exit_fee)
                     )
 
                 hold_duration = format_hold_duration(first_buy_time, ord_row.get("created_at"))
@@ -9285,22 +9350,8 @@ class AgentPipeline:
                 enriched_orders[ord_id] = entry
 
                 if status == "FILLED" and matched_qty_sum > 0:
-                    if avg_cost > 0 and price > 0:
-                        fee_info = MoomooFeeModel.calculate_roundtrip_fee(
-                            entry_price=avg_cost,
-                            quantity=matched_qty_sum,
-                            exit_price=price,
-                        )
-                        fees_usd = round(float(fee_info["total_fee"]), 2)
-                    elif price > 0:
-                        fee_info = MoomooFeeModel.calculate_order_fee(
-                            price=price,
-                            quantity=matched_qty_sum,
-                            side="SELL",
-                        )
-                        fees_usd = round(float(fee_info["total_fee"]), 2)
-                    else:
-                        fees_usd = 0.0
+                    exit_leg_fee = sell_flip_exit_fee
+                    fees_usd = round(matched_entry_fee_sum + exit_leg_fee, 2)
 
                     net_pnl_usd = round((pnl_usd or 0.0) - fees_usd, 2)
                     total_cost_val = round(matched_cost_sum, 2) if matched_cost_sum > 0 else None
