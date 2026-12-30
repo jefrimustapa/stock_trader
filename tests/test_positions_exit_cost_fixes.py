@@ -510,7 +510,7 @@ class TestExactFifoCostBasisRounding(unittest.TestCase):
             self._insert_order(pipeline, client_order_id="S2", order_id="3356789", symbol="US.USAR", order_side="SELL", quantity=9, entry_price=6.665, created_at="2026-12-23T20:42:58+00:00")
             self._insert_order(pipeline, client_order_id="S3", order_id="3356806", symbol="US.UUUU", order_side="SELL", quantity=13, entry_price=6.945, created_at="2026-12-23T20:50:25+00:00")
 
-            with patch.object(MoomooFeeModel, "calculate_roundtrip_fee", wraps=MoomooFeeModel.calculate_roundtrip_fee) as fee_spy:
+            with patch.object(MoomooFeeModel, "calculate_order_fee", wraps=MoomooFeeModel.calculate_order_fee) as fee_spy:
                 data = pipeline.get_closed_trades(limit=50)
 
             # Exact unrounded FIFO cost: 9*6.425=57.825 -> 57.82 (vs old 9*6.42=57.78),
@@ -521,9 +521,13 @@ class TestExactFifoCostBasisRounding(unittest.TestCase):
             self.assertEqual(by_sym["US.USAR"]["total_cost"], 57.82)
             self.assertEqual(by_sym["US.UUUU"]["total_cost"], 87.42)
             self.assertEqual(by_sym["US.MP"]["total_cost"], 87.24)
-            # Fee model must receive unrounded avg_cost (6.425 and 6.725)
-            passed_entries = sorted(round(c.kwargs["entry_price"], 4) for c in fee_spy.call_args_list)
-            self.assertEqual(passed_entries, [6.425, 6.725, 43.62])
+            # Fee model must receive unrounded BUY entry prices (6.425, 6.725, 43.62)
+            buy_entries = sorted(
+                round(c.kwargs["price"], 4)
+                for c in fee_spy.call_args_list
+                if c.kwargs.get("side") == "BUY"
+            )
+            self.assertEqual(buy_entries, [6.425, 6.725, 43.62])
 
             # Retrospective aggregator must report the same 232.48 total_cost_basis
             from bridge.src.retrospective import build_session_retrospective
@@ -542,11 +546,16 @@ class TestExactFifoCostBasisRounding(unittest.TestCase):
             self._insert_order(pipeline, client_order_id="SH1", order_id="5001", symbol="US.XYZ", order_side="SELL", quantity=9, entry_price=6.425, created_at="2026-12-23T14:50:00+00:00")
             self._insert_order(pipeline, client_order_id="CV1", order_id="5002", symbol="US.XYZ", order_side="BUY", quantity=9, entry_price=6.20, created_at="2026-12-23T16:50:00+00:00")
 
-            with patch.object(MoomooFeeModel, "calculate_roundtrip_fee", wraps=MoomooFeeModel.calculate_roundtrip_fee) as fee_spy:
+            with patch.object(MoomooFeeModel, "calculate_order_fee", wraps=MoomooFeeModel.calculate_order_fee) as fee_spy:
                 data = pipeline.get_closed_trades(limit=50)
 
             self.assertEqual(data["trades"][0]["total_cost"], 57.82)
-            self.assertAlmostEqual(fee_spy.call_args.kwargs["entry_price"], 6.425, places=4)
+            sell_entries = [
+                round(c.kwargs["price"], 4)
+                for c in fee_spy.call_args_list
+                if c.kwargs.get("side") == "SELL"
+            ]
+            self.assertEqual(sell_entries, [6.425])
 
     def test_sub_half_cent_cost_guard(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -554,12 +563,16 @@ class TestExactFifoCostBasisRounding(unittest.TestCase):
             self._insert_order(pipeline, client_order_id="SB1", order_id="6001", symbol="US.MICRO", order_side="BUY", quantity=100, entry_price=0.004, created_at="2026-12-23T14:50:00+00:00")
             self._insert_order(pipeline, client_order_id="SS1", order_id="6002", symbol="US.MICRO", order_side="SELL", quantity=100, entry_price=0.01, created_at="2026-12-23T16:50:00+00:00")
 
-            with patch.object(MoomooFeeModel, "calculate_roundtrip_fee", wraps=MoomooFeeModel.calculate_roundtrip_fee) as fee_spy:
+            with patch.object(MoomooFeeModel, "calculate_order_fee", wraps=MoomooFeeModel.calculate_order_fee) as fee_spy:
                 data = pipeline.get_closed_trades(limit=50)
 
             self.assertEqual(data["trades"][0]["total_cost"], 0.40)
-            self.assertEqual(fee_spy.call_count, 1)
-            self.assertAlmostEqual(fee_spy.call_args.kwargs["entry_price"], 0.004, places=4)
+            buy_entries = [
+                round(c.kwargs["price"], 4)
+                for c in fee_spy.call_args_list
+                if c.kwargs.get("side") == "BUY"
+            ]
+            self.assertEqual(buy_entries, [0.004])
 
 
 if __name__ == "__main__":

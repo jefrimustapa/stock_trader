@@ -324,19 +324,49 @@ def render_retrospective_markdown(record: Dict[str, Any], summary: Dict[str, Any
     return "\n".join(lines).strip() + "\n"
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(val)
+        return int(num) if math.isfinite(num) else default
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+
+def _resolve_order_qty(order: Dict[str, Any]) -> int:
+    """Returns positive dealt_qty when valid, else positive quantity, else 0 (rejects bool/NaN/negative)."""
+    dq = _safe_int(order.get("dealt_qty"), 0)
+    if dq > 0:
+        return dq
+    q = _safe_int(order.get("quantity"), 0)
+    return q if q > 0 else 0
+
+
 def _resolve_order_fee(order: Dict[str, Any]) -> float:
     """Resolves a single order's estimated fee using the same field-resolution rules as normalization."""
     est_fee = order.get("estimated_fee")
-    if est_fee is not None:
-        return round(_safe_float(est_fee, 0.0), 2)
+    if est_fee is not None and not isinstance(est_fee, bool) and str(est_fee).strip() != "":
+        parsed_est = _safe_float(est_fee, float("nan"))
+        if math.isfinite(parsed_est) and parsed_est >= 0.0:
+            return round(parsed_est, 2)
+        logger.warning(
+            "Invalid estimated_fee '%r' on order %s; falling back to calculated fee.",
+            est_fee,
+            order.get("order_id") or order.get("client_order_id") or "unknown",
+        )
+    elif isinstance(est_fee, bool) or (est_fee is not None and str(est_fee).strip() == ""):
+        logger.warning(
+            "Invalid estimated_fee '%r' on order %s; falling back to calculated fee.",
+            est_fee,
+            order.get("order_id") or order.get("client_order_id") or "unknown",
+        )
     side = str(order.get("order_side") or "").strip().upper()
-    qty = int(order.get("quantity") or 0)
-    dealt_qty = int(order.get("dealt_qty") or 0)
     entry_p = _safe_float(order.get("entry_price"), 0.0)
     dealt_avg = _safe_float(order.get("dealt_avg_price"), 0.0)
     ref_price = dealt_avg if dealt_avg > 0.0 else entry_p
-    ref_qty = dealt_qty if dealt_qty > 0 else qty
-    return round(compute_order_estimated_fee(ref_price, ref_qty, side=side) or 0.0, 2)
+    ref_qty = _resolve_order_qty(order)
+    return round(max(0.0, compute_order_estimated_fee(ref_price, ref_qty, side=side) or 0.0), 2)
 
 
 def _split_order_id_tokens(raw_ids: Any) -> List[str]:
@@ -423,19 +453,15 @@ def build_session_retrospective(
     for o in session_orders:
         status = str(o.get("status") or "").strip().upper()
         side = str(o.get("order_side") or "").strip().upper()
-        qty = int(o.get("quantity") or 0)
-        dealt_qty = int(o.get("dealt_qty") or 0)
+        qty = _safe_int(o.get("quantity"), 0)
+        dealt_qty = _safe_int(o.get("dealt_qty"), 0)
         entry_p = _safe_float(o.get("entry_price"), 0.0)
         dealt_avg = _safe_float(o.get("dealt_avg_price"), 0.0)
         mkt_p = _safe_float(o.get("market_price"), 0.0) if o.get("market_price") is not None else None
         ref_price = dealt_avg if dealt_avg > 0.0 else entry_p
-        ref_qty = dealt_qty if dealt_qty > 0 else qty
+        ref_qty = _resolve_order_qty(o)
 
-        est_fee = o.get("estimated_fee")
-        if est_fee is None:
-            est_fee = compute_order_estimated_fee(ref_price, ref_qty, side=side)
-        else:
-            est_fee = round(_safe_float(est_fee, 0.0), 2)
+        est_fee = _resolve_order_fee(o)
 
         actual_fee = round(_safe_float(o.get("actual_fee"), 0.0), 2) if o.get("actual_fee") is not None else None
 
@@ -521,6 +547,32 @@ def build_session_retrospective(
     counted_exit_ids_by_ticker: Dict[str, set] = {}
     entry_fee_charged_by_ticker: Dict[str, Dict[str, float]] = {}
 
+    # Pre-seed exit fee shares already consumed by prior-day flip-closing trades so cross-day
+    # legacy multi-entry trades do not double-count the opening portion of a flip order's fee.
+    for prev_t in (closed_trades or []):
+        prev_ny = to_ny_date_str(prev_t.get("exit_date") or prev_t.get("entry_date"))
+        if not prev_ny or prev_ny >= clean_date:
+            continue
+        prev_sym = str(prev_t.get("symbol") or "UNKNOWN").strip().upper() or "UNKNOWN"
+        prev_qty = _safe_float(prev_t.get("quantity"), 0.0)
+        if prev_qty <= 0.0:
+            continue
+        prev_charged = entry_fee_charged_by_ticker.setdefault(prev_sym, {})
+        seen_prev_cids: set = set()
+        for tok in _split_order_id_tokens(prev_t.get("exit_order_id")):
+            mo = order_by_id.get(tok)
+            if mo is None:
+                continue
+            cid = str(mo.get("order_id") or mo.get("client_order_id") or tok).strip()
+            if cid in seen_prev_cids:
+                continue
+            seen_prev_cids.add(cid)
+            ord_fee = _resolve_order_fee(mo)
+            ord_qty = float(_resolve_order_qty(mo))
+            if ord_qty > 0.0 and prev_qty < ord_qty:
+                share = round(ord_fee * (prev_qty / ord_qty), 2)
+                prev_charged[cid] = round(min(ord_fee, prev_charged.get(cid, 0.0) + share), 2)
+
     for t in session_trades:
         cost = _safe_float(t.get("total_cost"), 0.0)
         qty_t = _safe_float(t.get("quantity"), 0.0)
@@ -574,7 +626,7 @@ def build_session_retrospective(
             trade_fee = 0.0
             for cid, mo, aq in resolved_allocs:
                 order_fee = _resolve_order_fee(mo)
-                order_qty = _safe_float(mo.get("dealt_qty") or mo.get("quantity"), 0.0)
+                order_qty = float(_resolve_order_qty(mo))
                 already = charged_entry_fees.get(cid, 0.0)
                 remaining_fee = max(0.0, order_fee - already)
                 if order_qty > 0.0:
@@ -584,9 +636,20 @@ def build_session_retrospective(
                 charged_entry_fees[cid] = already + share
                 trade_fee += share
             for cid, mo in resolved_exits_map.items():
-                if cid not in seen_exit_oids:
+                exit_fee = _resolve_order_fee(mo)
+                exit_qty = float(_resolve_order_qty(mo))
+                already = charged_entry_fees.get(cid, 0.0)
+                remaining_fee = max(0.0, exit_fee - already)
+                if remaining_fee <= 0.0:
+                    continue
+                if len(resolved_exits_map) == 1 and exit_qty > 0.0 and 0.0 < qty_t < exit_qty:
+                    share = min(remaining_fee, exit_fee * (qty_t / exit_qty))
+                else:
+                    share = remaining_fee
+                charged_entry_fees[cid] = already + share
+                if charged_entry_fees[cid] + 1e-9 >= exit_fee:
                     seen_exit_oids.add(cid)
-                    trade_fee += _resolve_order_fee(mo)
+                trade_fee += share
         else:
             # Legacy path (no entry_lot_allocations): deduplicate canonical entry IDs before branching
             entry_tokens = _split_order_id_tokens(t.get("entry_order_id"))
@@ -605,7 +668,7 @@ def build_session_retrospective(
                 if len(resolved_entries_map) == 1:
                     cid, mo = next(iter(resolved_entries_map.items()))
                     order_fee = _resolve_order_fee(mo)
-                    order_qty = _safe_float(mo.get("dealt_qty") or mo.get("quantity"), 0.0)
+                    order_qty = float(_resolve_order_qty(mo))
                     already = charged_entry_fees.get(cid, 0.0)
                     remaining_fee = max(0.0, order_fee - already)
                     if order_qty > 0.0 and qty_t > 0.0 and qty_t < order_qty:
@@ -624,9 +687,20 @@ def build_session_retrospective(
                             trade_fee += remaining_fee
 
                 for cid, mo in resolved_exits_map.items():
-                    if cid not in seen_exit_oids:
+                    exit_fee = _resolve_order_fee(mo)
+                    exit_qty = float(_resolve_order_qty(mo))
+                    already = charged_entry_fees.get(cid, 0.0)
+                    remaining_fee = max(0.0, exit_fee - already)
+                    if remaining_fee <= 0.0:
+                        continue
+                    if len(resolved_exits_map) == 1 and exit_qty > 0.0 and 0.0 < qty_t < exit_qty:
+                        share = min(remaining_fee, exit_fee * (qty_t / exit_qty))
+                    else:
+                        share = remaining_fee
+                    charged_entry_fees[cid] = already + share
+                    if charged_entry_fees[cid] + 1e-9 >= exit_fee:
                         seen_exit_oids.add(cid)
-                        trade_fee += _resolve_order_fee(mo)
+                    trade_fee += share
             else:
                 if (resolved_entries_map or resolved_exits_map) and (missing_entry_legacy or missing_exit):
                     logger.warning(
@@ -645,7 +719,7 @@ def build_session_retrospective(
                 pending_entry_updates: List[tuple] = []
                 for cid, mo in resolved_entries_map.items():
                     order_fee = _resolve_order_fee(mo)
-                    order_qty = _safe_float(mo.get("dealt_qty") or mo.get("quantity"), 0.0)
+                    order_qty = float(_resolve_order_qty(mo))
                     already = charged_entry_fees.get(cid, 0.0)
                     share = (
                         order_fee * (qty_t / order_qty)
