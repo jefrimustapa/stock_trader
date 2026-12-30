@@ -286,6 +286,8 @@ def test_paperclip_agent_llm_happy_path_and_cleanup():
                         {"authorAgentId": HAZIQ_AGENT_ID, "body": '```json\n{"action":"BUY","confidence":0.82,"rationale":"strong setup"}\n```'},
                     ]
                 })
+            if method == "GET" and url.endswith("/issues/iss-bt-1"):
+                return FakeResp(200, {"status": "done"})
             if method == "PATCH" and url.endswith("/issues/iss-bt-1"):
                 return FakeResp(200, {"status": "cancelled"})
             raise AssertionError(f"Unexpected call: {method} {url}")
@@ -312,10 +314,12 @@ def test_paperclip_agent_llm_happy_path_and_cleanup():
             http_client=FakeClient(),
             timeout_seconds=5.0,
             poll_interval_seconds=0.01,
+            idle_wait_seconds=1.0,
         )
     assert verdict["action"] == "BUY"
     assert verdict["confidence"] == 0.82
-    assert any(m == "PATCH" and u.endswith("/issues/iss-bt-1") and b == {"status": "cancelled"} for m, u, b in calls)
+    assert not any(m == "PATCH" and u.endswith("/issues/iss-bt-1") for m, u, _ in calls)
+    assert any(m == "GET" and u.endswith("/issues/iss-bt-1") for m, u, _ in calls)
 
 
 def test_paperclip_agent_busy_skips_without_creating_issue():
@@ -345,7 +349,13 @@ def test_paperclip_agent_busy_skips_without_creating_issue():
         clear=False,
     ):
         verdict = call_paperclip_agent_llm(
-            "US.NVDA", "2026-12-22", "2026-12-22T10:00:00-05:00", {}, [], http_client=FakeClient()
+            "US.NVDA",
+            "2026-12-22",
+            "2026-12-22T10:00:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            idle_wait_seconds=0.0,
         )
     assert verdict["action"] == "SKIP"
     assert verdict["error"] == "AGENT_BUSY"
@@ -446,13 +456,25 @@ def test_paperclip_preflight_http_error_and_queued_fail_closed():
     }
     with patch.dict(os.environ, env, clear=False):
         v_503 = call_paperclip_agent_llm(
-            "US.NVDA", "2026-12-22", "2026-12-22T10:00:00-05:00", {}, [], http_client=FakeClient(FakeResp(503, {}))
+            "US.NVDA",
+            "2026-12-22",
+            "2026-12-22T10:00:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(FakeResp(503, {})),
+            idle_wait_seconds=0.0,
         )
         assert v_503["action"] == "SKIP"
         assert v_503["error"] == "PREFLIGHT_HTTP_503"
 
         v_queued = call_paperclip_agent_llm(
-            "US.NVDA", "2026-12-22", "2026-12-22T10:00:00-05:00", {}, [], http_client=FakeClient(FakeResp(200, {"status": "queued"}))
+            "US.NVDA",
+            "2026-12-22",
+            "2026-12-22T10:00:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(FakeResp(200, {"status": "queued"})),
+            idle_wait_seconds=0.0,
         )
         assert v_queued["action"] == "SKIP"
         assert v_queued["error"] == "AGENT_BUSY"
@@ -520,6 +542,293 @@ def test_paperclip_timeout_cancels_issue_and_nan_confidence_safe():
     assert verdict["action"] == "SKIP"
     assert verdict["error"] == "TIMEOUT"
     assert any(m == "PATCH" and u.endswith("/issues/iss-bt-timeout") and b == {"status": "cancelled"} for m, u, b in calls)
+
+
+def test_decision_log_keeps_all_repeated_skip_rows_and_matches_summary(tmp_path: Path):
+    """Regression: repeated per-tick SKIP rows must not be deduplicated out of decision_log."""
+    source_db = tmp_path / "full_log.sqlite"
+    cache_db = tmp_path / "full_log_cache.sqlite"
+    _create_source_db(source_db, min_price=5.0, trading_mode="DAY")
+
+    def fake_fetcher(symbol, interval, start_date, end_date):
+        return {
+            "status": "OK",
+            "is_complete": True,
+            "error": None,
+            "candles": [
+                {"time": "2026-12-22 09:45:00", "open": 2.0, "high": 2.1, "low": 1.9, "close": 2.05, "volume": 1000},
+                {"time": "2026-12-22 09:55:00", "open": 2.05, "high": 2.2, "low": 2.0, "close": 2.15, "volume": 1200},
+                {"time": "2026-12-22 10:05:00", "open": 2.15, "high": 2.3, "low": 2.1, "close": 2.25, "volume": 1400},
+                {"time": "2026-12-22 10:15:00", "open": 2.25, "high": 2.4, "low": 2.2, "close": 2.35, "volume": 1600},
+            ],
+        }
+
+    cache = BacktestKlineCache(cache_db_path=cache_db, fetcher=fake_fetcher, max_new_fetches=5, allow_fetch=True)
+    cfg = BacktestConfig(
+        from_date="2026-12-22",
+        to_date="2026-12-22",
+        source="orders",
+        trading_mode="DAY",
+        interval="5m",
+        entry_start="09:45:00",
+        entry_cutoff="10:15:00",
+        eod_cutoff="10:25:00",
+        scan_interval_seconds=600,
+    )
+    out = run_full_system_backtest(
+        source_db,
+        cache,
+        cfg,
+        data_provider="moomoo_subscribed",
+        decision_engine="rule_based",
+        symbols=["US.PENNY"],
+    )
+    penny_skips = [
+        r for r in out["decision_log"]
+        if r["symbol"] == "US.PENNY" and r["decision"] == "SKIP"
+    ]
+    assert len(penny_skips) == 3
+    assert penny_skips[0]["sim_time"] != penny_skips[-1]["sim_time"]
+    raw_skip_rows = sum(1 for r in out["decision_log"] if r["decision"] == "SKIP")
+    assert out["summary"]["filtered_out"] == raw_skip_rows
+    assert out["meta"]["skip_counts_by_reason"].get("PRICE_LOW", 0) == 3
+    assert out["meta"]["raw_skip_total"] == 3
+    assert out["meta"]["raw_no_data_total"] == 0
+    assert out["meta"]["decision_log_truncated"] is False
+
+
+def test_paperclip_preflight_and_post_verdict_wait_for_agent_idle():
+    """Regression: sequential calls wait through running->idle instead of skipping AGENT_BUSY."""
+    from bridge.src.paperclip_dispatcher import HAZIQ_AGENT_ID
+
+    calls = []
+    agent_states = iter(["running", "running", "idle", "running", "idle"])
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            calls.append((method, url, json))
+            if method == "GET" and f"/api/agents/{HAZIQ_AGENT_ID}" in url:
+                return FakeResp(200, {"status": next(agent_states)})
+            if method == "POST" and url.endswith("/issues"):
+                return FakeResp(201, {"id": "iss-bt-wait"})
+            if method == "GET" and url.endswith("/comments"):
+                return FakeResp(200, [{"authorAgentId": HAZIQ_AGENT_ID, "body": '{"action":"SKIP","confidence":0.5,"rationale":"ok"}'}])
+            if method == "GET" and url.endswith("/issues/iss-bt-wait"):
+                return FakeResp(200, {"status": "done"})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+    env = {
+        "PAPERCLIP_API_URL": "http://paperclip.local",
+        "PAPERCLIP_API_KEY": "test-key",
+        "PAPERCLIP_COMPANY_ID": "comp-1",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        verdict = call_paperclip_agent_llm(
+            "US.NVDA",
+            "2026-12-22",
+            "2026-12-22T10:00:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            timeout_seconds=5.0,
+            poll_interval_seconds=0.01,
+            idle_wait_seconds=1.0,
+        )
+    assert verdict["action"] == "SKIP"
+    assert "error" not in verdict or verdict["error"] is None
+    assert sum(1 for m, u, _ in calls if m == "GET" and f"/api/agents/{HAZIQ_AGENT_ID}" in u) == 5
+    assert not any(m == "PATCH" for m, _, _ in calls)
+
+
+def test_paperclip_post_verdict_timeout_and_http_error_return_verdict():
+    from bridge.src.paperclip_dispatcher import HAZIQ_AGENT_ID
+
+    for post_mode in ("timeout", "http_503"):
+        calls = []
+        agent_hits = 0
+
+        class FakeResp:
+            def __init__(self, status_code, data):
+                self.status_code = status_code
+                self._data = data
+                self.text = "{}"
+
+            def json(self):
+                return self._data
+
+        class FakeClient:
+            def request(self, method, url, headers=None, timeout=None, json=None):
+                nonlocal agent_hits
+                calls.append((method, url, json))
+                if method == "GET" and f"/api/agents/{HAZIQ_AGENT_ID}" in url:
+                    agent_hits += 1
+                    if agent_hits == 1:
+                        return FakeResp(200, {"status": "idle"})
+                    if post_mode == "http_503":
+                        return FakeResp(503, {})
+                    return FakeResp(200, {"status": "running"})
+                if method == "POST" and url.endswith("/issues"):
+                    return FakeResp(201, {"id": "iss-bt-post"})
+                if method == "GET" and url.endswith("/comments"):
+                    return FakeResp(200, [{"authorAgentId": HAZIQ_AGENT_ID, "body": '{"action":"BUY","confidence":0.9,"rationale":"keep"}'}])
+                if method == "GET" and url.endswith("/issues/iss-bt-post"):
+                    return FakeResp(200, {"status": "in_progress"})
+                if method == "PATCH" and url.endswith("/issues/iss-bt-post"):
+                    return FakeResp(200, {"status": "cancelled"})
+                raise AssertionError(f"Unexpected call: {method} {url}")
+
+        env = {
+            "PAPERCLIP_API_URL": "http://paperclip.local",
+            "PAPERCLIP_API_KEY": "test-key",
+            "PAPERCLIP_COMPANY_ID": "comp-1",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            verdict = call_paperclip_agent_llm(
+                "US.NVDA",
+                "2026-12-22",
+                "2026-12-22T10:00:00-05:00",
+                {},
+                [],
+                http_client=FakeClient(),
+                timeout_seconds=5.0,
+                poll_interval_seconds=0.01,
+                idle_wait_seconds=0.05,
+            )
+        assert verdict["action"] == "BUY"
+        assert verdict["confidence"] == 0.9
+        # Non-terminal issue must still be cancelled to avoid leaking open [BACKTEST] issues.
+        assert any(m == "PATCH" and u.endswith("/issues/iss-bt-post") and b == {"status": "cancelled"} for m, u, b in calls)
+
+
+def test_paperclip_refetch_error_skips_cancel_on_verdict():
+    from bridge.src.paperclip_dispatcher import HAZIQ_AGENT_ID
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            calls.append((method, url, json))
+            if method == "GET" and f"/api/agents/{HAZIQ_AGENT_ID}" in url:
+                return FakeResp(200, {"status": "idle"})
+            if method == "POST" and url.endswith("/issues"):
+                return FakeResp(201, {"id": "iss-bt-refetch"})
+            if method == "GET" and url.endswith("/comments"):
+                return FakeResp(200, [{"authorAgentId": HAZIQ_AGENT_ID, "body": '{"action":"SKIP","confidence":0.4,"rationale":"ok"}'}])
+            if method == "GET" and url.endswith("/issues/iss-bt-refetch"):
+                return FakeResp(503, {})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+    env = {
+        "PAPERCLIP_API_URL": "http://paperclip.local",
+        "PAPERCLIP_API_KEY": "test-key",
+        "PAPERCLIP_COMPANY_ID": "comp-1",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        verdict = call_paperclip_agent_llm(
+            "US.NVDA",
+            "2026-12-22",
+            "2026-12-22T10:00:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            timeout_seconds=5.0,
+            poll_interval_seconds=0.01,
+            idle_wait_seconds=0.0,
+        )
+    assert verdict["action"] == "SKIP"
+    assert not any(m == "PATCH" for m, _, _ in calls)
+
+
+def test_paperclip_idle_wait_env_override_and_bva():
+    from bridge.src.backtest_providers import PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS, _resolve_idle_wait_seconds
+
+    with patch.dict(os.environ, {"PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS": "4.25"}, clear=False):
+        assert _resolve_idle_wait_seconds(None) == 4.25
+    with patch.dict(os.environ, {"PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS": "not-a-number"}, clear=False):
+        assert _resolve_idle_wait_seconds(None) == PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS
+    with patch.dict(os.environ, {"PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS": "-5"}, clear=False):
+        assert _resolve_idle_wait_seconds(None) == 0.0
+    with patch.dict(os.environ, {"PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS": "NaN"}, clear=False):
+        assert _resolve_idle_wait_seconds(None) == 0.0
+    with patch.dict(os.environ, {"PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS": "inf"}, clear=False):
+        assert _resolve_idle_wait_seconds(None) == PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS
+    with patch.dict(os.environ, {"PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS": "-inf"}, clear=False):
+        assert _resolve_idle_wait_seconds(None) == 0.0
+    with patch.dict(os.environ, {"PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS": "1e308"}, clear=False):
+        assert _resolve_idle_wait_seconds(None) == 120.0
+    assert _resolve_idle_wait_seconds(0.0) == 0.0
+    assert _resolve_idle_wait_seconds(True) == PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS
+    assert _resolve_idle_wait_seconds(False) == PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS
+
+    # Verify call_paperclip_agent_llm honors env override end-to-end when idle_wait_seconds=None.
+    from bridge.src.paperclip_dispatcher import HAZIQ_AGENT_ID
+
+    env = {
+        "PAPERCLIP_API_URL": "http://paperclip.local",
+        "PAPERCLIP_API_KEY": "test-key",
+        "PAPERCLIP_COMPANY_ID": "comp-1",
+        "PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS": "0",
+    }
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    seen_calls = []
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            seen_calls.append((method, url))
+            return FakeResp(200, {"status": "running"})
+
+    with patch.dict(os.environ, env, clear=False):
+        verdict = call_paperclip_agent_llm(
+            "US.NVDA",
+            "2026-12-22",
+            "2026-12-22T10:00:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            poll_interval_seconds=0.01,
+        )
+    assert verdict["error"] == "AGENT_BUSY"
+    assert len(seen_calls) == 1 and f"/api/agents/{HAZIQ_AGENT_ID}" in seen_calls[0][1]
+
+    # Verify malformed/missing/non-string/unknown agent status fails closed instead of proceeding as idle.
+    for bad_payload in ([], {}, {"status": None}, {"status": ""}, {"status": True}, {"status": 123}, {"status": ["running"]}, {"status": "error"}, {"status": "starting"}):
+        class BadClient:
+            def request(self, method, url, headers=None, timeout=None, json=None):
+                return FakeResp(200, bad_payload)
+
+        with patch.dict(os.environ, env, clear=False):
+            v_bad = call_paperclip_agent_llm(
+                "US.NVDA", "2026-12-22", "2026-12-22T10:00:00-05:00", {}, [], http_client=BadClient()
+            )
+        assert v_bad["action"] == "SKIP"
+        assert v_bad["error"] == "INVALID_AGENT_STATUS"
 
 
 def test_paperclip_backend_meta_unlimited_calls(tmp_path: Path):

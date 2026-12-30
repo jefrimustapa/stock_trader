@@ -1367,7 +1367,12 @@ def run_full_system_backtest(
     sim_mode = "daily" if is_daily else "continuous_intraday"
     trades: List[Dict[str, Any]] = []
     decision_log: List[Dict[str, Any]] = []
-    seen_skip_keys: set = set()
+    decision_log_truncated = False
+    max_decision_log_skip_rows = 10000
+    max_decision_log_no_data_rows = 2000
+    decision_log_skip_rows = 0
+    decision_log_no_data_rows = 0
+    raw_no_data_total = 0
     skip_counts_by_reason: Dict[str, int] = {}
     day_trades_history: List[str] = []
     post_exit_cooldown_minutes = POST_EXIT_COOLDOWN_MINUTES
@@ -1399,13 +1404,20 @@ def run_full_system_backtest(
         news_used: int = 0,
         news_dropped_future: int = 0,
     ) -> None:
+        nonlocal decision_log_truncated, decision_log_skip_rows, decision_log_no_data_rows, raw_no_data_total
         reason_bucket = dedup_key or reason
         if decision != "NO_DATA":
             skip_counts_by_reason[reason_bucket] = skip_counts_by_reason.get(reason_bucket, 0) + 1
-        key = (ny_date, sym, stage, reason_bucket)
-        if key in seen_skip_keys:
-            return
-        seen_skip_keys.add(key)
+            if decision_log_skip_rows >= max_decision_log_skip_rows:
+                decision_log_truncated = True
+                return
+            decision_log_skip_rows += 1
+        else:
+            raw_no_data_total += 1
+            if decision_log_no_data_rows >= max_decision_log_no_data_rows:
+                decision_log_truncated = True
+                return
+            decision_log_no_data_rows += 1
         row: Dict[str, Any] = {
             "ny_date": ny_date,
             "sim_time": sim_time_iso,
@@ -1485,6 +1497,9 @@ def run_full_system_backtest(
                 "max_buying_power": eff_max_buying_power,
                 "scan_interval_seconds": scan_interval_seconds,
                 "skip_counts_by_reason": dict(skip_counts_by_reason),
+                "raw_skip_total": sum(skip_counts_by_reason.values()),
+                "raw_no_data_total": raw_no_data_total,
+                "decision_log_truncated": decision_log_truncated,
                 "rule5_adv20_symbols_covered": len(daily_adv20_by_sym),
                 "screener_config_used": screener_cfg_used,
             },

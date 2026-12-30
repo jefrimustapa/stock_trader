@@ -34,11 +34,15 @@ NY_TZ = ZoneInfo("America/New_York")
 HTTP_TIMEOUT_SECONDS = 10.0
 LLM_TIMEOUT_SECONDS = 20.0
 PAPERCLIP_BACKTEST_TIMEOUT_SECONDS = 90.0
+PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS = 15.0
+MAX_PAPERCLIP_IDLE_WAIT_SECONDS = 120.0
 PAPERCLIP_POLL_INTERVAL_SECONDS = 3.0
 DEFAULT_SUB_KLINE_NUM = 1000
 MAX_NEWS_ITEMS_PER_SYMBOL = 15
 _ACTIVE_AGENT_STATUSES = {"running", "queued"}
+_IDLE_AGENT_STATUSES = {"idle"}
 _TERMINAL_ISSUE_STATUSES = {"done", "cancelled", "blocked"}
+_PAPERCLIP_BACKTEST_LOCK = threading.Lock()
 
 _YAHOO_INTERVAL_MAP = {
     "1m": "1m",
@@ -758,6 +762,70 @@ def _build_paperclip_backtest_description(
     )
 
 
+def _resolve_idle_wait_seconds(idle_wait_seconds: Optional[float]) -> float:
+    """Resolve bounded idle wait seconds (unparseable/bool/+inf -> default, neg/NaN/-inf -> 0.0, capped)."""
+    raw = idle_wait_seconds if idle_wait_seconds is not None else os.getenv("PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS")
+    if isinstance(raw, bool):
+        return PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS
+    if math.isnan(val):
+        return 0.0
+    if math.isinf(val):
+        return 0.0 if val < 0 else PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS
+    return min(MAX_PAPERCLIP_IDLE_WAIT_SECONDS, max(0.0, val))
+
+
+def _wait_for_agent_idle(
+    request_fn: Callable[..., httpx.Response],
+    api_url: str,
+    agent_id: str,
+    idle_wait_seconds: float,
+    poll_interval_seconds: float,
+    *,
+    error_prefix: str = "PREFLIGHT_HTTP",
+    cancel_event: Optional[threading.Event] = None,
+) -> Tuple[str, Optional[str]]:
+    """Poll agent status until not in _ACTIVE_AGENT_STATUSES or deadline expires.
+
+    Fails closed on non-dict/missing status responses. Returns (agent_status, error_code).
+    """
+    deadline = time.monotonic() + max(0.0, idle_wait_seconds)
+    last_status = ""
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return last_status, "CANCELLED"
+        agent_resp = request_fn("GET", f"{api_url}/api/agents/{agent_id}")
+        if agent_resp.status_code >= 400:
+            return "", f"{error_prefix}_{agent_resp.status_code}"
+        agent_data = agent_resp.json()
+        if not isinstance(agent_data, dict):
+            return "", "INVALID_AGENT_STATUS"
+        raw_status = agent_data.get("status")
+        if not isinstance(raw_status, str):
+            return "", "INVALID_AGENT_STATUS"
+        last_status = raw_status.strip().lower()
+        if not last_status:
+            return "", "INVALID_AGENT_STATUS"
+        if last_status in _IDLE_AGENT_STATUSES:
+            return last_status, None
+        if last_status not in _ACTIVE_AGENT_STATUSES:
+            return last_status, "INVALID_AGENT_STATUS"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return last_status, "AGENT_BUSY"
+        sleep_for = min(poll_interval_seconds, remaining)
+        if cancel_event is not None:
+            if cancel_event.wait(timeout=sleep_for):
+                return last_status, "CANCELLED"
+        else:
+            time.sleep(sleep_for)
+
+
 def call_paperclip_agent_llm(
     symbol: str,
     ny_date: str,
@@ -768,6 +836,7 @@ def call_paperclip_agent_llm(
     *,
     timeout_seconds: Optional[float] = None,
     poll_interval_seconds: Optional[float] = None,
+    idle_wait_seconds: Optional[float] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Run an isolated [BACKTEST] verdict through Paperclip's live Trade: Haziq agent."""
@@ -795,6 +864,7 @@ def call_paperclip_agent_llm(
     except (TypeError, ValueError):
         eff_timeout = PAPERCLIP_BACKTEST_TIMEOUT_SECONDS
     eff_poll = max(0.01, float(poll_interval_seconds)) if poll_interval_seconds is not None else PAPERCLIP_POLL_INTERVAL_SECONDS
+    eff_idle_wait = _resolve_idle_wait_seconds(idle_wait_seconds)
 
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -807,26 +877,92 @@ def call_paperclip_agent_llm(
         if http_client is not None:
             return http_client.request(method, url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS, **kwargs)
         with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
-            return client.request(method, url, headers=headers, **kwargs)
+            return client.request(method, url, headers=headers, timeout=HTTP_TIMEOUT_SECONDS, **kwargs)
 
-    # 1. Pre-flight live-agent contention guard (fail-closed on HTTP >= 400)
+    # Serialize concurrent in-process backtest calls against the single live Haziq agent.
+    lock_acquired = _PAPERCLIP_BACKTEST_LOCK.acquire(timeout=eff_idle_wait) if eff_idle_wait > 0 else _PAPERCLIP_BACKTEST_LOCK.acquire(blocking=False)
+    if not lock_acquired:
+        return {
+            "action": "SKIP",
+            "confidence": 0.0,
+            "rationale": "Live Haziq agent busy (in-process backtest lock)",
+            "error": "AGENT_BUSY",
+        }
+
     try:
-        agent_resp = _request("GET", f"{api_url}/api/agents/{HAZIQ_AGENT_ID}")
-        if agent_resp.status_code >= 400:
+        return _call_paperclip_agent_llm_locked(
+            symbol=symbol,
+            ny_date=ny_date,
+            sim_cutoff_iso=sim_cutoff_iso,
+            indicators=indicators,
+            news_items=news_items,
+            api_url=api_url,
+            company_id=company_id,
+            project_id=project_id,
+            agent_id=HAZIQ_AGENT_ID,
+            eff_timeout=eff_timeout,
+            eff_poll=eff_poll,
+            eff_idle_wait=eff_idle_wait,
+            request_fn=_request,
+            cancel_event=cancel_event,
+        )
+    finally:
+        _PAPERCLIP_BACKTEST_LOCK.release()
+
+
+def _call_paperclip_agent_llm_locked(
+    *,
+    symbol: str,
+    ny_date: str,
+    sim_cutoff_iso: str,
+    indicators: Dict[str, Any],
+    news_items: List[Dict[str, Any]],
+    api_url: str,
+    company_id: str,
+    project_id: Optional[str],
+    agent_id: str,
+    eff_timeout: float,
+    eff_poll: float,
+    eff_idle_wait: float,
+    request_fn: Callable[..., httpx.Response],
+    cancel_event: Optional[threading.Event] = None,
+) -> Dict[str, Any]:
+    _request = request_fn
+    HAZIQ_AGENT_ID = agent_id
+
+    # 1. Pre-flight live-agent contention guard with bounded idle wait (fail-closed on HTTP >= 400 / invalid status)
+    try:
+        agent_status, wait_err = _wait_for_agent_idle(
+            _request, api_url, HAZIQ_AGENT_ID, eff_idle_wait, eff_poll, error_prefix="PREFLIGHT_HTTP", cancel_event=cancel_event
+        )
+        if wait_err is not None:
+            if wait_err == "CANCELLED":
+                return {
+                    "action": "SKIP",
+                    "confidence": 0.0,
+                    "rationale": "Paperclip backtest cancelled by user",
+                    "error": "CANCELLED",
+                }
+            if wait_err == "AGENT_BUSY":
+                return {
+                    "action": "SKIP",
+                    "confidence": 0.0,
+                    "rationale": f"Live Haziq agent busy ({agent_status})",
+                    "error": "AGENT_BUSY",
+                }
+            if wait_err == "INVALID_AGENT_STATUS":
+                return {
+                    "action": "SKIP",
+                    "confidence": 0.0,
+                    "rationale": "Paperclip pre-flight returned invalid/missing agent status",
+                    "error": wait_err,
+                }
+            status_code = wait_err.removeprefix("PREFLIGHT_HTTP_")
             return {
                 "action": "SKIP",
                 "confidence": 0.0,
-                "rationale": f"Paperclip pre-flight HTTP {agent_resp.status_code}",
-                "error": f"PREFLIGHT_HTTP_{agent_resp.status_code}",
-            }
-        agent_data = agent_resp.json()
-        agent_status = str((agent_data or {}).get("status") or "").strip().lower()
-        if agent_status in _ACTIVE_AGENT_STATUSES:
-            return {
-                "action": "SKIP",
-                "confidence": 0.0,
-                "rationale": f"Live Haziq agent busy ({agent_status})",
-                "error": "AGENT_BUSY",
+                "rationale": f"Paperclip pre-flight HTTP {status_code}",
+                "error": wait_err,
             }
     except Exception as exc:
         logger.warning("Paperclip pre-flight agent check failed for %s: %s", symbol, type(exc).__name__)
@@ -846,6 +982,8 @@ def call_paperclip_agent_llm(
             "error": "CANCELLED",
         }
     issue_id: Optional[str] = None
+    got_verdict = False
+    issue_is_terminal = False
     body: Dict[str, Any] = {
         "title": f"[BACKTEST] {symbol} {ny_date}",
         "description": _build_paperclip_backtest_description(symbol, ny_date, sim_cutoff_iso, indicators, news_items),
@@ -855,6 +993,29 @@ def call_paperclip_agent_llm(
     }
     if project_id:
         body["projectId"] = project_id
+
+    def _settle_after_verdict() -> None:
+        if eff_idle_wait <= 0:
+            return
+        try:
+            post_status, post_err = _wait_for_agent_idle(
+                _request, api_url, HAZIQ_AGENT_ID, eff_idle_wait, eff_poll, error_prefix="POST_VERDICT_HTTP"
+            )
+            if post_err is not None:
+                logger.warning(
+                    "Paperclip post-verdict idle wait for %s (%s) ended with %s (status=%s)",
+                    symbol,
+                    issue_id,
+                    post_err,
+                    post_status,
+                )
+        except Exception as post_exc:
+            logger.warning(
+                "Paperclip post-verdict idle wait failed for %s (%s): %s",
+                symbol,
+                issue_id,
+                type(post_exc).__name__,
+            )
 
     try:
         create_resp = _request("POST", f"{api_url}/api/companies/{company_id}/issues", json=body)
@@ -901,6 +1062,8 @@ def call_paperclip_agent_llm(
                 }
             verdict = _poll_verdict_once()
             if verdict is not None:
+                got_verdict = True
+                _settle_after_verdict()
                 return verdict
 
             if cancel_event is not None and cancel_event.is_set():
@@ -912,11 +1075,16 @@ def call_paperclip_agent_llm(
                 }
             status_resp = _request("GET", f"{api_url}/api/issues/{issue_id}")
             if status_resp.status_code < 400:
-                issue_status = str((status_resp.json() or {}).get("status") or "").strip().lower()
+                status_data = status_resp.json()
+                raw_issue_status = status_data.get("status") if isinstance(status_data, dict) else None
+                issue_status = raw_issue_status.strip().lower() if isinstance(raw_issue_status, str) else ""
                 if issue_status in _TERMINAL_ISSUE_STATUSES:
+                    issue_is_terminal = True
                     # One final comment check in case agent posted verdict just before marking done.
                     final_verdict = _poll_verdict_once()
                     if final_verdict is not None:
+                        got_verdict = True
+                        _settle_after_verdict()
                         return final_verdict
                     return {
                         "action": "SKIP",
@@ -956,12 +1124,42 @@ def call_paperclip_agent_llm(
         }
     finally:
         if issue_id:
-            try:
-                patch_resp = _request("PATCH", f"{api_url}/api/issues/{issue_id}", json={"status": "cancelled"})
-                if patch_resp.status_code >= 400:
-                    logger.warning("Failed to cancel backtest issue %s: HTTP %s", issue_id, patch_resp.status_code)
-            except Exception as cleanup_exc:
-                logger.warning("Failed to cancel backtest issue %s: %s", issue_id, type(cleanup_exc).__name__)
+            should_cancel = not got_verdict
+            if got_verdict and not issue_is_terminal:
+                try:
+                    check_resp = _request("GET", f"{api_url}/api/issues/{issue_id}")
+                    if check_resp.status_code >= 500:
+                        check_resp = _request("GET", f"{api_url}/api/issues/{issue_id}")
+                    if check_resp.status_code >= 400:
+                        logger.warning(
+                            "Failed to verify final status for backtest issue %s: HTTP %s",
+                            issue_id,
+                            check_resp.status_code,
+                        )
+                    else:
+                        check_data = check_resp.json()
+                        raw_final_status = check_data.get("status") if isinstance(check_data, dict) else None
+                        final_status = raw_final_status.strip().lower() if isinstance(raw_final_status, str) else ""
+                        if not final_status:
+                            logger.warning(
+                                "Failed to verify final status for backtest issue %s: invalid/missing status",
+                                issue_id,
+                            )
+                        else:
+                            should_cancel = final_status not in _TERMINAL_ISSUE_STATUSES
+                except Exception as check_exc:
+                    logger.warning(
+                        "Failed to verify final status for backtest issue %s: %s",
+                        issue_id,
+                        type(check_exc).__name__,
+                    )
+            if should_cancel:
+                try:
+                    patch_resp = _request("PATCH", f"{api_url}/api/issues/{issue_id}", json={"status": "cancelled"})
+                    if patch_resp.status_code >= 400:
+                        logger.warning("Failed to cancel backtest issue %s: HTTP %s", issue_id, patch_resp.status_code)
+                except Exception as cleanup_exc:
+                    logger.warning("Failed to cancel backtest issue %s: %s", issue_id, type(cleanup_exc).__name__)
 
 
 def call_stateless_llm(
