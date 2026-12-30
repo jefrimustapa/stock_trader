@@ -768,8 +768,16 @@ def call_paperclip_agent_llm(
     *,
     timeout_seconds: Optional[float] = None,
     poll_interval_seconds: Optional[float] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Run an isolated [BACKTEST] verdict through Paperclip's live Trade: Haziq agent."""
+    if cancel_event is not None and cancel_event.is_set():
+        return {
+            "action": "SKIP",
+            "confidence": 0.0,
+            "rationale": "Paperclip backtest cancelled by user",
+            "error": "CANCELLED",
+        }
     from .paperclip_dispatcher import HAZIQ_AGENT_ID
 
     api_url, api_key, company_id, project_id, run_id = _get_paperclip_config()
@@ -830,6 +838,13 @@ def call_paperclip_agent_llm(
         }
 
     # 2. Create isolated [BACKTEST] issue (auto-wakes assignee with issue_assigned)
+    if cancel_event is not None and cancel_event.is_set():
+        return {
+            "action": "SKIP",
+            "confidence": 0.0,
+            "rationale": "Paperclip backtest cancelled by user",
+            "error": "CANCELLED",
+        }
     issue_id: Optional[str] = None
     body: Dict[str, Any] = {
         "title": f"[BACKTEST] {symbol} {ny_date}",
@@ -877,6 +892,13 @@ def call_paperclip_agent_llm(
 
         deadline = time.monotonic() + eff_timeout
         while time.monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "action": "SKIP",
+                    "confidence": 0.0,
+                    "rationale": "Paperclip backtest cancelled by user",
+                    "error": "CANCELLED",
+                }
             verdict = _poll_verdict_once()
             if verdict is not None:
                 return verdict
@@ -899,7 +921,17 @@ def call_paperclip_agent_llm(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            time.sleep(min(eff_poll, remaining))
+            sleep_for = min(eff_poll, remaining)
+            if cancel_event is not None:
+                if cancel_event.wait(timeout=sleep_for):
+                    return {
+                        "action": "SKIP",
+                        "confidence": 0.0,
+                        "rationale": "Paperclip backtest cancelled by user",
+                        "error": "CANCELLED",
+                    }
+            else:
+                time.sleep(sleep_for)
 
         return {
             "action": "SKIP",
@@ -932,8 +964,17 @@ def call_stateless_llm(
     indicators: Dict[str, Any],
     news_items: List[Dict[str, Any]],
     http_client: Optional[httpx.Client] = None,
+    *,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Route to OpenAI-compatible override if BACKTEST_LLM_* set, else live Paperclip agent."""
+    if cancel_event is not None and cancel_event.is_set():
+        return {
+            "action": "SKIP",
+            "confidence": 0.0,
+            "rationale": "Backtest cancelled by user",
+            "error": "CANCELLED",
+        }
     backend = get_active_llm_backend()
     if backend == "paperclip":
         return call_paperclip_agent_llm(
@@ -943,6 +984,7 @@ def call_stateless_llm(
             indicators=indicators,
             news_items=news_items,
             http_client=http_client,
+            cancel_event=cancel_event,
         )
     if backend != "openai_compat":
         return {

@@ -12,6 +12,8 @@ import logging
 import math
 import re
 import sqlite3
+import threading
+import time as _time
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -965,6 +967,20 @@ def _close_sim_position(
     return trade, net_pnl
 
 
+class BacktestCancelledError(Exception):
+    """Raised cooperatively when a running full-system backtest is cancelled."""
+
+    def __init__(self, partial_result: Optional[Dict[str, Any]] = None):
+        super().__init__("Backtest cancelled by user")
+        self.partial_result = partial_result
+
+
+def _clamp_progress_pct(value: float) -> float:
+    if not math.isfinite(value):
+        return 0.0
+    return round(max(0.0, min(100.0, value)), 1)
+
+
 def run_full_system_backtest(
     source_db_path: Path | str,
     cache: BacktestKlineCache,
@@ -979,6 +995,8 @@ def run_full_system_backtest(
     llm_caller: Optional[Callable[..., Dict[str, Any]]] = None,
     broad_pool_fetcher: Optional[Callable[[], List[str]]] = None,
     spark_fetcher: Optional[Callable[[List[str]], Dict[str, List[Dict[str, Any]]]]] = None,
+    on_progress: Optional[Callable[..., None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Run a point-in-time L0 -> L4 full system simulation over [from_date, to_date]."""
     screener_cfg = load_active_screener_config(screener_db_path if screener_db_path is not None else source_db_path)
@@ -1439,6 +1457,116 @@ def run_full_system_backtest(
         max_dropped_news_by_day_sym[dk] = max(max_dropped_news_by_day_sym.get(dk, 0), int(dropped or 0))
         return items, int(dropped or 0)
 
+    def _build_result_payload(progress_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        total_used_news = len(seen_used_news)
+        total_dropped_future_news = sum(max_dropped_news_by_day_sym.values())
+        summary, equity_curve = _compute_summary(trades, config.starting_equity, decision_log=decision_log)
+        payload: Dict[str, Any] = {
+            "meta": {
+                "engine_mode": "full_system",
+                "sim_mode": sim_mode,
+                "cooldown_minutes": cooldown_minutes,
+                "post_exit_cooldown_minutes": post_exit_cooldown_minutes,
+                "data_provider": data_provider,
+                "decision_engine": decision_engine,
+                "llm_backend": llm_backend if decision_engine == "llm" else None,
+                "llm_call_cap": None,
+                "include_news": bool(include_news),
+                "effective_mode": effective_mode,
+                "from_date": config.from_date,
+                "to_date": config.to_date,
+                "interval": eff_interval,
+                "interval_fallback_reason": interval_fallback_reason,
+                "symbols_scanned": universe,
+                "l0_funnel": l0_funnel,
+                "llm_calls_used": llm_calls_used,
+                "mode_exit_enforcement_enabled": True if effective_mode == "DAY" else eff_mode_exit_enforcement,
+                "allow_scale_in": eff_allow_scale_in,
+                "max_buying_power": eff_max_buying_power,
+                "scan_interval_seconds": scan_interval_seconds,
+                "skip_counts_by_reason": dict(skip_counts_by_reason),
+                "rule5_adv20_symbols_covered": len(daily_adv20_by_sym),
+                "screener_config_used": screener_cfg_used,
+            },
+            "summary": summary,
+            "cache": cache.stats(),
+            "equity_curve": equity_curve,
+            "trades": list(trades),
+            "decision_log": list(decision_log),
+            "news_audit": {
+                "used_news_count": total_used_news,
+                "dropped_future_news": total_dropped_future_news,
+            },
+        }
+        if progress_info is not None:
+            payload["meta"]["progress"] = progress_info
+        return payload
+
+    last_progress_emit_mono = 0.0
+    total_trade_days = max(1, len(trade_dates))
+    active_daily_lots: List[Dict[str, Any]] = []
+
+    def _current_open_pos_count() -> int:
+        if is_daily:
+            return len(active_daily_lots)
+        return sum(len(lots) for lots in open_positions.values())
+
+    def _emit_progress(
+        pct: float,
+        phase: str,
+        sim_time: Optional[str] = None,
+        *,
+        day_index: int = 0,
+        force: bool = False,
+        include_snapshot: bool = True,
+        current_symbol: Optional[str] = None,
+    ) -> None:
+        nonlocal last_progress_emit_mono
+        if on_progress is None:
+            return
+        now_mono = _time.monotonic()
+        if not force and (now_mono - last_progress_emit_mono) < 1.5:
+            return
+        last_progress_emit_mono = now_mono
+        open_pos_count = _current_open_pos_count()
+        progress_info: Dict[str, Any] = {
+            "progress_pct": _clamp_progress_pct(pct),
+            "phase": phase,
+            "sim_time": sim_time,
+            "day_index": day_index,
+            "total_days": len(trade_dates),
+            "llm_calls_used": llm_calls_used,
+            "open_positions_count": open_pos_count,
+            "trades_count": len(trades),
+            "decision_log_count": len(decision_log),
+            "cancel_requested": bool(cancel_event is not None and cancel_event.is_set()),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if current_symbol:
+            progress_info["current_symbol"] = current_symbol
+        snapshot = _build_result_payload(progress_info) if include_snapshot else None
+        try:
+            on_progress(progress_info, snapshot, force=force)
+        except Exception as exc:
+            logger.warning("Backtest progress callback failed: %s", exc)
+
+    def _check_cancelled(phase: str, sim_time: Optional[str], day_index: int, pct: float) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            progress_info = {
+                "progress_pct": _clamp_progress_pct(pct),
+                "phase": "CANCELLED",
+                "sim_time": sim_time,
+                "day_index": day_index,
+                "total_days": len(trade_dates),
+                "llm_calls_used": llm_calls_used,
+                "open_positions_count": _current_open_pos_count(),
+                "trades_count": len(trades),
+                "decision_log_count": len(decision_log),
+                "cancel_requested": True,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            raise BacktestCancelledError(partial_result=_build_result_payload(progress_info))
+
     def _eval_decision(
         sym: str,
         ny_date: str,
@@ -1448,14 +1576,27 @@ def run_full_system_backtest(
     ) -> Tuple[str, float, str]:
         nonlocal llm_calls_used
         if decision_engine == "llm":
-            llm_calls_used += 1
-            llm_res = llm_fn(
-                symbol=sym,
-                ny_date=ny_date,
-                sim_cutoff_iso=sim_cutoff_iso,
-                indicators=indicators,
-                news_items=news_items,
-            )
+            if cancel_event is not None and cancel_event.is_set():
+                return "SKIP", 0.0, "Cancelled by user"
+            if llm_caller is None:
+                llm_res = call_stateless_llm(
+                    symbol=sym,
+                    ny_date=ny_date,
+                    sim_cutoff_iso=sim_cutoff_iso,
+                    indicators=indicators,
+                    news_items=news_items,
+                    cancel_event=cancel_event,
+                )
+            else:
+                llm_res = llm_fn(
+                    symbol=sym,
+                    ny_date=ny_date,
+                    sim_cutoff_iso=sim_cutoff_iso,
+                    indicators=indicators,
+                    news_items=news_items,
+                )
+            if str(llm_res.get("error") or "").upper() != "CANCELLED":
+                llm_calls_used += 1
             raw_conf = llm_res.get("confidence", 0.0)
             try:
                 conf_val = 0.0 if isinstance(raw_conf, bool) else float(raw_conf)
@@ -1513,7 +1654,10 @@ def run_full_system_backtest(
         else config.from_date
     )
     bars_by_symbol: Dict[str, List[Tuple[datetime, Dict[str, Any]]]] = {}
-    for sym in universe:
+    total_universe = max(1, len(universe))
+    _emit_progress(0.0, "FETCHING_BARS", None, day_index=0, force=True, include_snapshot=True)
+    for sym_idx, sym in enumerate(universe):
+        _check_cancelled("FETCHING_BARS", sym, 0, (sym_idx / total_universe) * 10.0)
         raw_bars = cache.get_bars(sym, eff_interval, fetch_start, config.to_date)
         parsed: List[Tuple[datetime, Dict[str, Any]]] = []
         for b in raw_bars:
@@ -1522,11 +1666,22 @@ def run_full_system_backtest(
                 parsed.append((dt, b))
         parsed.sort(key=lambda x: x[0])
         bars_by_symbol[sym] = parsed
+        _emit_progress(
+            ((sym_idx + 1) / total_universe) * 10.0,
+            "FETCHING_BARS",
+            None,
+            day_index=0,
+            force=(sym_idx == len(universe) - 1),
+            include_snapshot=False,
+            current_symbol=sym,
+        )
 
     if is_daily:
         pending_pnl_by_exit_date: Dict[str, float] = {}
-        active_daily_lots: List[Dict[str, Any]] = []
-        for ny_date in trade_dates:
+        active_daily_lots.clear()
+        for day_idx, ny_date in enumerate(trade_dates):
+            day_base_pct = 10.0 + (day_idx / total_trade_days) * 90.0
+            _check_cancelled("SIMULATING", ny_date, day_idx + 1, day_base_pct)
             # Credit realized PnL and release multi-day open lots strictly AFTER their exit_date (no same-day lookahead).
             due_dates = [d for d in list(pending_pnl_by_exit_date.keys()) if d < ny_date]
             for due_d in due_dates:
@@ -1540,6 +1695,7 @@ def run_full_system_backtest(
                 sim_tod = d_win_start
             sim_cutoff_ny = datetime.combine(day_d, sim_tod, tzinfo=NY_TZ)
             sim_cutoff_utc = sim_cutoff_ny.astimezone(timezone.utc)
+            _emit_progress(day_base_pct, "SIMULATING", sim_cutoff_ny.isoformat(), day_index=day_idx + 1, force=(day_idx == 0))
             day_allocated = sum(float(lot["notional"]) for lot in active_daily_lots)
             day_open_syms = {lot["symbol"] for lot in active_daily_lots}
             day_open_count = len(day_open_syms)
@@ -1562,7 +1718,9 @@ def run_full_system_backtest(
                     dedup_key="NO_L0_DATA_FOR_DATE",
                 )
                 continue
-            for sym in universe:
+            for sym_idx, sym in enumerate(universe):
+                sym_pct = day_base_pct + ((sym_idx + 1) / total_universe) * (90.0 / total_trade_days)
+                _check_cancelled("SIMULATING", sim_cutoff_ny.isoformat(), day_idx + 1, sym_pct)
                 if day_snap_allowed is not None and sym not in day_snap_allowed:
                     continue
                 all_sym_bars = bars_by_symbol.get(sym, [])
@@ -1601,6 +1759,7 @@ def run_full_system_backtest(
                 action, confidence, rationale = _eval_decision(
                     sym, ny_date, sim_cutoff_ny.isoformat(), indicators, news_items
                 )
+                _check_cancelled("SIMULATING", sim_cutoff_ny.isoformat(), day_idx + 1, sym_pct)
                 if action != "BUY":
                     _emit_skip(
                         ny_date,
@@ -1751,12 +1910,16 @@ def run_full_system_backtest(
                     "news_used": len(news_items),
                     "news_dropped_future": dropped_future,
                 })
+                _emit_progress(sym_pct, "SIMULATING", sim_cutoff_ny.isoformat(), day_index=day_idx + 1, force=False)
         # Settle any remaining realized PnL after final date.
         for rem_pnl in pending_pnl_by_exit_date.values():
             equity_state = max(0.0, round(equity_state + rem_pnl, 2))
     else:
         # Continuous intraday bar-by-bar loop mirroring live monitoring (60s exit sentinel + scan_interval_seconds entry scan).
-        for ny_date in trade_dates:
+        sim_started_emitted = False
+        for day_idx, ny_date in enumerate(trade_dates):
+            day_base_pct = 10.0 + (day_idx / total_trade_days) * 90.0
+            _check_cancelled("SIMULATING", ny_date, day_idx + 1, day_base_pct)
             last_dispatched_by_sym.clear()
             day_d = datetime.strptime(ny_date, "%Y-%m-%d").date()
             d_win_start, d_win_cutoff, d_eod_cutoff = resolve_sim_session_window(day_d, effective_mode, config)
@@ -1811,8 +1974,14 @@ def run_full_system_backtest(
                 continue
 
             last_scan_dt: Optional[datetime] = None
-            for t in sorted(ts_set):
+            sorted_ts = sorted(ts_set)
+            total_ts = max(1, len(sorted_ts))
+            for ts_idx, t in enumerate(sorted_ts):
                 t_iso = t.isoformat()
+                t_pct = day_base_pct + ((ts_idx + 1) / total_ts) * (90.0 / total_trade_days)
+                _check_cancelled("SIMULATING", t_iso, day_idx + 1, t_pct)
+                _emit_progress(t_pct, "SIMULATING", t_iso, day_index=day_idx + 1, force=(not sim_started_emitted))
+                sim_started_emitted = True
                 t_utc = t.astimezone(timezone.utc)
                 t_tod = t.timetz().replace(tzinfo=None)
 
@@ -1918,6 +2087,7 @@ def run_full_system_backtest(
                                 "news_used": 0,
                                 "news_dropped_future": 0,
                             })
+                            _emit_progress(t_pct, "SIMULATING", t_iso, day_index=day_idx + 1, force=False)
                         else:
                             remaining_lots.append(pos)
                     if remaining_lots:
@@ -1968,6 +2138,7 @@ def run_full_system_backtest(
 
                 limits = _position_limits()
                 for sym in syms_at_t:
+                    _check_cancelled("SIMULATING", t_iso, day_idx + 1, t_pct)
                     if day_snap_allowed is not None and sym not in day_snap_allowed:
                         continue
                     bar = day_bar_map_by_sym[sym][t]
@@ -2022,6 +2193,7 @@ def run_full_system_backtest(
 
                     news_items, dropped_future = _get_news(ny_date, sym, t_utc)
                     action, confidence, rationale = _eval_decision(sym, ny_date, t_iso, indicators, news_items)
+                    _check_cancelled("SIMULATING", t_iso, day_idx + 1, t_pct)
                     if action != "BUY":
                         _emit_skip(
                             ny_date,
@@ -2142,6 +2314,7 @@ def run_full_system_backtest(
                         "news_used": len(news_items),
                         "news_dropped_future": dropped_future,
                     })
+                    _emit_progress(t_pct, "SIMULATING", t_iso, day_index=day_idx + 1, force=False)
 
             # Mandatory end-of-day flatten for DAY mode (independent of mode_exit_enforcement_enabled).
             if effective_mode == "DAY":
@@ -2195,43 +2368,17 @@ def run_full_system_backtest(
                     "news_dropped_future": 0,
                 })
 
-    total_used_news = len(seen_used_news)
-    total_dropped_future_news = sum(max_dropped_news_by_day_sym.values())
-    summary, equity_curve = _compute_summary(trades, config.starting_equity, decision_log=decision_log)
-    return {
-        "meta": {
-            "engine_mode": "full_system",
-            "sim_mode": sim_mode,
-            "cooldown_minutes": cooldown_minutes,
-            "post_exit_cooldown_minutes": post_exit_cooldown_minutes,
-            "data_provider": data_provider,
-            "decision_engine": decision_engine,
-            "llm_backend": llm_backend if decision_engine == "llm" else None,
-            "llm_call_cap": None,
-            "include_news": bool(include_news),
-            "effective_mode": effective_mode,
-            "from_date": config.from_date,
-            "to_date": config.to_date,
-            "interval": eff_interval,
-            "interval_fallback_reason": interval_fallback_reason,
-            "symbols_scanned": universe,
-            "l0_funnel": l0_funnel,
-            "llm_calls_used": llm_calls_used,
-            "mode_exit_enforcement_enabled": True if effective_mode == "DAY" else eff_mode_exit_enforcement,
-            "allow_scale_in": eff_allow_scale_in,
-            "max_buying_power": eff_max_buying_power,
-            "scan_interval_seconds": scan_interval_seconds,
-            "skip_counts_by_reason": skip_counts_by_reason,
-            "rule5_adv20_symbols_covered": len(daily_adv20_by_sym),
-            "screener_config_used": screener_cfg_used,
-        },
-        "summary": summary,
-        "cache": cache.stats(),
-        "equity_curve": equity_curve,
-        "trades": trades,
-        "decision_log": decision_log,
-        "news_audit": {
-            "used_news_count": total_used_news,
-            "dropped_future_news": total_dropped_future_news,
-        },
+    final_progress = {
+        "progress_pct": 100.0,
+        "phase": "COMPLETED",
+        "sim_time": config.to_date,
+        "day_index": len(trade_dates),
+        "total_days": len(trade_dates),
+        "llm_calls_used": llm_calls_used,
+        "open_positions_count": 0,
+        "trades_count": len(trades),
+        "decision_log_count": len(decision_log),
+        "cancel_requested": False,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+    return _build_result_payload(final_progress)
