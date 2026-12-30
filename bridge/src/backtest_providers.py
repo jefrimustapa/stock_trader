@@ -903,6 +903,13 @@ def call_paperclip_agent_llm(
             if verdict is not None:
                 return verdict
 
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "action": "SKIP",
+                    "confidence": 0.0,
+                    "rationale": "Paperclip backtest cancelled by user",
+                    "error": "CANCELLED",
+                }
             status_resp = _request("GET", f"{api_url}/api/issues/{issue_id}")
             if status_resp.status_code < 400:
                 issue_status = str((status_resp.json() or {}).get("status") or "").strip().lower()

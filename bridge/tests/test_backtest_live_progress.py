@@ -621,6 +621,60 @@ class TestBacktestLiveProgressAndCancel(unittest.TestCase):
             self.assertEqual(final["error"], "Cancelled during server shutdown")
             self.assertEqual(final["progress"]["phase"], "FAILED")
 
+    def test_concurrent_cancel_and_completion_never_stuck_or_corrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            runs_db = tmp_path / "backtest_runs.sqlite"
+            src_db = tmp_path / "agent_activity.sqlite"
+            cache_db = tmp_path / "backtest_cache.sqlite"
+            _init_source_db(src_db)
+            store = BacktestRunStore(
+                runs_db_path=runs_db,
+                source_db_path=src_db,
+                cache_db_path=cache_db,
+                client_provider=lambda: MagicMock(),
+            )
+            try:
+                for _ in range(10):
+                    gate = threading.Barrier(2)
+
+                    def fast_sim(source_db, cache, config, *, on_progress=None, cancel_event=None, **kwargs):
+                        gate.wait(timeout=3.0)
+                        if cancel_event.is_set():
+                            raise BacktestCancelledError(
+                                partial_result={
+                                    "meta": {"progress": {"progress_pct": 90.0, "phase": "CANCELLED"}},
+                                    "summary": {},
+                                    "trades": [],
+                                    "decision_log": [],
+                                }
+                            )
+                        return {
+                            "meta": {"progress": {"progress_pct": 100.0, "phase": "COMPLETED"}},
+                            "summary": {},
+                            "trades": [],
+                            "decision_log": [],
+                        }
+
+                    with patch("bridge.src.backtest_simulator.run_full_system_backtest", side_effect=fast_sim), \
+                         patch("bridge.src.backtest_providers.build_moomoo_subscribed_fetcher", return_value=lambda *a: {"status": "OK", "is_complete": True, "candles": []}):
+                        cfg = BacktestConfig(from_date="2026-12-29", to_date="2026-12-29", trading_mode="DAY", interval="5m")
+                        run_id = store.submit_run(config=cfg, engine_mode="full_system", symbols=["US.NVDA"])["run_id"]
+                        t = threading.Thread(target=lambda: (gate.wait(timeout=3.0), store.cancel_run(run_id)))
+                        t.start()
+                        t.join(timeout=5.0)
+                        deadline = time.monotonic() + 5.0
+                        while time.monotonic() < deadline:
+                            row = store.get_run(run_id)
+                            if row and row["status"] in ("COMPLETED", "CANCELLED"):
+                                break
+                            time.sleep(0.02)
+                        final = store.get_run(run_id)
+                        self.assertIn(final["status"], ("COMPLETED", "CANCELLED"))
+                        self.assertEqual(final["progress"]["phase"], final["status"])
+            finally:
+                store.shutdown(wait=False, cancel_futures=True)
+
 
 if __name__ == "__main__":
     unittest.main()

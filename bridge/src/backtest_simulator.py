@@ -1503,6 +1503,7 @@ def run_full_system_backtest(
         return payload
 
     last_progress_emit_mono = 0.0
+    last_snapshot_emit_mono = 0.0
     total_trade_days = max(1, len(trade_dates))
     active_daily_lots: List[Dict[str, Any]] = []
 
@@ -1521,7 +1522,7 @@ def run_full_system_backtest(
         include_snapshot: bool = True,
         current_symbol: Optional[str] = None,
     ) -> None:
-        nonlocal last_progress_emit_mono
+        nonlocal last_progress_emit_mono, last_snapshot_emit_mono
         if on_progress is None:
             return
         now_mono = _time.monotonic()
@@ -1544,7 +1545,13 @@ def run_full_system_backtest(
         }
         if current_symbol:
             progress_info["current_symbol"] = current_symbol
-        snapshot = _build_result_payload(progress_info) if include_snapshot else None
+        # Adaptive snapshot throttle prevents O(N^2) serialization/WAL churn on huge logs.
+        log_len = len(decision_log)
+        snap_interval = 5.0 if log_len > 5000 else (3.0 if log_len > 1000 else 1.5)
+        emit_snapshot = include_snapshot and (force or (now_mono - last_snapshot_emit_mono) >= snap_interval)
+        snapshot = _build_result_payload(progress_info) if emit_snapshot else None
+        if emit_snapshot:
+            last_snapshot_emit_mono = now_mono
         try:
             on_progress(progress_info, snapshot, force=force)
         except Exception as exc:
@@ -2375,7 +2382,7 @@ def run_full_system_backtest(
         "day_index": len(trade_dates),
         "total_days": len(trade_dates),
         "llm_calls_used": llm_calls_used,
-        "open_positions_count": 0,
+        "open_positions_count": _current_open_pos_count(),
         "trades_count": len(trades),
         "decision_log_count": len(decision_log),
         "cancel_requested": False,

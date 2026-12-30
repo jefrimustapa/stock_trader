@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .backtest_cache import BacktestKlineCache
 from .backtest_engine import BacktestConfig, _is_same_or_sidecar, run_backtest
+from .backtest_simulator import _clamp_progress_pct
 from .config import BridgeConfig
 from .moomoo_client import get_moomoo_client
 
@@ -541,7 +542,6 @@ class BacktestRunStore:
 
             def _finalize_cancelled(partial: Optional[Dict[str, Any]]) -> None:
                 finished_at = datetime.now(timezone.utc).isoformat()
-                from .backtest_simulator import _clamp_progress_pct
 
                 existing_prog = (
                     dict(partial.get("meta", {}).get("progress"))
@@ -576,7 +576,19 @@ class BacktestRunStore:
                         logger.warning("Failed to serialize partial result for cancelled run %s: %s", run_id, ser_exc)
                         partial_summary_json = None
                         partial_result_json = None
-                progress_json = json.dumps(cancel_progress, allow_nan=False)
+                try:
+                    progress_json = json.dumps(cancel_progress, allow_nan=False)
+                except (TypeError, ValueError) as prog_exc:
+                    logger.warning("Failed to serialize cancel_progress for %s: %s", run_id, prog_exc)
+                    progress_json = json.dumps(
+                        {
+                            "progress_pct": safe_pct,
+                            "phase": "CANCELLED",
+                            "cancel_requested": True,
+                            "updated_at": finished_at,
+                        },
+                        allow_nan=False,
+                    )
                 cconn = self._connect()
                 try:
                     with cconn:

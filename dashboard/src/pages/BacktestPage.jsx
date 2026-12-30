@@ -445,6 +445,18 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         }
         if (outcome.detail) {
           consecutiveErrors = 0;
+          setRuns((prev) =>
+            prev.map((r) =>
+              r.run_id === runId
+                ? {
+                    ...r,
+                    status: outcome.detail.status,
+                    progress: outcome.detail.progress,
+                    summary: outcome.detail.summary ?? r.summary,
+                  }
+                : r
+            )
+          );
           if (outcome.detail.status !== 'PENDING' && outcome.detail.status !== 'RUNNING') {
             if (outcome.detail.status === 'CANCELLED') {
               setInfoMsg(`Cancelled backtest run ${runId}.`);
@@ -622,6 +634,12 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       if (!mountedRef.current) return;
       if (!res.ok) {
         setErrorMsg(body?.error || body?.detail || `Failed to cancel run (HTTP ${res.status})`);
+        if (res.status === 409) {
+          await Promise.all([
+            activeRunIdRef.current === runId ? loadRunDetail(runId) : Promise.resolve(),
+            fetchRuns(),
+          ]);
+        }
         return;
       }
       const stillViewing = activeRunIdRef.current === runId;
