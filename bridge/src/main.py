@@ -2,7 +2,8 @@ import asyncio
 import logging
 import sys
 from contextlib import asynccontextmanager
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Any, Optional
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -64,6 +65,62 @@ def configure_logging() -> None:
 configure_logging()
 logger = logging.getLogger(__name__)
 
+
+def _should_skip_deferred_dispatch(
+    current_gen_at: Optional[str],
+    now_utc: datetime,
+    deferred_gen_at: Optional[str],
+    deferred_until_utc: Optional[datetime],
+) -> bool:
+    if not current_gen_at or not deferred_gen_at or deferred_until_utc is None:
+        return False
+    return current_gen_at == deferred_gen_at and now_utc < deferred_until_utc
+
+
+def _update_deferral_state(
+    disp_res: Any,
+    current_gen_at: str,
+    last_dispatched_generated_at: Optional[str],
+    deferred_gen_at: Optional[str],
+    deferred_until_utc: Optional[datetime],
+) -> tuple[Optional[str], Optional[str], Optional[datetime]]:
+    if isinstance(disp_res, dict) and disp_res.get("status") in (
+        "CYCLE_PENDING_SKIPPED",
+        "DISPATCH_FAILED",
+        "IN_PROGRESS_SKIPPED",
+    ):
+        return last_dispatched_generated_at, deferred_gen_at, deferred_until_utc
+
+    try:
+        dispatched_count = int(disp_res.get("candidates_dispatched", 0) or 0) if isinstance(disp_res, dict) else 0
+    except (TypeError, ValueError):
+        dispatched_count = 0
+
+    if (
+        isinstance(disp_res, dict)
+        and disp_res.get("buy_window_deferred") is True
+        and dispatched_count == 0
+    ):
+        retry_raw = disp_res.get("buy_window_retry_at")
+        if isinstance(retry_raw, str) and retry_raw.strip():
+            try:
+                parsed_retry = datetime.fromisoformat(retry_raw.strip().replace("Z", "+00:00"))
+                if parsed_retry.tzinfo is None:
+                    parsed_retry = parsed_retry.replace(tzinfo=timezone.utc)
+                else:
+                    parsed_retry = parsed_retry.astimezone(timezone.utc)
+                return last_dispatched_generated_at, current_gen_at, parsed_retry
+            except ValueError:
+                logger.warning(
+                    "[PipelineLoop] Malformed buy_window_retry_at=%r; advancing watchlist timestamp to avoid spin-loop.",
+                    retry_raw,
+                )
+        else:
+            logger.warning(
+                "[PipelineLoop] Missing buy_window_retry_at on deferred dispatch; advancing watchlist timestamp to avoid spin-loop."
+            )
+    return current_gen_at, None, None
+
 reconciler = PositionReconciler(
     status_file=BridgeConfig.SENTINEL_STATUS_PATH,
     check_interval=60,
@@ -107,6 +164,8 @@ async def lifespan(app: FastAPI):
         await asyncio.sleep(5)
         pipeline = get_agent_pipeline()
         last_dispatched_generated_at: Optional[str] = None
+        deferred_gen_at: Optional[str] = None
+        deferred_until_utc: Optional[datetime] = None
         last_l4_eval_at: Optional[datetime] = None
         while True:
             scan_interval = BridgeConfig.get_scan_interval_seconds()
@@ -132,32 +191,56 @@ async def lifespan(app: FastAPI):
                 # 2. Event-driven L1->L3 dispatch whenever L0 writes a new watchlist.json (generated_at changes)
                 current_gen_at = _read_watchlist_generated_at()
                 if current_gen_at and current_gen_at != last_dispatched_generated_at:
-                    is_open, off_reason = pipeline.is_us_regular_trading_hours()
-                    if not is_open:
-                        logger.info("[PipelineLoop] Skipping L1 agent dispatch outside trading hours: %s", off_reason)
-                        last_dispatched_generated_at = current_gen_at
+                    if _should_skip_deferred_dispatch(current_gen_at, now_utc, deferred_gen_at, deferred_until_utc):
+                        pass
                     else:
-                        pipeline.update_dispatch_telemetry(
-                            loop_state="running",
-                            interval_seconds=scan_interval,
-                            last_dispatch_at=now_utc.isoformat(),
-                            clear_next_dispatch=True,
-                        )
-                        disp_res = await loop.run_in_executor(
-                            None, lambda: pipeline.dispatch_pipeline_cycle(include_active_positions=True)
-                        )
-                        if isinstance(disp_res, dict) and disp_res.get("status") in ("CYCLE_PENDING_SKIPPED", "DISPATCH_FAILED"):
-                            logger.info(
-                                "[PipelineLoop] Retaining watchlist timestamp; dispatch status=%s cycle=%s.",
-                                disp_res.get("status"),
-                                disp_res.get("active_cycle_id") or disp_res.get("cycle_id"),
-                            )
-                        else:
+                        is_open, off_reason = pipeline.is_us_regular_trading_hours()
+                        if not is_open:
+                            logger.info("[PipelineLoop] Skipping L1 agent dispatch outside trading hours: %s", off_reason)
                             last_dispatched_generated_at = current_gen_at
+                            deferred_gen_at = None
+                            deferred_until_utc = None
+                        else:
+                            pipeline.update_dispatch_telemetry(
+                                loop_state="running",
+                                interval_seconds=scan_interval,
+                                last_dispatch_at=now_utc.isoformat(),
+                                clear_next_dispatch=True,
+                            )
+                            disp_res = await loop.run_in_executor(
+                                None, lambda: pipeline.dispatch_pipeline_cycle(include_active_positions=True)
+                            )
+                            prev_last = last_dispatched_generated_at
+                            last_dispatched_generated_at, deferred_gen_at, deferred_until_utc = _update_deferral_state(
+                                disp_res=disp_res,
+                                current_gen_at=current_gen_at,
+                                last_dispatched_generated_at=last_dispatched_generated_at,
+                                deferred_gen_at=deferred_gen_at,
+                                deferred_until_utc=deferred_until_utc,
+                            )
+                            if isinstance(disp_res, dict) and disp_res.get("status") in (
+                                "CYCLE_PENDING_SKIPPED",
+                                "DISPATCH_FAILED",
+                                "IN_PROGRESS_SKIPPED",
+                            ):
+                                logger.info(
+                                    "[PipelineLoop] Retaining watchlist timestamp; dispatch status=%s cycle=%s.",
+                                    disp_res.get("status"),
+                                    disp_res.get("active_cycle_id") or disp_res.get("cycle_id"),
+                                )
+                            elif last_dispatched_generated_at == prev_last and deferred_until_utc is not None:
+                                logger.info(
+                                    "[PipelineLoop] Deferring BUY dispatch for watchlist %s until %s.",
+                                    current_gen_at,
+                                    deferred_until_utc.isoformat(),
+                                )
 
-                # Update countdown telemetry based on watchlist.generated_at + scan_interval
+                # Update countdown telemetry based on active deferral target or watchlist.generated_at + scan_interval
                 next_at_iso = None
-                if current_gen_at:
+                if current_gen_at and deferred_gen_at == current_gen_at and deferred_until_utc is not None:
+                    if deferred_until_utc > datetime.now(timezone.utc):
+                        next_at_iso = deferred_until_utc.isoformat()
+                elif current_gen_at:
                     try:
                         gen_dt = datetime.fromisoformat(current_gen_at.replace("Z", "+00:00"))
                         next_dt = gen_dt + timedelta(seconds=scan_interval)
