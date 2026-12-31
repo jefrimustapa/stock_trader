@@ -199,7 +199,7 @@ export const DOC_TOPICS = [
             ['L0: Screening & Watchlist', 'Shows the stocks the Morning Scout (Screener) found in the MOMENTUM and SETUP lanes.'],
             ['L1–L4: Agent Team Activity', 'Live audit trail of Tariq, Nawwar, Haziq, and Danial deliberations, rationale cards, and paper orders.'],
             ['K-Line Quota', 'Tracks how many of your 100 unique 30-day symbols and real-time slots are used and when they expire.'],
-            ['Settings & Gateway', 'Change filters, trading mode (DAY/SWING), buying limits, Pause Buying, Trading On/Off, and OpenD 2FA OTP sign-in.'],
+            ['Settings & Gateway', 'Change filters, trading mode (DAY/SWING), buying limits, Pause Buying, Trading On/Off, Telegram Trade Alerts (Bot Token, Chat ID, Entry/Exit toggles, Send Test), Finnhub API key, and OpenD 2FA OTP sign-in.'],
             ['Container Logs', 'Live log viewer for OpenD, Bridge, Screener, and Dashboard so you can inspect errors directly.'],
             ['Documentation', 'This plain-English guide covering every rule, formula, flow, and recovery step.'],
           ],

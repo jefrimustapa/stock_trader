@@ -652,6 +652,12 @@ class BridgeConfig:
 
     # External News & Corporate Buyout Screening (Issue #41 / HOM-428 / HOM-429)
     FINNHUB_API_KEY: str = os.getenv("FINNHUB_API_KEY", "")
+    # Telegram Trade Order Alerts (optional env fallbacks; Settings page DB overrides)
+    TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
+    TELEGRAM_ENABLED: bool = os.getenv("TELEGRAM_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+    TELEGRAM_NOTIFY_ENTRY: bool = os.getenv("TELEGRAM_NOTIFY_ENTRY", "true").strip().lower() in ("true", "1", "yes")
+    TELEGRAM_NOTIFY_EXIT: bool = os.getenv("TELEGRAM_NOTIFY_EXIT", "true").strip().lower() in ("true", "1", "yes")
     SEC_EDGAR_USER_AGENT: str = os.getenv(
         "SEC_EDGAR_USER_AGENT",
         "StockTrader/1.0 (contact@julietmike.net)"
@@ -919,6 +925,54 @@ class BridgeConfig:
             except Exception:
                 pass
         return (cls.FINNHUB_API_KEY or "").strip()
+
+    @classmethod
+    def get_telegram_settings(cls) -> dict:
+        """
+        Dynamically reads Telegram alert settings from screener_config.sqlite,
+        falling back to TELEGRAM_* env vars when DB/columns/values are absent.
+        """
+        settings = {
+            "bot_token": (cls.TELEGRAM_BOT_TOKEN or "").strip(),
+            "chat_id": (cls.TELEGRAM_CHAT_ID or "").strip(),
+            "enabled": bool(cls.TELEGRAM_ENABLED),
+            "notify_entry": bool(cls.TELEGRAM_NOTIFY_ENTRY),
+            "notify_exit": bool(cls.TELEGRAM_NOTIFY_EXIT),
+        }
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            conn = None
+            try:
+                import sqlite3
+                conn = sqlite3.connect(str(config_db), timeout=2.0)
+                conn.row_factory = sqlite3.Row
+                row = conn.execute("SELECT * FROM screener_config WHERE id = 1").fetchone()
+                if row:
+                    keys = row.keys()
+                    if "telegram_bot_token" in keys and row["telegram_bot_token"] is not None:
+                        db_token = str(row["telegram_bot_token"]).strip()
+                        if db_token:
+                            settings["bot_token"] = db_token
+                    if "telegram_chat_id" in keys and row["telegram_chat_id"] is not None:
+                        db_chat_id = str(row["telegram_chat_id"]).strip()
+                        if db_chat_id:
+                            settings["chat_id"] = db_chat_id
+                    for col_name, setting_key in (
+                        ("telegram_enabled", "enabled"),
+                        ("telegram_notify_entry", "notify_entry"),
+                        ("telegram_notify_exit", "notify_exit"),
+                    ):
+                        if col_name in keys and row[col_name] is not None:
+                            try:
+                                settings[setting_key] = int(row[col_name]) != 0
+                            except (TypeError, ValueError):
+                                logger.warning("Invalid %s in %s; keeping default %s", col_name, config_db, settings[setting_key])
+            except Exception as exc:
+                logger.warning("Failed to read Telegram settings from %s: %s", config_db, type(exc).__name__)
+            finally:
+                if conn is not None:
+                    conn.close()
+        return settings
 
     @classmethod
     def ensure_rsa_key(cls) -> Path:

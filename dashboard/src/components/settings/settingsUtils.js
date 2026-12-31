@@ -17,6 +17,12 @@ export const DEFAULT_CONFIG = {
   cycles_retention_days: 30,
   keep_order_linked_deliberations: true,
   prune_backup_files: false,
+  telegram_configured: false,
+  telegram_token_masked: '',
+  telegram_chat_id: '',
+  telegram_enabled: false,
+  telegram_notify_entry: true,
+  telegram_notify_exit: true,
 };
 
 export const SCREENER_FIELDS = [
@@ -106,6 +112,12 @@ export const FIELD_LABELS = {
   prune_backup_files: 'Prune Backups',
   finnhub_api_key: 'Finnhub API Key',
   finnhub_configured: 'Finnhub API Key',
+  telegram_bot_token: 'Telegram Bot Token',
+  telegram_configured: 'Telegram Bot Token',
+  telegram_chat_id: 'Telegram Chat ID',
+  telegram_enabled: 'Telegram Alerts',
+  telegram_notify_entry: 'Telegram Entry Alerts',
+  telegram_notify_exit: 'Telegram Exit Alerts',
 };
 
 export function validateField(field, value) {
@@ -237,8 +249,11 @@ export function formatFieldValue(key, val) {
   if (key === 'deliberations_retention_days' || key === 'cycles_retention_days') {
     return `${val}d`;
   }
-  if (key === 'finnhub_api_key') {
+  if (key === 'finnhub_api_key' || key === 'telegram_bot_token') {
     return val ? 'updated' : 'cleared';
+  }
+  if (key === 'telegram_enabled' || key === 'telegram_notify_entry' || key === 'telegram_notify_exit') {
+    return Number(val) !== 0 && val !== false ? 'ON' : 'OFF';
   }
   return String(val);
 }
@@ -299,7 +314,7 @@ export function formatAuditDiff(oldValuesRaw, newValuesRaw) {
 
     const label = FIELD_LABELS[key] || key;
     const toText = formatFieldValue(key, newVal);
-    if (hasOld && oldVal !== undefined && oldVal !== null && key !== 'finnhub_api_key') {
+    if (hasOld && oldVal !== undefined && oldVal !== null && key !== 'finnhub_api_key' && key !== 'telegram_bot_token') {
       items.push({
         field: key,
         label,
@@ -324,7 +339,7 @@ export function getAuditCategory(log) {
   const newObj = safeParseJson(log?.new_values);
   if (!newObj) return 'other';
   const keys = Object.keys(newObj).filter((k) => k !== 'updated_at' && k !== 'updated_by');
-  if (keys.some((k) => k === 'finnhub_api_key' || k === 'finnhub_configured')) return 'api';
+  if (keys.some((k) => k === 'finnhub_api_key' || k === 'finnhub_configured' || k.startsWith('telegram_'))) return 'api';
   if (keys.some((k) => RETENTION_FIELDS.includes(k))) return 'retention';
   if (keys.some((k) => ['max_buying_power', 'trading_enabled', 'trading_mode', 'mode_exit_enforcement_enabled', 'allow_scale_in'].includes(k))) return 'risk';
   if (keys.some((k) => SCREENER_FIELDS.includes(k))) return 'screener';

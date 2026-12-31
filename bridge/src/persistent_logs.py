@@ -37,6 +37,7 @@ def sanitize_log_text(text: str) -> str:
         BridgeConfig.BRIDGE_SERVICE_TOKEN,
         BridgeConfig.PAPERCLIP_BRIDGE_SECRET,
         BridgeConfig.PAPERCLIP_API_KEY,
+        BridgeConfig.TELEGRAM_BOT_TOKEN,
         os.getenv("PERSONAL_GITHUB_PAT", ""),
         os.getenv("FORWARD_AUTH_SECRET", ""),
         os.getenv("MOOMOO_LOGIN_PWD_MD5", ""),
@@ -61,6 +62,9 @@ def sanitize_log_text(text: str) -> str:
 
     # 5. Key-value credentials (e.g. password=XYZ)
     text = re.sub(r"(?i)(password|pwd|token|secret|pat)=[^&\s]+", r"\1=[REDACTED]", text)
+
+    # 6. Telegram Bot API URL tokens (e.g. /bot123456:SECRET/sendMessage)
+    text = re.sub(r"(/bot)[^/\s?]+", r"\1[REDACTED]", text)
 
     # Strip ANSI escape codes
     text = _ANSI_ESCAPE_RE.sub("", text)

@@ -240,10 +240,31 @@ def submit_trade(
     # Record day trade strictly when completing an intraday round-trip position closure
     engine.register_order_and_record_day_trade_if_roundtrip(trade_date, order)
 
+    final_order_id = gateway_resp.get("order_id", f"ORD-{order.client_order_id[:8]}")
+    final_status = gateway_resp.get("status", "ACCEPTED")
+    try:
+        from ..telegram_notifier import notify_trade_order
+        notify_trade_order(
+            symbol=order.symbol,
+            order_side=str(order.order_side or "BUY"),
+            quantity=order.quantity,
+            price=order.entry_price,
+            stop_loss_price=order.stop_loss_price,
+            take_profit_price=getattr(order, "take_profit_price", None),
+            source="MANUAL_API",
+            trading_mode=str(order.trading_mode or BridgeConfig.get_trading_mode()),
+            status=final_status,
+            order_id=final_order_id,
+            is_exit=str(order.order_side or "").strip().upper() == "SELL",
+            timestamp=datetime.now(timezone.utc),
+        )
+    except Exception as _tg_err:
+        logger.warning("Telegram trade alert dispatch failed for %s: %s", order.symbol, type(_tg_err).__name__)
+
     return TradeSubmitResponse(
-        status=gateway_resp.get("status", "ACCEPTED"),
+        status=final_status,
         client_order_id=order.client_order_id,
-        order_id=gateway_resp.get("order_id", f"ORD-{order.client_order_id[:8]}"),
+        order_id=final_order_id,
         symbol=order.symbol,
         quantity=order.quantity,
         entry_price=order.entry_price,
