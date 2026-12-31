@@ -295,6 +295,42 @@ class TestTelegramSettingsAndDispatch(unittest.TestCase):
             self.assertNotIn(secret_token, joined)
             self.assertIn("timed out", joined)
 
+    def test_real_httpx_transport_info_logs_never_leak_token(self) -> None:
+        from bridge.src.persistent_logs import sanitize_log_text
+
+        secret_token = "111222333:REAL_HTTPX_INFO_LOG_SECRET"
+        captured_records: list[logging.LogRecord] = []
+
+        class CaptureHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                captured_records.append(record)
+
+        handler = CaptureHandler(level=logging.INFO)
+        root_logger = logging.getLogger()
+        prev_level = root_logger.level
+        root_logger.addHandler(handler)
+        root_logger.setLevel(logging.INFO)
+        try:
+            def mock_handler(request: httpx.Request) -> httpx.Response:
+                return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
+
+            real_client = httpx.Client(transport=httpx.MockTransport(mock_handler))
+            with patch("bridge.src.telegram_notifier.httpx.Client", return_value=real_client):
+                ok = _post_telegram_message(secret_token, "12345", "real transport test")
+            self.assertTrue(ok)
+        finally:
+            root_logger.removeHandler(handler)
+            root_logger.setLevel(prev_level)
+
+        combined = "\n".join(r.getMessage() for r in captured_records)
+        self.assertNotIn(secret_token, combined)
+
+        # Also verify persistent_logs.sanitize_log_text redacts /bot<TOKEN>/ URLs
+        raw_line = f'HTTP Request: POST https://api.telegram.org/bot{secret_token}/sendMessage "HTTP/1.1 200 OK"'
+        sanitized = sanitize_log_text(raw_line)
+        self.assertNotIn(secret_token, sanitized)
+        self.assertIn("/bot[REDACTED]/sendMessage", sanitized)
+
 
 if __name__ == "__main__":
     unittest.main()

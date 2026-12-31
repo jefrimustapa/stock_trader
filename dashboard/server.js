@@ -665,8 +665,8 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
         const finnhubKey = String(row.finnhub_api_key || '').trim();
-        const telegramToken = String(row.telegram_bot_token || '').trim();
-        const telegramChatId = String(row.telegram_chat_id || '').trim();
+        const telegramToken = String(row.telegram_bot_token || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+        const telegramChatId = String(row.telegram_chat_id || process.env.TELEGRAM_CHAT_ID || '').trim();
         return res.json({
             config: {
                 min_price: Number(row.min_price),
@@ -991,6 +991,9 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             if (newTelegramToken.length > 256) {
                 return res.status(400).json({ error: 'telegram_bot_token is too long.' });
             }
+            if (newTelegramToken && /[\s/?#]/.test(newTelegramToken)) {
+                return res.status(400).json({ error: 'telegram_bot_token contains invalid whitespace or URL characters.' });
+            }
         }
 
         const currentTelegramChatId = String(current.telegram_chat_id || '').trim();
@@ -1099,9 +1102,9 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                     prune_backup_files: Boolean((current.prune_backup_files ?? 0) === 1),
                     finnhub_configured: Boolean(currentFinnhubKey),
                     finnhub_key_masked: maskSecretValue(currentFinnhubKey),
-                    telegram_configured: Boolean(currentTelegramToken),
-                    telegram_token_masked: maskSecretValue(currentTelegramToken),
-                    telegram_chat_id: currentTelegramChatId,
+                    telegram_configured: Boolean(currentTelegramToken || process.env.TELEGRAM_BOT_TOKEN),
+                    telegram_token_masked: maskSecretValue(currentTelegramToken || String(process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+                    telegram_chat_id: currentTelegramChatId || String(process.env.TELEGRAM_CHAT_ID || '').trim(),
                     telegram_enabled: Boolean(currentTelegramEnabled === 1),
                     telegram_notify_entry: Boolean(currentTelegramNotifyEntry === 1),
                     telegram_notify_exit: Boolean(currentTelegramNotifyExit === 1)
@@ -1212,9 +1215,9 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                 prune_backup_files: Boolean(newPruneBackups === 1),
                 finnhub_configured: Boolean(newFinnhubKey),
                 finnhub_key_masked: maskSecretValue(newFinnhubKey),
-                telegram_configured: Boolean(newTelegramToken),
-                telegram_token_masked: maskSecretValue(newTelegramToken),
-                telegram_chat_id: newTelegramChatId,
+                telegram_configured: Boolean(newTelegramToken || process.env.TELEGRAM_BOT_TOKEN),
+                telegram_token_masked: maskSecretValue(newTelegramToken || String(process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+                telegram_chat_id: newTelegramChatId || String(process.env.TELEGRAM_CHAT_ID || '').trim(),
                 telegram_enabled: Boolean(newTelegramEnabled === 1),
                 telegram_notify_entry: Boolean(newTelegramNotifyEntry === 1),
                 telegram_notify_exit: Boolean(newTelegramNotifyExit === 1)

@@ -60,6 +60,9 @@ def configure_logging() -> None:
             existing.close()
     root_logger.setLevel(logging.INFO)
     root_logger.handlers = handlers
+    # Prevent httpx/httpcore INFO logs from recording URLs with secret tokens (e.g. Telegram bot URL).
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 configure_logging()

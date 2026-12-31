@@ -7196,7 +7196,7 @@ class AgentPipeline:
                 order_side=exit_side,
                 quantity=exit_qty,
                 price=current_price,
-                source=reason,
+                source="EXIT_SENTINEL" if str(reason or "").strip().upper().startswith("EXIT_SENTINEL") else "AGENT_PIPELINE",
                 reason=reason,
                 trading_mode=mode,
                 status=status_str,

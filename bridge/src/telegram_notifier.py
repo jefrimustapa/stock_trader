@@ -19,6 +19,9 @@ import httpx
 from .config import BridgeConfig
 
 logger = logging.getLogger(__name__)
+# Prevent httpx/httpcore INFO logs from recording request URLs containing the bot token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 MYT_TZ = ZoneInfo("Asia/Kuala_Lumpur")
 TELEGRAM_API_BASE = "https://api.telegram.org"
@@ -39,6 +42,7 @@ _EXIT_REASON_LABELS = {
 
 _SOURCE_LABELS = {
     "AGENT_PIPELINE": "Agent Pipeline",
+    "EXIT_SENTINEL": "Exit Sentinel",
     "MANUAL_API": "Manual API",
     "TRADE_API": "Manual API",
 }
