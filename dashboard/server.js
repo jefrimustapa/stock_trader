@@ -602,6 +602,23 @@ function getScreenerDb() {
             screenerDbInstance.exec("ALTER TABLE screener_config ADD COLUMN finnhub_api_key TEXT NOT NULL DEFAULT '';");
         }
 
+        // Migration check: Telegram trade order alert columns
+        if (!tableCols.some(col => col.name === 'telegram_bot_token')) {
+            screenerDbInstance.exec("ALTER TABLE screener_config ADD COLUMN telegram_bot_token TEXT NOT NULL DEFAULT '';");
+        }
+        if (!tableCols.some(col => col.name === 'telegram_chat_id')) {
+            screenerDbInstance.exec("ALTER TABLE screener_config ADD COLUMN telegram_chat_id TEXT NOT NULL DEFAULT '';");
+        }
+        if (!tableCols.some(col => col.name === 'telegram_enabled')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN telegram_enabled INTEGER NOT NULL DEFAULT 0 CHECK (telegram_enabled IN (0, 1));');
+        }
+        if (!tableCols.some(col => col.name === 'telegram_notify_entry')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN telegram_notify_entry INTEGER NOT NULL DEFAULT 1 CHECK (telegram_notify_entry IN (0, 1));');
+        }
+        if (!tableCols.some(col => col.name === 'telegram_notify_exit')) {
+            screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN telegram_notify_exit INTEGER NOT NULL DEFAULT 1 CHECK (telegram_notify_exit IN (0, 1));');
+        }
+
         // Migration check: allow_scale_in & data retention policy columns (Issue #123)
         if (!tableCols.some(col => col.name === 'allow_scale_in')) {
             screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN allow_scale_in INTEGER NOT NULL DEFAULT 1 CHECK (allow_scale_in IN (0, 1));');
@@ -643,11 +660,13 @@ function maskSecretValue(val) {
 app.get('/api/screener/config', authenticateDashboard, (req, res) => {
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, telegram_bot_token, telegram_chat_id, telegram_enabled, telegram_notify_entry, telegram_notify_exit, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!row) {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
         const finnhubKey = String(row.finnhub_api_key || '').trim();
+        const telegramToken = String(row.telegram_bot_token || '').trim();
+        const telegramChatId = String(row.telegram_chat_id || '').trim();
         return res.json({
             config: {
                 min_price: Number(row.min_price),
@@ -672,7 +691,13 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
                 keep_order_linked_deliberations: row.keep_order_linked_deliberations === undefined || row.keep_order_linked_deliberations === null ? true : Number(row.keep_order_linked_deliberations) !== 0,
                 prune_backup_files: Boolean(row.prune_backup_files === 1),
                 finnhub_configured: Boolean(finnhubKey),
-                finnhub_key_masked: maskSecretValue(finnhubKey)
+                finnhub_key_masked: maskSecretValue(finnhubKey),
+                telegram_configured: Boolean(telegramToken),
+                telegram_token_masked: maskSecretValue(telegramToken),
+                telegram_chat_id: telegramChatId,
+                telegram_enabled: Boolean(Number(row.telegram_enabled ?? 0) === 1),
+                telegram_notify_entry: row.telegram_notify_entry === undefined || row.telegram_notify_entry === null ? true : Number(row.telegram_notify_entry) !== 0,
+                telegram_notify_exit: row.telegram_notify_exit === undefined || row.telegram_notify_exit === null ? true : Number(row.telegram_notify_exit) !== 0
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: row.updated_at,
@@ -719,7 +744,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         }
         const body = req.body;
         const db = getScreenerDb();
-        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, telegram_bot_token, telegram_chat_id, telegram_enabled, telegram_notify_entry, telegram_notify_exit, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!current) {
             return res.status(500).json({ error: 'Original screener configuration not found' });
         }
@@ -956,6 +981,69 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             }
         }
 
+        const currentTelegramToken = String(current.telegram_bot_token || '').trim();
+        let newTelegramToken = currentTelegramToken;
+        if (body.telegram_bot_token !== undefined) {
+            if (typeof body.telegram_bot_token !== 'string') {
+                return res.status(400).json({ error: 'telegram_bot_token must be a string.' });
+            }
+            newTelegramToken = body.telegram_bot_token.trim();
+            if (newTelegramToken.length > 256) {
+                return res.status(400).json({ error: 'telegram_bot_token is too long.' });
+            }
+        }
+
+        const currentTelegramChatId = String(current.telegram_chat_id || '').trim();
+        let newTelegramChatId = currentTelegramChatId;
+        if (body.telegram_chat_id !== undefined) {
+            if (typeof body.telegram_chat_id !== 'string') {
+                return res.status(400).json({ error: 'telegram_chat_id must be a string.' });
+            }
+            newTelegramChatId = body.telegram_chat_id.trim();
+            if (newTelegramChatId.length > 64) {
+                return res.status(400).json({ error: 'telegram_chat_id is too long.' });
+            }
+            if (newTelegramChatId && !/^-?\d+$|^@[A-Za-z0-9_]{5,}$/.test(newTelegramChatId)) {
+                return res.status(400).json({ error: 'telegram_chat_id must be a numeric chat ID (e.g. -1001234567890) or @username.' });
+            }
+        }
+
+        const currentTelegramEnabled = Number(current.telegram_enabled ?? 0) === 1 ? 1 : 0;
+        let newTelegramEnabled = currentTelegramEnabled;
+        if (body.telegram_enabled !== undefined) {
+            if (typeof body.telegram_enabled === 'boolean') {
+                newTelegramEnabled = body.telegram_enabled ? 1 : 0;
+            } else if (body.telegram_enabled === 0 || body.telegram_enabled === 1) {
+                newTelegramEnabled = Number(body.telegram_enabled);
+            } else {
+                return res.status(400).json({ error: 'telegram_enabled must be a boolean.' });
+            }
+        }
+
+        const currentTelegramNotifyEntry = current.telegram_notify_entry === undefined || current.telegram_notify_entry === null ? 1 : (Number(current.telegram_notify_entry) !== 0 ? 1 : 0);
+        let newTelegramNotifyEntry = currentTelegramNotifyEntry;
+        if (body.telegram_notify_entry !== undefined) {
+            if (typeof body.telegram_notify_entry === 'boolean') {
+                newTelegramNotifyEntry = body.telegram_notify_entry ? 1 : 0;
+            } else if (body.telegram_notify_entry === 0 || body.telegram_notify_entry === 1) {
+                newTelegramNotifyEntry = Number(body.telegram_notify_entry);
+            } else {
+                return res.status(400).json({ error: 'telegram_notify_entry must be a boolean.' });
+            }
+        }
+
+        const currentTelegramNotifyExit = current.telegram_notify_exit === undefined || current.telegram_notify_exit === null ? 1 : (Number(current.telegram_notify_exit) !== 0 ? 1 : 0);
+        let newTelegramNotifyExit = currentTelegramNotifyExit;
+        if (body.telegram_notify_exit !== undefined) {
+            if (typeof body.telegram_notify_exit === 'boolean') {
+                newTelegramNotifyExit = body.telegram_notify_exit ? 1 : 0;
+            } else if (body.telegram_notify_exit === 0 || body.telegram_notify_exit === 1) {
+                newTelegramNotifyExit = Number(body.telegram_notify_exit);
+            } else {
+                return res.status(400).json({ error: 'telegram_notify_exit must be a boolean.' });
+            }
+        }
+
         const hasChanges = (
             newMinPrice !== current.min_price ||
             newMinMarketCap !== current.min_market_cap ||
@@ -977,7 +1065,12 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newCyclesRetentionDays !== (current.cycles_retention_days ?? 30) ||
             newKeepOrderLinked !== (current.keep_order_linked_deliberations ?? 1) ||
             newPruneBackups !== (current.prune_backup_files ?? 0) ||
-            newFinnhubKey !== currentFinnhubKey
+            newFinnhubKey !== currentFinnhubKey ||
+            newTelegramToken !== currentTelegramToken ||
+            newTelegramChatId !== currentTelegramChatId ||
+            newTelegramEnabled !== currentTelegramEnabled ||
+            newTelegramNotifyEntry !== currentTelegramNotifyEntry ||
+            newTelegramNotifyExit !== currentTelegramNotifyExit
         );
 
         if (!hasChanges) {
@@ -1005,7 +1098,13 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                     keep_order_linked_deliberations: (current.keep_order_linked_deliberations ?? 1) !== 0,
                     prune_backup_files: Boolean((current.prune_backup_files ?? 0) === 1),
                     finnhub_configured: Boolean(currentFinnhubKey),
-                    finnhub_key_masked: maskSecretValue(currentFinnhubKey)
+                    finnhub_key_masked: maskSecretValue(currentFinnhubKey),
+                    telegram_configured: Boolean(currentTelegramToken),
+                    telegram_token_masked: maskSecretValue(currentTelegramToken),
+                    telegram_chat_id: currentTelegramChatId,
+                    telegram_enabled: Boolean(currentTelegramEnabled === 1),
+                    telegram_notify_entry: Boolean(currentTelegramNotifyEntry === 1),
+                    telegram_notify_exit: Boolean(currentTelegramNotifyExit === 1)
                 },
                 limits: SCREENER_CONFIG_LIMITS,
                 updated_at: current.updated_at,
@@ -1037,7 +1136,12 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             cycles_retention_days: current.cycles_retention_days ?? 30,
             keep_order_linked_deliberations: current.keep_order_linked_deliberations ?? 1,
             prune_backup_files: current.prune_backup_files ?? 0,
-            finnhub_api_key: currentFinnhubKey ? '[REDACTED]' : ''
+            finnhub_api_key: currentFinnhubKey ? '[REDACTED]' : '',
+            telegram_bot_token: currentTelegramToken ? '[REDACTED]' : '',
+            telegram_chat_id: currentTelegramChatId,
+            telegram_enabled: currentTelegramEnabled,
+            telegram_notify_entry: currentTelegramNotifyEntry,
+            telegram_notify_exit: currentTelegramNotifyExit
         });
 
         const newValues = JSON.stringify({
@@ -1061,15 +1165,20 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             cycles_retention_days: newCyclesRetentionDays,
             keep_order_linked_deliberations: newKeepOrderLinked,
             prune_backup_files: newPruneBackups,
-            finnhub_api_key: newFinnhubKey ? '[REDACTED]' : ''
+            finnhub_api_key: newFinnhubKey ? '[REDACTED]' : '',
+            telegram_bot_token: newTelegramToken ? '[REDACTED]' : '',
+            telegram_chat_id: newTelegramChatId,
+            telegram_enabled: newTelegramEnabled,
+            telegram_notify_entry: newTelegramNotifyEntry,
+            telegram_notify_exit: newTelegramNotifyExit
         });
 
         const updateStmt = db.prepare(`
             UPDATE screener_config
-            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, scan_interval_seconds = ?, mode_exit_enforcement_enabled = ?, allow_scale_in = ?, retention_enabled = ?, deliberations_retention_days = ?, cycles_retention_days = ?, keep_order_linked_deliberations = ?, prune_backup_files = ?, finnhub_api_key = ?, updated_at = ?, updated_by = ?
+            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, scan_interval_seconds = ?, mode_exit_enforcement_enabled = ?, allow_scale_in = ?, retention_enabled = ?, deliberations_retention_days = ?, cycles_retention_days = ?, keep_order_linked_deliberations = ?, prune_backup_files = ?, finnhub_api_key = ?, telegram_bot_token = ?, telegram_chat_id = ?, telegram_enabled = ?, telegram_notify_entry = ?, telegram_notify_exit = ?, updated_at = ?, updated_by = ?
             WHERE id = 1
         `);
-        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newScanInterval, newModeExitEnforcement, newAllowScaleIn, newRetentionEnabled, newDelibRetentionDays, newCyclesRetentionDays, newKeepOrderLinked, newPruneBackups, newFinnhubKey, now, user);
+        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newScanInterval, newModeExitEnforcement, newAllowScaleIn, newRetentionEnabled, newDelibRetentionDays, newCyclesRetentionDays, newKeepOrderLinked, newPruneBackups, newFinnhubKey, newTelegramToken, newTelegramChatId, newTelegramEnabled, newTelegramNotifyEntry, newTelegramNotifyExit, now, user);
         process.env.TRADING_MODE = newTradingMode;
 
         const auditStmt = db.prepare(`
@@ -1102,7 +1211,13 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                 keep_order_linked_deliberations: Boolean(newKeepOrderLinked === 1),
                 prune_backup_files: Boolean(newPruneBackups === 1),
                 finnhub_configured: Boolean(newFinnhubKey),
-                finnhub_key_masked: maskSecretValue(newFinnhubKey)
+                finnhub_key_masked: maskSecretValue(newFinnhubKey),
+                telegram_configured: Boolean(newTelegramToken),
+                telegram_token_masked: maskSecretValue(newTelegramToken),
+                telegram_chat_id: newTelegramChatId,
+                telegram_enabled: Boolean(newTelegramEnabled === 1),
+                telegram_notify_entry: Boolean(newTelegramNotifyEntry === 1),
+                telegram_notify_exit: Boolean(newTelegramNotifyExit === 1)
             },
             limits: SCREENER_CONFIG_LIMITS,
             updated_at: now,
@@ -1111,6 +1226,58 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
     } catch (err) {
         console.error('[Dashboard] Error updating screener config:', err);
         return res.status(500).json({ error: 'Gagal mengemas kini konfigurasi screener: ' + err.message });
+    }
+});
+
+// Endpoint: Send test Telegram notification using saved settings
+app.post('/api/telegram/test', authenticateDashboard, async (req, res) => {
+    try {
+        const db = getScreenerDb();
+        const row = db.prepare('SELECT telegram_bot_token, telegram_chat_id FROM screener_config WHERE id = 1').get();
+        const token = String((row && row.telegram_bot_token) || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+        const chatId = String((row && row.telegram_chat_id) || process.env.TELEGRAM_CHAT_ID || '').trim();
+
+        if (!token || !chatId) {
+            return res.status(400).json({ error: 'Telegram Bot Token and Chat ID must be saved before sending a test alert.' });
+        }
+
+        const nowText = new Date().toLocaleString('en-US', {
+            timeZone: 'Asia/Kuala_Lumpur',
+            dateStyle: 'medium',
+            timeStyle: 'medium',
+        });
+        const tgUrl = `https://api.telegram.org/bot${token}/sendMessage`;
+        const tgRes = await fetch(tgUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                chat_id: chatId,
+                text: `[TEST] Stock Trader Telegram alerts are connected.\nTime: ${nowText} MYT`,
+                disable_web_page_preview: true,
+            }),
+            signal: AbortSignal.timeout(5000),
+        });
+
+        if (!tgRes.ok) {
+            console.warn(`[Dashboard] Telegram test failed with HTTP ${tgRes.status} (token redacted).`);
+            return res.status(502).json({ error: `Telegram API rejected the test message (HTTP ${tgRes.status}).` });
+        }
+
+        const data = await tgRes.json().catch(() => ({}));
+        if (!data || data.ok !== true) {
+            console.warn('[Dashboard] Telegram test returned ok=false (token redacted).');
+            return res.status(502).json({ error: 'Telegram API returned an error for the test message.' });
+        }
+
+        return res.json({ status: 'OK', message: 'Test Telegram message sent successfully.' });
+    } catch (err) {
+        const isTimeout = err && (err.name === 'TimeoutError' || err.name === 'AbortError');
+        if (isTimeout) {
+            console.warn('[Dashboard] Telegram test timed out after 5s (token redacted).');
+            return res.status(504).json({ error: 'Telegram API request timed out after 5 seconds.' });
+        }
+        console.warn('[Dashboard] Telegram test error:', err ? err.name : 'UnknownError', '(token redacted)');
+        return res.status(502).json({ error: 'Failed to reach Telegram API.' });
     }
 });
 

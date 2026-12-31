@@ -5770,6 +5770,25 @@ class AgentPipeline:
             if buy_lock is not None:
                 buy_lock.release()
 
+        try:
+            from .telegram_notifier import notify_trade_order
+            notify_trade_order(
+                symbol=symbol,
+                order_side=buy_side,
+                quantity=order_req_data["quantity"],
+                price=order_req_data["entry_price"],
+                stop_loss_price=order_req_data.get("stop_loss_price"),
+                take_profit_price=take_profit_price,
+                source="AGENT_PIPELINE",
+                trading_mode=mode,
+                status=status_str,
+                order_id=order_id,
+                is_exit=False,
+                timestamp=now_utc,
+            )
+        except Exception as _tg_err:
+            logger.warning("Telegram entry alert dispatch failed for %s: %s", symbol, type(_tg_err).__name__)
+
         duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
         logger.info(
             "%s COMPLETION %s flow_type=%s stage=%s decision=%s",
@@ -7169,6 +7188,24 @@ class AgentPipeline:
                 now_utc.isoformat()
             ))
             conn.commit()
+
+        try:
+            from .telegram_notifier import notify_trade_order
+            notify_trade_order(
+                symbol=symbol,
+                order_side=exit_side,
+                quantity=exit_qty,
+                price=current_price,
+                source=reason,
+                reason=reason,
+                trading_mode=mode,
+                status=status_str,
+                order_id=order_id,
+                is_exit=True,
+                timestamp=now_utc,
+            )
+        except Exception as _tg_err:
+            logger.warning("Telegram exit alert dispatch failed for %s: %s", symbol, type(_tg_err).__name__)
 
         duration_ms = (time_mod.monotonic_ns() - start_ns) / 1_000_000.0
         logger.info(

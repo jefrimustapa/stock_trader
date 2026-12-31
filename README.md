@@ -224,3 +224,14 @@ Use **Reset to Live Settings** in Backtest Lab to clear manual overrides and re-
   - Starts at **`150`** candles (default zoom `40`) and progressively loads older candles when scrolling near the left edge (`150 → 350 → 650 → 1000`, zero 30-day history quota; uses `acquire_sub=false` so OpenD subscription `ref_count` never leaks). Dashboard `/api/kline` proxy caches by `symbol:interval:num`.
   - On intraday charts (`15M`, `5M`, `1M`), distinguishes **Pre-Market (04:00–09:30 NY, sunrise)**, **Regular Hours (09:30–16:00 NY, sun)**, **After-Hours (16:00–20:00 NY, crescent moon)**, and **Overnight (`OVN`, moon & star when present)** with continuous shaded bands, dashed vertical session dividers, Moomoo-style vector badges on the chart canvas, NY-time crosshair/axis labels, a matching legend strip, and a hover session badge.
   - Header includes a Company Info button opening `CompanyInfoDrawer` for the active counter.
+
+## Telegram Trade Order Alerts
+
+- Configure in **Settings → Gateway & API → Telegram Trade Alerts** (stored in `screener_config.sqlite`).
+- Optional env fallbacks in `.env`: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_ENABLED`, `TELEGRAM_NOTIFY_ENTRY`, `TELEGRAM_NOTIFY_EXIT`.
+- **Selectable alert types:**
+  - **Entry** (`telegram_notify_entry`): Entry orders (`[ENTRY]` with symbol, side, qty, entry price, SL, TP, source, mode, status, order ID, time).
+  - **Exit** (`telegram_notify_exit`): All exit orders (`[EXIT]` with readable reason such as `Stop Loss`, `Take Profit (TP1)`, `Full Target`, `Chandelier Trailing Stop`, `Day Time Exit (EOD)`, `Agent Early Exit`, or `Manual Liquidation`).
+- Bot tokens are masked in API responses (`••••XXXX`), redacted in audit logs (`[REDACTED]`), and never logged or leaked in HTTP error messages.
+- Use **Send Test** (`POST /api/telegram/test`) to verify saved credentials with a 5-second timeout.
+- Alerts dispatch asynchronously on a daemon thread after order submission and DB commit, so Telegram outages never block or fail trades. `BROKER_IMPORT` and rejected orders are excluded.

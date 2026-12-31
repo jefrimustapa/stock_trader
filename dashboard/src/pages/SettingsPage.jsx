@@ -26,6 +26,7 @@ import SecurityIcon from '@mui/icons-material/Security';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import SpeedIcon from '@mui/icons-material/Speed';
 import VpnKeyIcon from '@mui/icons-material/VpnKey';
+import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import { sneatTokens } from '../theme';
@@ -97,6 +98,11 @@ export function SettingsPage({
 
   const [finnhubKeyInput, setFinnhubKeyInput] = useState('');
   const [finnhubSaving, setFinnhubSaving] = useState(false);
+
+  const [telegramTokenInput, setTelegramTokenInput] = useState('');
+  const [telegramChatIdInput, setTelegramChatIdInput] = useState('');
+  const [telegramSaving, setTelegramSaving] = useState(false);
+  const [telegramTesting, setTelegramTesting] = useState(false);
 
   const [retentionStatus, setRetentionStatus] = useState(null);
   const [retentionLoading, setRetentionLoading] = useState(false);
@@ -219,6 +225,7 @@ export function SettingsPage({
           const merged = { ...DEFAULT_CONFIG, ...data.config };
           setConfig(merged);
           setOriginalConfig(merged);
+          setTelegramChatIdInput(String(merged.telegram_chat_id || ''));
           setTradingEnabled(merged.trading_enabled !== false);
           setUpdatedAt(data.updated_at);
           setUpdatedBy(data.updated_by);
@@ -339,11 +346,14 @@ export function SettingsPage({
       if (patchedKeys.includes('finnhub_api_key')) {
         patchedKeys.push('finnhub_configured', 'finnhub_key_masked');
       }
+      if (patchedKeys.includes('telegram_bot_token')) {
+        patchedKeys.push('telegram_configured', 'telegram_token_masked');
+      }
       // Merge only patched keys so unrelated unsaved edits on other cards are preserved.
       const applyPatchedSubset = (prev) => {
         const next = { ...prev };
         for (const k of patchedKeys) {
-          if (k === 'finnhub_api_key') continue;
+          if (k === 'finnhub_api_key' || k === 'telegram_bot_token') continue;
           if (Object.prototype.hasOwnProperty.call(serverMerged, k)) {
             next[k] = serverMerged[k];
           }
@@ -579,6 +589,113 @@ export function SettingsPage({
     }
   };
 
+  const handleSaveTelegramSettings = async () => {
+    setTelegramSaving(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const payload = { telegram_chat_id: telegramChatIdInput.trim() };
+      if (telegramTokenInput.trim()) {
+        payload.telegram_bot_token = telegramTokenInput.trim();
+      }
+      const data = await patchConfig(payload, 'Telegram alert settings saved.');
+      setTelegramTokenInput('');
+      if (data?.config) {
+        setTelegramChatIdInput(String(data.config.telegram_chat_id || ''));
+      }
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to save Telegram alert settings.');
+    } finally {
+      setTelegramSaving(false);
+    }
+  };
+
+  const handleClearTelegramToken = async () => {
+    setTelegramSaving(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await patchConfig({ telegram_bot_token: '' }, 'Telegram bot token cleared.');
+      setTelegramTokenInput('');
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to clear Telegram bot token.');
+    } finally {
+      setTelegramSaving(false);
+    }
+  };
+
+  const handleToggleTelegramEnabled = async (event) => {
+    const nextVal = Boolean(event?.target?.checked);
+    setTelegramSaving(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await patchConfig(
+        { telegram_enabled: nextVal },
+        nextVal ? 'Telegram trade alerts enabled.' : 'Telegram trade alerts disabled.'
+      );
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to toggle Telegram alerts.');
+    } finally {
+      setTelegramSaving(false);
+    }
+  };
+
+  const handleToggleTelegramNotifyEntry = async (event) => {
+    const nextVal = Boolean(event?.target?.checked);
+    setTelegramSaving(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await patchConfig(
+        { telegram_notify_entry: nextVal },
+        nextVal ? 'Telegram Entry alerts enabled.' : 'Telegram Entry alerts disabled.'
+      );
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to update Telegram Entry preference.');
+    } finally {
+      setTelegramSaving(false);
+    }
+  };
+
+  const handleToggleTelegramNotifyExit = async (event) => {
+    const nextVal = Boolean(event?.target?.checked);
+    setTelegramSaving(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await patchConfig(
+        { telegram_notify_exit: nextVal },
+        nextVal ? 'Telegram Exit alerts enabled.' : 'Telegram Exit alerts disabled.'
+      );
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to update Telegram Exit preference.');
+    } finally {
+      setTelegramSaving(false);
+    }
+  };
+
+  const handleTestTelegram = async () => {
+    setTelegramTesting(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await apiFetch('/api/telegram/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setSuccessMsg(data.message || 'Test Telegram message sent successfully.');
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to send test Telegram message.');
+    } finally {
+      setTelegramTesting(false);
+    }
+  };
+
   const validateRetentionDays = () => {
     const delibErr = validateField('deliberations_retention_days', config.deliberations_retention_days ?? 14);
     const cyclesErr = validateField('cycles_retention_days', config.cycles_retention_days ?? 30);
@@ -802,6 +919,28 @@ export function SettingsPage({
             }}
           />
           <Chip
+            id="chip-status-telegram"
+            size="small"
+            icon={<NotificationsActiveIcon sx={{ fontSize: '14px !important' }} />}
+            label={`Telegram: ${config.telegram_enabled ? (config.telegram_configured && config.telegram_chat_id ? 'ON' : 'Setup') : 'OFF'}`}
+            clickable
+            onClick={() => handleTabChange(null, 2)}
+            sx={{
+              fontWeight: 700,
+              backgroundColor: config.telegram_enabled && config.telegram_configured && config.telegram_chat_id
+                ? sneatTokens.success.soft
+                : config.telegram_enabled
+                  ? sneatTokens.warning.soft
+                  : 'action.hover',
+              color: config.telegram_enabled && config.telegram_configured && config.telegram_chat_id
+                ? sneatTokens.success.main
+                : config.telegram_enabled
+                  ? sneatTokens.warning.main
+                  : 'text.secondary',
+              borderRadius: 1.5,
+            }}
+          />
+          <Chip
             size="small"
             icon={<SecurityIcon sx={{ fontSize: '14px !important' }} />}
             label="Min Price >= $1.00"
@@ -967,6 +1106,18 @@ export function SettingsPage({
           finnhubSaving={finnhubSaving}
           onSaveFinnhubKey={handleSaveFinnhubKey}
           onClearFinnhubKey={handleClearFinnhubKey}
+          telegramTokenInput={telegramTokenInput}
+          setTelegramTokenInput={setTelegramTokenInput}
+          telegramChatIdInput={telegramChatIdInput}
+          setTelegramChatIdInput={setTelegramChatIdInput}
+          telegramSaving={telegramSaving}
+          telegramTesting={telegramTesting}
+          onToggleTelegramEnabled={handleToggleTelegramEnabled}
+          onToggleTelegramNotifyEntry={handleToggleTelegramNotifyEntry}
+          onToggleTelegramNotifyExit={handleToggleTelegramNotifyExit}
+          onSaveTelegramSettings={handleSaveTelegramSettings}
+          onClearTelegramToken={handleClearTelegramToken}
+          onTestTelegram={handleTestTelegram}
         />
       )}
 
