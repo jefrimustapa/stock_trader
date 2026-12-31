@@ -159,6 +159,8 @@ def _compact_technical_entry(payload: Dict[str, Any], summary_only: bool = False
         return {
             "kline_fresh": payload.get("kline_fresh"),
             "atr_14": payload.get("atr_14"),
+            "vwap": payload.get("vwap"),
+            "session_high": payload.get("session_high"),
             "latest_close": indicators.get("latest_close"),
         }
     compact: Dict[str, Any] = {
@@ -168,6 +170,8 @@ def _compact_technical_entry(payload: Dict[str, Any], summary_only: bool = False
         "kline_fresh": payload.get("kline_fresh"),
         "stale_reason": payload.get("stale_reason"),
         "atr_14": payload.get("atr_14"),
+        "vwap": payload.get("vwap"),
+        "session_high": payload.get("session_high"),
         "support_levels": payload.get("support_levels", []),
         "resistance_levels": payload.get("resistance_levels", []),
         "indicators": indicators,

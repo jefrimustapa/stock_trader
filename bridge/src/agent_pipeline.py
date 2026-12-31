@@ -361,14 +361,51 @@ def compute_intraday_indicators(candles: Optional[List[Dict[str, Any]]]) -> Dict
     if not candles:
         return empty
 
-    closes = [float(c["close"]) for c in candles]
-    ema9 = _compute_ema(closes, 9)
-    ema20 = _compute_ema(closes, 20)
+    def _parse_pos_float(val: Any) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            f = float(val)
+        except (ValueError, TypeError):
+            return None
+        return f if (math.isfinite(f) and f > 0.0) else None
+
+    closes: List[float] = []
+    for c in candles:
+        cv = _parse_pos_float(c.get("close"))
+        if cv is not None:
+            closes.append(cv)
+    ema9 = _compute_ema(closes, 9) if closes else None
+    ema20 = _compute_ema(closes, 20) if closes else None
 
     dated_bars: List[Tuple[str, Dict[str, Any]]] = []
     for c in candles:
-        raw_ts = c.get("time") or c.get("time_key")
-        date_str = str(raw_ts).strip()[:10] if raw_ts else ""
+        raw_ts = None
+        for ts_key in ("time", "time_key", "time_str"):
+            val = c.get(ts_key)
+            if val is not None and not (isinstance(val, str) and not val.strip()):
+                raw_ts = val
+                break
+        date_str = ""
+        if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(float(raw_ts)):
+            ts_sec = float(raw_ts) / 1000.0 if float(raw_ts) > 1e12 else float(raw_ts)
+            try:
+                date_str = datetime.fromtimestamp(ts_sec, tz=NY_TZ).strftime("%Y-%m-%d")
+            except (ValueError, OSError, OverflowError):
+                date_str = ""
+        elif raw_ts is not None:
+            ts_s = str(raw_ts).strip()
+            try:
+                parsed_dt = datetime.fromisoformat(ts_s.replace("Z", "+00:00"))
+                if parsed_dt.tzinfo is not None:
+                    parsed_dt = parsed_dt.astimezone(NY_TZ)
+                date_str = parsed_dt.strftime("%Y-%m-%d")
+            except ValueError:
+                cand_s = ts_s[:10]
+                try:
+                    date_str = datetime.strptime(cand_s, "%Y-%m-%d").strftime("%Y-%m-%d")
+                except ValueError:
+                    date_str = ""
         dated_bars.append((date_str, c))
 
     valid_dates = sorted({d for d, _ in dated_bars if len(d) == 10})
@@ -379,8 +416,10 @@ def compute_intraday_indicators(candles: Optional[List[Dict[str, Any]]]) -> Dict
         if prev_dates:
             prev_date = prev_dates[-1]
             prev_bars = [c for d, c in dated_bars if d == prev_date]
-            pdh = round(max(float(c["high"]) for c in prev_bars), 4)
-            pdl = round(min(float(c["low"]) for c in prev_bars), 4)
+            prev_highs = [v for v in (_parse_pos_float(c.get("high")) for c in prev_bars) if v is not None]
+            prev_lows = [v for v in (_parse_pos_float(c.get("low")) for c in prev_bars) if v is not None]
+            pdh = round(max(prev_highs), 4) if prev_highs else None
+            pdl = round(min(prev_lows), 4) if prev_lows else None
         else:
             pdh = None
             pdl = None
@@ -392,10 +431,24 @@ def compute_intraday_indicators(candles: Optional[List[Dict[str, Any]]]) -> Dict
     cum_pv = 0.0
     cum_vol = 0.0
     for c in session_bars:
-        vol = float(c.get("volume", 0) or 0)
-        if vol <= 0:
+        raw_vol = c.get("volume", 0)
+        raw_h = c.get("high")
+        raw_l = c.get("low")
+        raw_c = c.get("close")
+        if any(isinstance(v, bool) or v is None for v in (raw_vol, raw_h, raw_l, raw_c)):
             continue
-        tp = (float(c["high"]) + float(c["low"]) + float(c["close"])) / 3.0
+        try:
+            vol = float(raw_vol)
+            h_v = float(raw_h)
+            l_v = float(raw_l)
+            c_v = float(raw_c)
+        except (ValueError, TypeError):
+            continue
+        if not (math.isfinite(vol) and math.isfinite(h_v) and math.isfinite(l_v) and math.isfinite(c_v)):
+            continue
+        if vol <= 0.0 or h_v <= 0.0 or l_v <= 0.0 or c_v <= 0.0:
+            continue
+        tp = (h_v + l_v + c_v) / 3.0
         cum_pv += tp * vol
         cum_vol += vol
     vwap = round(cum_pv / cum_vol, 4) if cum_vol > 0 else None
@@ -551,6 +604,8 @@ class AgentPipeline:
         self.dispatcher = dispatcher if dispatcher is not None else get_dispatcher()
         self._earnings_cache: Dict[str, Any] = {}
         self._is_running: bool = False
+        self._last_reconcile_at: Optional[datetime] = None
+        self._last_active_cycle_pending: bool = False
         self._pipeline_lock = threading.Lock()
         self._telemetry_lock = threading.Lock()
         self._l2_wake_lock = threading.Lock()
@@ -4125,6 +4180,61 @@ class AgentPipeline:
             with self._pipeline_lock:
                 self._is_running = False
 
+    def reconcile_active_cycle(
+        self,
+        now_utc: Optional[datetime] = None,
+        cooldown_seconds: float = 15.0,
+    ) -> Dict[str, Any]:
+        """Reconciles stalled active cycle under _pipeline_lock with cooldown protection."""
+        current_now = now_utc or datetime.now(timezone.utc)
+        if current_now.tzinfo is None:
+            current_now = current_now.replace(tzinfo=timezone.utc)
+        else:
+            current_now = current_now.astimezone(timezone.utc)
+
+        if isinstance(cooldown_seconds, bool):
+            safe_cooldown = 15.0
+        else:
+            try:
+                parsed_cd = float(cooldown_seconds)
+                safe_cooldown = parsed_cd if (math.isfinite(parsed_cd) and parsed_cd >= 0.0) else 15.0
+            except (ValueError, TypeError):
+                safe_cooldown = 15.0
+
+        with self._pipeline_lock:
+            if self._is_running:
+                return {
+                    "status": "IN_PROGRESS_SKIPPED",
+                    "message": "Agent pipeline dispatch/reconciliation already in progress",
+                    "in_flight": True,
+                }
+            if self._last_reconcile_at is not None:
+                elapsed = (current_now - self._last_reconcile_at).total_seconds()
+                if 0.0 <= elapsed < safe_cooldown:
+                    return {
+                        "status": "COOLDOWN_SKIPPED",
+                        "active_cycle_pending": self._last_active_cycle_pending,
+                        "elapsed_seconds": round(elapsed, 2),
+                        "cooldown_seconds": safe_cooldown,
+                    }
+            self._is_running = True
+            self._last_reconcile_at = current_now
+
+        succeeded = False
+        has_active = False
+        try:
+            active_res = self._check_or_expire_active_cycle(current_now)
+            succeeded = True
+            if active_res is not None:
+                has_active = True
+                return active_res
+            return {"status": "NO_ACTIVE_CYCLE", "active_cycle_pending": False}
+        finally:
+            with self._pipeline_lock:
+                if succeeded:
+                    self._last_active_cycle_pending = has_active
+                self._is_running = False
+
     def _check_or_expire_active_cycle(self, now_utc: datetime) -> Optional[Dict[str, Any]]:
         """
         Prevents 60s dispatch spam: skips creating a new DISPATCHED_TO_PAPERCLIP cycle
@@ -4974,17 +5084,128 @@ class AgentPipeline:
                         )
 
             # Minimum intraday volatility gate (DAY BUY): avoid dead-money chop
+            def _is_missing_val(v: Any) -> bool:
+                return v is None or (isinstance(v, str) and not v.strip())
+
+            def _first_present(*vals: Any) -> Any:
+                for val in vals:
+                    if not _is_missing_val(val):
+                        return val
+                return None
+
+            tariq_inds = tariq_analysis.get("indicators") if isinstance(tariq_analysis, dict) and isinstance(tariq_analysis.get("indicators"), dict) else {}
+            cand_inds = candidate.get("indicators") if isinstance(candidate.get("indicators"), dict) else {}
+            setup_metrics = candidate.get("setup_metrics") if isinstance(candidate.get("setup_metrics"), dict) else {}
+
+            raw_atr_14 = _first_present(
+                tariq_analysis.get("atr_14") if isinstance(tariq_analysis, dict) else None,
+                tariq_inds.get("atr_14"),
+                candidate.get("atr_14"),
+                cand_inds.get("atr_14"),
+            )
+            raw_atr_pct = _first_present(
+                setup_metrics.get("atr_14_pct"),
+                candidate.get("atr_14_pct"),
+            )
+            raw_sh = _first_present(
+                tariq_analysis.get("session_high") if isinstance(tariq_analysis, dict) else None,
+                tariq_inds.get("session_high"),
+                candidate.get("session_high"),
+                cand_inds.get("session_high"),
+            )
+            raw_vwap = _first_present(
+                tariq_analysis.get("vwap") if isinstance(tariq_analysis, dict) else None,
+                tariq_inds.get("vwap"),
+                candidate.get("vwap"),
+                cand_inds.get("vwap"),
+            )
+
+            # Fail-closed validation of any non-missing session_high / vwap BEFORE fallback overwrite
+            def _validate_fade_field(name: str, val: Any) -> Optional[str]:
+                if _is_missing_val(val):
+                    return None
+                if isinstance(val, bool):
+                    return f"INTRADAY_FADE: invalid bool {name}={val!r}."
+                try:
+                    parsed = float(val)
+                except (ValueError, TypeError):
+                    return f"INTRADAY_FADE: unparseable {name}={val!r}."
+                if not math.isfinite(parsed) or parsed <= 0.0:
+                    return f"INTRADAY_FADE: non-positive/non-finite {name}={parsed!r}."
+                return None
+
+            pre_sh_err = _validate_fade_field("session_high", raw_sh)
+            if pre_sh_err:
+                return _reject_guardrail(pre_sh_err)
+            pre_vwap_err = _validate_fade_field("vwap", raw_vwap)
+            if pre_vwap_err:
+                return _reject_guardrail(pre_vwap_err)
+
+            # Fallback to backend K-line data when payload omits ATR / session_high / VWAP
+            need_atr = _is_missing_val(raw_atr_14) and _is_missing_val(raw_atr_pct)
+            need_fade = _is_missing_val(raw_sh) or _is_missing_val(raw_vwap)
+            fb_client = client if client is not None else self.moomoo_client
+            is_paused_for_fb = False
+            try:
+                is_paused_for_fb = bool(self.get_pause_buying_status())
+            except Exception as exc:
+                logger.warning("Failed to check pause_buying_status before K-line fallback for %s: %s", symbol, exc)
+                is_paused_for_fb = True
+            if (
+                (need_atr or need_fade)
+                and not is_paused_for_fb
+                and fb_client is not None
+                and hasattr(fb_client, "get_history_kline")
+            ):
+                try:
+                    if not hasattr(fb_client, "is_connected") or fb_client.is_connected():
+                        kl_interval = BridgeConfig.get_mode_scoring_rules("DAY").get("kline_interval", "15m")
+                        kl_resp = fb_client.get_history_kline(symbol, interval=kl_interval, num=60)
+                        fb_candles = kl_resp.get("candles") if isinstance(kl_resp, dict) and kl_resp.get("status") in ("OK", "HEALTHY") else None
+                        if fb_candles:
+                            fb_fresh, fb_stale_reason = is_kline_fresh(fb_candles, interval=kl_interval)
+                            if not fb_fresh:
+                                logger.warning(
+                                    "Fallback K-line for DAY BUY %s is stale (%s); skipping fallback indicators.",
+                                    symbol,
+                                    fb_stale_reason,
+                                )
+                            else:
+                                if need_atr and len(fb_candles) >= 15:
+                                    tr_list = []
+                                    for idx in range(1, len(fb_candles)):
+                                        try:
+                                            raw_h = fb_candles[idx]["high"]
+                                            raw_l = fb_candles[idx]["low"]
+                                            raw_pc = fb_candles[idx - 1]["close"]
+                                            if isinstance(raw_h, bool) or isinstance(raw_l, bool) or isinstance(raw_pc, bool):
+                                                continue
+                                            h = float(raw_h)
+                                            low_p = float(raw_l)
+                                            prev_c = float(raw_pc)
+                                            if not (math.isfinite(h) and math.isfinite(low_p) and math.isfinite(prev_c)):
+                                                continue
+                                            if h <= 0.0 or low_p <= 0.0 or prev_c <= 0.0:
+                                                continue
+                                            tr_list.append(max(h - low_p, abs(h - prev_c), abs(low_p - prev_c)))
+                                        except (KeyError, TypeError, ValueError):
+                                            continue
+                                    if len(tr_list) >= 14:
+                                        raw_atr_14 = round(sum(tr_list[-14:]) / 14.0, 4)
+                                if need_fade:
+                                    fb_ind = compute_intraday_indicators(fb_candles)
+                                    fb_sh = fb_ind.get("session_high")
+                                    fb_vwap = fb_ind.get("vwap")
+                                    if not _is_missing_val(fb_sh) and not _is_missing_val(fb_vwap):
+                                        raw_sh = fb_sh
+                                        raw_vwap = fb_vwap
+                except Exception as exc:
+                    logger.warning("Fallback K-line fetch failed for DAY BUY %s guardrails: %s", symbol, exc)
+
             min_atr_pct = BridgeConfig.get_day_min_atr_pct()
             entry_val = float(order_req_obj.entry_price)
             atr_pct_val: Optional[float] = None
-            raw_atr_14 = tariq_analysis.get("atr_14") if isinstance(tariq_analysis, dict) else None
-            if raw_atr_14 is None or (isinstance(raw_atr_14, str) and not raw_atr_14.strip()):
-                raw_atr_14 = candidate.get("atr_14")
-            setup_metrics = candidate.get("setup_metrics") if isinstance(candidate.get("setup_metrics"), dict) else {}
-            raw_atr_pct = setup_metrics.get("atr_14_pct")
-            if raw_atr_pct is None or (isinstance(raw_atr_pct, str) and not raw_atr_pct.strip()):
-                raw_atr_pct = candidate.get("atr_14_pct")
-            if raw_atr_14 is not None and not (isinstance(raw_atr_14, str) and not raw_atr_14.strip()):
+            if not _is_missing_val(raw_atr_14):
                 if isinstance(raw_atr_14, bool):
                     return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14={raw_atr_14!r} is invalid/bool.")
                 try:
@@ -4995,7 +5216,7 @@ class AgentPipeline:
                     return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14={parsed_atr!r} is non-positive/non-finite.")
                 if math.isfinite(entry_val) and entry_val > 0.0:
                     atr_pct_val = (parsed_atr / entry_val) * 100.0
-            elif raw_atr_pct is not None and not (isinstance(raw_atr_pct, str) and not raw_atr_pct.strip()):
+            elif not _is_missing_val(raw_atr_pct):
                 if isinstance(raw_atr_pct, bool):
                     return _reject_guardrail(f"LOW_VOLATILITY_ATR: atr_14_pct={raw_atr_pct!r} is invalid/bool.")
                 try:
@@ -5015,14 +5236,8 @@ class AgentPipeline:
 
             # Intraday fade guard (DAY BUY): reject entries deep below session_high while under VWAP
             max_pullback_pct = BridgeConfig.get_day_max_pullback_from_high_pct()
-            raw_sh = tariq_analysis.get("session_high") if isinstance(tariq_analysis, dict) else None
-            if raw_sh is None or (isinstance(raw_sh, str) and not raw_sh.strip()):
-                raw_sh = candidate.get("session_high")
-            raw_vwap = tariq_analysis.get("vwap") if isinstance(tariq_analysis, dict) else None
-            if raw_vwap is None or (isinstance(raw_vwap, str) and not raw_vwap.strip()):
-                raw_vwap = candidate.get("vwap")
-            sh_missing = raw_sh is None or (isinstance(raw_sh, str) and not raw_sh.strip())
-            vwap_missing = raw_vwap is None or (isinstance(raw_vwap, str) and not raw_vwap.strip())
+            sh_missing = _is_missing_val(raw_sh)
+            vwap_missing = _is_missing_val(raw_vwap)
             if sh_missing or vwap_missing:
                 logger.warning(
                     "Missing session_high/vwap for DAY BUY %s (session_high=%r, vwap=%r); skipping INTRADAY_FADE check.",

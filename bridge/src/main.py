@@ -188,9 +188,41 @@ async def lifespan(app: FastAPI):
                     await loop.run_in_executor(None, pipeline.evaluate_portfolio_positions)
                     last_l4_eval_at = datetime.now(timezone.utc)
 
+                # 1b. Reconcile any stalled active cycle (e.g. L1 SKIPPED_RUNNING) without waiting for a new watchlist
+                reconcile_res = None
+                is_open_clock, _ = pipeline.is_us_regular_trading_hours(check_broker_status=False)
+                if is_open_clock:
+                    reconcile_res = await loop.run_in_executor(
+                        None, lambda: pipeline.reconcile_active_cycle(cooldown_seconds=15.0)
+                    )
+                    if (
+                        isinstance(reconcile_res, dict)
+                        and reconcile_res.get("status") == "CYCLE_PENDING_SKIPPED"
+                        and (
+                            reconcile_res.get("reconciled_l1_agents")
+                            or reconcile_res.get("reconciled_l2_handoff")
+                            or reconcile_res.get("reconciled_l3_handoff")
+                        )
+                    ):
+                        logger.info(
+                            "[PipelineLoop] Reconciled active cycle=%s (agents=%s l2=%s l3=%s).",
+                            reconcile_res.get("active_cycle_id"),
+                            reconcile_res.get("reconciled_l1_agents"),
+                            reconcile_res.get("reconciled_l2_handoff"),
+                            reconcile_res.get("reconciled_l3_handoff"),
+                        )
+
+                reconcile_blocking = isinstance(reconcile_res, dict) and (
+                    reconcile_res.get("status") in ("CYCLE_PENDING_SKIPPED", "IN_PROGRESS_SKIPPED")
+                    or (
+                        reconcile_res.get("status") == "COOLDOWN_SKIPPED"
+                        and bool(reconcile_res.get("active_cycle_pending"))
+                    )
+                )
+
                 # 2. Event-driven L1->L3 dispatch whenever L0 writes a new watchlist.json (generated_at changes)
                 current_gen_at = _read_watchlist_generated_at()
-                if current_gen_at and current_gen_at != last_dispatched_generated_at:
+                if current_gen_at and current_gen_at != last_dispatched_generated_at and not reconcile_blocking:
                     if _should_skip_deferred_dispatch(current_gen_at, now_utc, deferred_gen_at, deferred_until_utc):
                         pass
                     else:

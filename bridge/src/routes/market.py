@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Query, HTTPException, status
 from ..security import authenticate_request
 from ..config import BridgeConfig
 from ..moomoo_client import get_moomoo_client
-from ..agent_pipeline import get_agent_pipeline, is_kline_fresh
+from ..agent_pipeline import compute_intraday_indicators, get_agent_pipeline, is_kline_fresh
 
 logger = logging.getLogger(__name__)
 
@@ -447,6 +447,12 @@ def build_candidate_kline_payload(
                 tr_list.append(tr)
             atr_14 = round(sum(tr_list[-14:]) / 14.0, 3)
 
+    intraday_indicators = (
+        compute_intraday_indicators(candles)
+        if candles and resolved_interval != "day"
+        else {"vwap": None, "session_high": None}
+    )
+
     payload = {
         "symbol": clean_symbol,
         "trading_mode": active_mode,
@@ -459,6 +465,8 @@ def build_candidate_kline_payload(
         "support_levels": sorted(list(set(support_levels))),
         "resistance_levels": sorted(list(set(resistance_levels))),
         "atr_14": atr_14,
+        "vwap": intraday_indicators.get("vwap"),
+        "session_high": intraday_indicators.get("session_high"),
         "indicators": _compute_technical_summary(candles, atr_14),
         "caller": caller,
         "timestamp": datetime.now(timezone.utc).isoformat(),
