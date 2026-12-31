@@ -35,6 +35,33 @@ function toValidUnixSec(timeVal) {
 }
 
 /**
+ * Resolve next progressive candle limit for zero-quota scroll loading.
+ * Tiers: 150 -> 350 -> 650 -> 1000.
+ * Returns null if inputs are invalid, returnedCount < currentLimit, or limit >= 1000.
+ */
+export const KLINE_CANDLE_LIMIT_TIERS = [150, 350, 650, 1000];
+
+export function getNextKlineCandleLimit(currentLimit, returnedCount) {
+  if (
+    typeof currentLimit !== 'number' ||
+    typeof returnedCount !== 'number' ||
+    !Number.isFinite(currentLimit) ||
+    !Number.isFinite(returnedCount) ||
+    currentLimit <= 0 ||
+    returnedCount < 0
+  ) {
+    return null;
+  }
+  if (currentLimit >= 1000 || returnedCount < currentLimit) {
+    return null;
+  }
+  for (const tier of KLINE_CANDLE_LIMIT_TIERS) {
+    if (tier > currentLimit) return tier;
+  }
+  return null;
+}
+
+/**
  * Resolve default K-Line chart interval from active trading mode.
  * - DAY -> '15m'
  * - SWING -> 'day'

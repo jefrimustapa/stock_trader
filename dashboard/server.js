@@ -1532,9 +1532,12 @@ app.get('/api/kline', authenticateDashboard, async (req, res) => {
             return res.status(400).json({ error: 'Symbol parameter is required' });
         }
         const interval = String(req.query.interval || 'day').toLowerCase();
-        const num = parseInt(req.query.num || '100', 10) || 100;
+        const parsedNum = parseInt(req.query.num ?? '100', 10);
+        const num = Number.isFinite(parsedNum) ? Math.max(10, Math.min(1000, parsedNum)) : 100;
+        const rawAcquire = typeof req.query.acquire_sub === 'string' ? req.query.acquire_sub.trim().toLowerCase() : '';
+        const acquireSubParam = (rawAcquire === 'true' || rawAcquire === 'false') ? rawAcquire : undefined;
 
-        const cacheKey = `${symbol.toUpperCase()}:${interval}`;
+        const cacheKey = `${symbol.toUpperCase()}:${interval}:${num}`;
         const cached = klineCacheMap.get(cacheKey);
         const ttl = getKlineTtlMs(interval);
         const now = Date.now();
@@ -1558,8 +1561,12 @@ app.get('/api/kline', authenticateDashboard, async (req, res) => {
         }
 
         const targetUrl = BRIDGE_URL || 'http://mcp-bridge:8000';
+        const bridgeParams = { symbol, interval, num };
+        if (acquireSubParam !== undefined) {
+            bridgeParams.acquire_sub = acquireSubParam;
+        }
         const bridgeRes = await axios.get(`${targetUrl}/api/v1/kline`, {
-            params: { symbol, interval, num },
+            params: bridgeParams,
             headers: { 'X-Service-Token': BRIDGE_SERVICE_TOKEN },
             timeout: 6000
         });

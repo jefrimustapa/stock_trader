@@ -91,19 +91,25 @@ export class KlineSessionPrimitive {
     this._segments = Array.isArray(segments) ? segments : [];
     this._isDark = Boolean(isDark);
     this._chart = null;
+    this._requestUpdate = null;
   }
 
-  attached({ chart }) {
+  attached({ chart, requestUpdate }) {
     this._chart = chart;
+    this._requestUpdate = typeof requestUpdate === 'function' ? requestUpdate : null;
   }
 
   detached() {
     this._chart = null;
+    this._requestUpdate = null;
   }
 
   update(segments, isDark) {
     this._segments = Array.isArray(segments) ? segments : [];
     this._isDark = Boolean(isDark);
+    if (typeof this._requestUpdate === 'function') {
+      this._requestUpdate();
+    }
   }
 
   paneViews() {

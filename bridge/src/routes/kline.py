@@ -22,6 +22,7 @@ def get_kline_data(
     symbol: str = Query(..., description="Stock symbol (e.g. US.AAPL or AAPL)"),
     interval: str = Query("day", description="Candle interval (day, 15m, 5m, 1m)"),
     num: int = Query(100, ge=10, le=1000, description="Number of candles (10-1000)"),
+    acquire_sub: bool = Query(True, description="Increment subscription ref_count (false for scroll pagination)"),
     caller: str = Depends(authenticate_request)
 ):
     """
@@ -30,7 +31,7 @@ def get_kline_data(
     Enforces fail-closed semantics when OpenD is disconnected or unauthenticated.
     """
     client = get_moomoo_client()
-    result = client.get_cur_kline_with_sub(symbol=symbol, interval=interval, num=num)
+    result = client.get_cur_kline_with_sub(symbol=symbol, interval=interval, num=num, acquire_sub=acquire_sub)
     result["caller"] = caller
     result["timestamp"] = datetime.now(timezone.utc).isoformat()
     return result

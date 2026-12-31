@@ -4,6 +4,7 @@ import {
   getUsMarketSession,
   getNyDateKey,
   groupCandlesBySession,
+  getNextKlineCandleLimit,
   getSessionMeta,
   formatNyCrosshairTime,
   formatNyTickMark,
@@ -117,7 +118,22 @@ for (const code of ['PRE', 'RTH', 'POST', 'OVN']) {
 }
 assert.equal(getSessionMeta('INVALID', false), null);
 
-// 8. NY crosshair & tick-mark formatting
+// 8. getNextKlineCandleLimit BVA (150 -> 350 -> 650 -> 1000)
+assert.equal(getNextKlineCandleLimit(150, 150), 350);
+assert.equal(getNextKlineCandleLimit(350, 350), 650);
+assert.equal(getNextKlineCandleLimit(650, 650), 1000);
+assert.equal(getNextKlineCandleLimit(1000, 1000), null);
+assert.equal(getNextKlineCandleLimit(150, 120), null);
+assert.equal(getNextKlineCandleLimit(350, 200), null);
+assert.equal(getNextKlineCandleLimit(0, 150), null);
+assert.equal(getNextKlineCandleLimit(-1, 150), null);
+assert.equal(getNextKlineCandleLimit(NaN, 150), null);
+assert.equal(getNextKlineCandleLimit(null, 150), null);
+assert.equal(getNextKlineCandleLimit(150, -5), null);
+assert.equal(getNextKlineCandleLimit(150, NaN), null);
+assert.equal(getNextKlineCandleLimit('150', 150), null);
+
+// 9. NY crosshair & tick-mark formatting
 assert.equal(formatNyCrosshairTime(jul0930EdtUtcSec, '15m'), '07/15 09:30 NY');
 assert.equal(formatNyCrosshairTime('2026-12-30 00:00:00', 'day'), '2026-12-30');
 assert.equal(formatNyCrosshairTime('', '15m'), '');
