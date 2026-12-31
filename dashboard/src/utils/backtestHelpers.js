@@ -48,10 +48,40 @@ export function shiftIsoDateDays(isoDate, deltaDays) {
 }
 
 /**
- * Returns yesterday's date in America/New_York (YYYY-MM-DD), the latest allowed past trade date.
+ * Returns { hour, minute } in America/New_York using 24-hour clock (0-23).
+ * Returns null on formatting failure so callers can fail closed.
+ */
+function nyHourMinute(now = new Date()) {
+  const dateObj = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(dateObj.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(dateObj);
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value);
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+    return { hour, minute };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the latest allowed completed NY trade date (YYYY-MM-DD).
+ * Allows today's NY date once US regular trading hours close (16:00 ET);
+ * otherwise (or if NY time cannot be determined) returns yesterday's NY date.
  */
 export function maxPastTradeDate(now = new Date()) {
-  return shiftIsoDateDays(nyTodayStr(now), -1);
+  const todayNy = nyTodayStr(now);
+  const nyHm = nyHourMinute(now);
+  if (nyHm && nyHm.hour >= 16) {
+    return todayNy;
+  }
+  return shiftIsoDateDays(todayNy, -1);
 }
 
 /**
@@ -72,7 +102,7 @@ export function buildBacktestPayload(form = {}, { now } = {}) {
   }
   const maxDate = maxPastTradeDate(now ?? new Date());
   if (fromDate > maxDate || toDate > maxDate) {
-    return { payload: null, error: `Only past NY dates are allowed (on or before ${maxDate}).` };
+    return { payload: null, error: `Only completed NY trading dates are allowed (on or before ${maxDate}).` };
   }
   const spanDays = Math.round((toMs - fromMs) / 86400000);
   if (spanDays > MAX_DATE_RANGE_DAYS) {
