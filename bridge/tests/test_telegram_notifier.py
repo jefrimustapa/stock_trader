@@ -114,7 +114,7 @@ class TestFormatTradeMessage(unittest.TestCase):
         self.assertIn("Mode: DAY", msg)
         self.assertIn("Status: SUBMITTED", msg)
         self.assertIn("Order ID: ORD-12345", msg)
-        self.assertIn("2026-12-31 22:30:00 MYT", msg)
+        self.assertIn("2026-12-31 22:30:00 MYT | 2026-12-31 09:30:00 NY", msg)
 
     def test_exit_message_includes_readable_reason(self) -> None:
         ts = datetime(2026, 12, 31, 15, 0, 0, tzinfo=timezone.utc)

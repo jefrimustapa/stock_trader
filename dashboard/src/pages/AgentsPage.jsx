@@ -1,5 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { formatDurationMmSs } from '../utils/timeFormat';
+import {
+  formatDurationMmSs,
+  formatDualDateTime,
+  formatDualParts,
+  formatDualTime,
+  parseTimestampToDate,
+} from '../utils/timeFormat';
 import {
   Box,
   Typography,
@@ -126,45 +132,21 @@ export const getDanialDisplayState = (danial) => {
   };
 };
 
-const parseOrderDate = (rawTs) => {
-  if (!rawTs) return null;
-  const s = String(rawTs).trim();
-  if (!s) return null;
-  const naiveMatch = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/);
-  if (naiveMatch) {
-    const utcGuess = new Date(`${naiveMatch[1]}T${naiveMatch[2]}Z`);
-    if (!Number.isNaN(utcGuess.getTime())) {
-      const nyParts = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'America/New_York',
-        timeZoneName: 'shortOffset',
-      }).formatToParts(utcGuess);
-      const tzPart = nyParts.find((p) => p.type === 'timeZoneName')?.value || 'GMT-5';
-      const offMatch = tzPart.match(/GMT([+-]\d{1,2})(?::?(\d{2}))?/);
-      const sign = offMatch ? offMatch[1].slice(0, 1) : '-';
-      const hrs = offMatch ? offMatch[1].slice(1).padStart(2, '0') : '05';
-      const mins = offMatch && offMatch[2] ? offMatch[2] : '00';
-      const d = new Date(`${naiveMatch[1]}T${naiveMatch[2]}${sign}${hrs}:${mins}`);
-      return Number.isNaN(d.getTime()) ? null : d;
-    }
-  }
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? null : d;
-};
+const parseOrderDate = (rawTs) => parseTimestampToDate(rawTs, { naiveTimezone: 'NY' });
 
 const formatOrderTimestamp = (rawTs) => {
   if (!rawTs) return '-';
-  const d = parseOrderDate(rawTs);
-  return d ? d.toLocaleString() : String(rawTs).trim() || '-';
+  return formatDualDateTime(rawTs, { includeSeconds: true, naiveTimezone: 'NY', fallback: String(rawTs).trim() || '-' });
 };
 
 export const formatRelativeOrderTime = (rawTs, nowMs = Date.now()) => {
   if (!rawTs) return { relative: '-', myt: '-', ny: '-', full: '-' };
-  const d = parseOrderDate(rawTs);
-  if (!d) {
+  const parts = formatDualParts(rawTs, { includeSeconds: false, naiveTimezone: 'NY', fallback: '-' });
+  if (!parts.date) {
     const fallback = String(rawTs).trim() || '-';
     return { relative: fallback, myt: fallback, ny: fallback, full: fallback };
   }
-  const diffSec = Math.floor((nowMs - d.getTime()) / 1000);
+  const diffSec = Math.floor((nowMs - parts.date.getTime()) / 1000);
   let relative;
   if (diffSec < 0) {
     relative = 'just now';
@@ -177,19 +159,7 @@ export const formatRelativeOrderTime = (rawTs, nowMs = Date.now()) => {
   } else {
     relative = `${Math.floor(diffSec / 86400)}d ago`;
   }
-  const fmt = (tz) =>
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone: tz,
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(d);
-  const myt = `${fmt('Asia/Kuala_Lumpur')} MYT`;
-  const ny = `${fmt('America/New_York')} NY`;
-  return { relative, myt, ny, full: `${myt} | ${ny}` };
+  return { relative, myt: parts.myt, ny: parts.ny, full: parts.full };
 };
 
 export const splitOrderRefs = (rawRef) => {
@@ -1148,7 +1118,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
       st.reason && st.reason.trim().toLowerCase() !== statusVal
         ? st.reason
         : st.last_updated_at
-        ? `Updated ${new Date(st.last_updated_at).toLocaleTimeString()}`
+        ? `Updated ${formatDualTime(st.last_updated_at, { includeSeconds: true, naiveTimezone: 'UTC', fallback: '-' })}`
         : 'Ready for next cycle';
     const labelText = shortName ? `${shortName}: ${statusVal.toUpperCase()}` : statusVal.toUpperCase();
     return (
@@ -1474,7 +1444,7 @@ export function AgentsPage({ screenerConfig, onNavigate }) {
                     Agent Team Decision Pipeline Flow
                   </Typography>
                   <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
-                    Last dispatch: {dispatchTelemetry?.last_dispatch_at ? new Date(dispatchTelemetry.last_dispatch_at).toLocaleTimeString() : 'Pending'}
+                    Last dispatch: {dispatchTelemetry?.last_dispatch_at ? formatDualTime(dispatchTelemetry.last_dispatch_at, { includeSeconds: true, naiveTimezone: 'UTC', fallback: 'Pending' }) : 'Pending'}
                     {' • '}
                     Interval: <strong id="dispatch-interval-label">{formatDurationMmSs(dispatchTelemetry?.interval_seconds ?? screenerConfig?.scan_interval_seconds ?? 300)} ({dispatchTelemetry?.interval_seconds ?? screenerConfig?.scan_interval_seconds ?? 300}s)</strong>
                   </Typography>

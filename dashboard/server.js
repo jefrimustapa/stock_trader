@@ -1305,18 +1305,33 @@ app.post('/api/telegram/test', authenticateDashboard, async (req, res) => {
             return res.status(400).json({ error: 'Telegram Bot Token and Chat ID must be saved before sending a test alert.' });
         }
 
-        const nowText = new Date().toLocaleString('en-US', {
-            timeZone: 'Asia/Kuala_Lumpur',
-            dateStyle: 'medium',
-            timeStyle: 'medium',
-        });
+        const now = new Date();
+        const fmtZone = (tz) => {
+            const parts = new Intl.DateTimeFormat('en-CA', {
+                timeZone: tz,
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hourCycle: 'h23',
+            }).formatToParts(now);
+            const map = {};
+            for (const p of parts) {
+                if (p.type !== 'literal') map[p.type] = p.value;
+            }
+            const hr = map.hour === '24' ? '00' : map.hour;
+            return `${map.year}-${map.month}-${map.day} ${hr}:${map.minute}:${map.second}`;
+        };
+        const nowText = `${fmtZone('Asia/Kuala_Lumpur')} MYT | ${fmtZone('America/New_York')} NY`;
         const tgUrl = `https://api.telegram.org/bot${token}/sendMessage`;
         const tgRes = await fetch(tgUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 chat_id: chatId,
-                text: `[TEST] Stock Trader Telegram alerts are connected.\nTime: ${nowText} MYT`,
+                text: `[TEST] Stock Trader Telegram alerts are connected.\nTime: ${nowText}`,
                 disable_web_page_preview: true,
             }),
             signal: AbortSignal.timeout(5000),

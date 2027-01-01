@@ -107,7 +107,10 @@ const assert = require('assert');
 
   assert.strictEqual(formatTimestamp(null), 'N/A');
   assert.strictEqual(formatTimestamp('not-a-date'), 'not-a-date');
-  assert.ok(formatTimestamp('2026-12-26T06:00:00Z').includes('2026'));
+  assert.strictEqual(
+    formatTimestamp('2026-12-26T06:00:00Z'),
+    '2026-12-26 14:00:00 MYT | 2026-12-26 01:00:00 NY'
+  );
 
   // --- computeConfigDiff ---
   assert.deepStrictEqual(computeConfigDiff(DEFAULT_CONFIG, DEFAULT_CONFIG, SCREENER_FIELDS), []);

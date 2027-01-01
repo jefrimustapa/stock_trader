@@ -867,7 +867,7 @@ export const DOC_TOPICS = [
     badge: 'Schedule',
     badgeColor: 'info',
     summary:
-      'US stock markets open and close in New York Eastern Time (America/New_York). The dashboard header shows your active trading mode (for example MODE: DAY (INTRADAY)), live market session, and OpenD health.',
+      'US stock markets open and close in New York Eastern Time (America/New_York). To prevent timezone confusion, dashboard timestamps and Telegram alerts display dual MYT | NY time (YYYY-MM-DD HH:mm MYT | YYYY-MM-DD HH:mm NY, with DST handled automatically). The dashboard header shows your active trading mode (for example MODE: DAY (INTRADAY)), live market session, and OpenD health.',
     sections: [
       {
         heading: '1. Trading Modes: DAY (INTRADAY) vs SWING',

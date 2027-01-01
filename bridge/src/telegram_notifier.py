@@ -24,6 +24,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 MYT_TZ = ZoneInfo("Asia/Kuala_Lumpur")
+NY_TZ = ZoneInfo("America/New_York")
 TELEGRAM_API_BASE = "https://api.telegram.org"
 TELEGRAM_TIMEOUT_SECONDS = 5.0
 
@@ -87,7 +88,9 @@ def _format_timestamp(ts: Optional[datetime] = None) -> str:
     dt = ts if isinstance(ts, datetime) else datetime.now(timezone.utc)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(MYT_TZ).strftime("%Y-%m-%d %H:%M:%S MYT")
+    myt_str = dt.astimezone(MYT_TZ).strftime("%Y-%m-%d %H:%M:%S MYT")
+    ny_str = dt.astimezone(NY_TZ).strftime("%Y-%m-%d %H:%M:%S NY")
+    return f"{myt_str} | {ny_str}"
 
 
 def classify_trade_event(

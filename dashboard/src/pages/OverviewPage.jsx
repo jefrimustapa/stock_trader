@@ -33,6 +33,7 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded';
 import { getMoomooTokens } from '../theme';
 import { KpiCards, formatCurrency, formatSignedCurrency, parseFinite, isOpendConnectedStatus } from '../components/KpiCards';
+import { formatDualTime } from '../utils/timeFormat';
 
 export { parseFinite, isOpendConnectedStatus };
 
@@ -97,9 +98,8 @@ export function deriveDiagnostics(statusData, moomooQuota) {
 
 export function formatLastUpdated(isoTimestamp) {
   if (!isoTimestamp) return null;
-  const d = new Date(isoTimestamp);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const formatted = formatDualTime(isoTimestamp, { includeSeconds: true, naiveTimezone: 'UTC', fallback: '' });
+  return formatted || null;
 }
 
 export function OverviewPage({ statusData, dataPayload, portfolioData, onNavigate }) {

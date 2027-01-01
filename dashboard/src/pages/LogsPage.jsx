@@ -35,6 +35,7 @@ import {
   hasActiveFilters,
 } from '../utils/logAgentFilter';
 import { calculateVisibleRange, DEFAULT_ROW_HEIGHT } from '../utils/virtualScroll';
+import { formatDualTime } from '../utils/timeFormat';
 
 const CONTAINERS = [
   { id: 'bridge', name: 'stock_mcp_bridge', label: 'Bridge (L1-L4)', desc: 'Agent Pipeline & Sentinel' },
@@ -655,7 +656,7 @@ export function LogsPage() {
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
           {lastUpdated && (
             <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.75rem' }}>
-              Updated {lastUpdated.toLocaleTimeString()}
+              Updated {formatDualTime(lastUpdated, { includeSeconds: true, fallback: '-' })}
             </Typography>
           )}
           <Button
