@@ -139,6 +139,7 @@ def start_backtest_run(
             allow_scale_in=req.allow_scale_in,
             max_buying_power=req.max_buying_power,
             scan_interval_seconds=req.scan_interval_seconds,
+            defer_default_window_check=(req.engine_mode == "full_system"),
         )
     except ValueError as exc:
         raise HTTPException(
@@ -174,6 +175,32 @@ def start_backtest_run(
                     status_code=422,
                     detail=f"Effective min_rvol ({eff_min_rvol}) exceeds effective max_rvol ({eff_max_rvol})",
                 )
+            if eff_mode_check == "DAY":
+                eff_entry_start = (
+                    cfg.entry_start
+                    if cfg.entry_start is not None
+                    else BridgeConfig._parse_entry_time_ny(scr_cfg.get("entry_start"), "entry_start", "09:45:00")
+                )
+                eff_entry_cutoff = (
+                    cfg.entry_cutoff
+                    if cfg.entry_cutoff is not None
+                    else BridgeConfig._parse_entry_time_ny(scr_cfg.get("entry_cutoff"), "entry_cutoff", "14:45:00")
+                )
+                if eff_entry_start >= eff_entry_cutoff:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Effective DAY entry_start ({eff_entry_start}) must be < entry_cutoff ({eff_entry_cutoff})",
+                    )
+                if cfg.eod_cutoff <= eff_entry_start:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"eod_cutoff ({cfg.eod_cutoff}) must be > effective DAY entry_start ({eff_entry_start})",
+                    )
+                if eff_entry_cutoff > cfg.eod_cutoff:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Effective DAY entry_cutoff ({eff_entry_cutoff}) must be <= eod_cutoff ({cfg.eod_cutoff})",
+                    )
         return store.submit_run(
             config=cfg,
             allow_fetch=req.allow_fetch,

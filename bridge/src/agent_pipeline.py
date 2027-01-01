@@ -3633,11 +3633,14 @@ class AgentPipeline:
             except Exception as exc:
                 logger.warning("Could not resolve US session schedule for L3 Rule 6: %s", exc)
                 session_schedule = build_unavailable_schedule(now_ny_local.date())
+            cfg_entry_start, cfg_entry_cutoff = BridgeConfig.get_entry_window()
             window_meta = resolve_rule6_window(
                 session_schedule=session_schedule,
                 trading_mode=mode,
                 is_sell=(order.order_side == "SELL"),
                 check_date=now_ny_local.date(),
+                entry_start=cfg_entry_start,
+                entry_cutoff=cfg_entry_cutoff,
             )
             window_label = window_meta["label"]
             if not window_meta["is_open"]:
@@ -4486,11 +4489,14 @@ class AgentPipeline:
                         sched_err,
                     )
                     session_schedule = build_unavailable_schedule(now_ny.date())
+                cfg_entry_start, cfg_entry_cutoff = BridgeConfig.get_entry_window()
                 window_meta = resolve_rule6_window(
                     session_schedule=session_schedule,
                     trading_mode=mode,
                     is_sell=False,
                     check_date=now_ny.date(),
+                    entry_start=cfg_entry_start,
+                    entry_cutoff=cfg_entry_cutoff,
                 )
                 win_start = window_meta.get("start")
                 win_cutoff = window_meta.get("cutoff")
@@ -4943,6 +4949,7 @@ class AgentPipeline:
         now_ny = check_now_ny
         trade_date = now_ny.strftime("%Y-%m-%d")
 
+        cfg_entry_start, cfg_entry_cutoff = BridgeConfig.get_entry_window()
         try:
             self.hard_rules_engine.validate_all(
                 order=order_req_obj,
@@ -4953,6 +4960,8 @@ class AgentPipeline:
                 market_data_cache=market_data_cache,
                 allocated_equity=allocated_equity,
                 session_schedule=session_schedule,
+                entry_start=cfg_entry_start,
+                entry_cutoff=cfg_entry_cutoff,
             )
         except HardRuleViolation as hrv:
             return _reject_guardrail(f"{hrv.rule_code}: {hrv.message}")

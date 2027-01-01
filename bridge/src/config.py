@@ -503,7 +503,8 @@ class BridgeConfig:
             tp1_rr_ratio = 2.0
             kline_interval = "15m"
             earnings_gate_days = 5
-            entry_window_ny = "09:45 - 14:45 NY"
+            day_start, day_cutoff = cls.get_entry_window()
+            entry_window_ny = f"{day_start.strftime('%H:%M')} - {day_cutoff.strftime('%H:%M')} NY"
             min_vr20 = cls.get_min_volume_ratio_20()
         min_s_sent_raw = (min_s_sent_norm * 2.0) - 100.0
 
@@ -756,6 +757,92 @@ class BridgeConfig:
             except Exception:
                 pass
         return os.getenv("MODE_EXIT_ENFORCEMENT_ENABLED", "false").lower() in ("true", "1", "yes")
+
+    @staticmethod
+    def _parse_entry_time_ny(raw: object, name: str, default_str: str):
+        """Parse strict HH:MM or HH:MM:SS NY time in [09:30:00, 15:50:00] with safe fallback."""
+        from datetime import time as dt_time
+        import re
+
+        def _parse_strict(val: object):
+            if val is None or isinstance(val, bool):
+                return None
+            if isinstance(val, dt_time):
+                return val if val.tzinfo is None else None
+            text = str(val).strip()
+            if not text:
+                return None
+            m = re.fullmatch(r"(\d{2}):(\d{2})(?::(\d{2}))?", text)
+            if not m:
+                return None
+            hh, mm, ss = int(m.group(1)), int(m.group(2)), int(m.group(3) or "0")
+            if hh > 23 or mm > 59 or ss > 59:
+                return None
+            t = dt_time(hh, mm, ss)
+            if t < dt_time(9, 30, 0) or t > dt_time(15, 50, 0):
+                return None
+            return t
+
+        parsed = _parse_strict(raw)
+        if parsed is not None:
+            return parsed
+        if raw is not None and str(raw).strip() != "":
+            logger.warning("Invalid %s=%r; falling back to default %s", name, raw, default_str)
+        return _parse_strict(default_str)
+
+    @classmethod
+    def _read_entry_window_pair(cls):
+        """Read and cross-validate (entry_start, entry_cutoff) atomically from screener_config.sqlite (read-only)."""
+        from datetime import time as dt_time
+        default_start = dt_time(9, 45, 0)
+        default_cutoff = dt_time(14, 45, 0)
+        raw_start = os.getenv("ENTRY_START", "09:45:00")
+        raw_cutoff = os.getenv("ENTRY_CUTOFF", "14:45:00")
+        config_db = cls.SHARED_DATA_DIR / "screener_config.sqlite"
+        if config_db.exists():
+            try:
+                import sqlite3
+                conn = sqlite3.connect(f"file:{config_db}?mode=ro", uri=True, timeout=2.0)
+                try:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT entry_start, entry_cutoff FROM screener_config WHERE id = 1")
+                    row = cursor.fetchone()
+                    if row:
+                        keys = row.keys()
+                        if "entry_start" in keys and row["entry_start"] is not None:
+                            raw_start = row["entry_start"]
+                        if "entry_cutoff" in keys and row["entry_cutoff"] is not None:
+                            raw_cutoff = row["entry_cutoff"]
+                finally:
+                    conn.close()
+            except Exception as e:
+                logger.warning("Failed to read entry_start/entry_cutoff from screener_config.sqlite: %s", e)
+        start_t = cls._parse_entry_time_ny(raw_start, "entry_start", "09:45:00")
+        cutoff_t = cls._parse_entry_time_ny(raw_cutoff, "entry_cutoff", "14:45:00")
+        if start_t >= cutoff_t:
+            logger.warning(
+                "Invalid entry window (%s >= %s); falling back to default 09:45:00 - 14:45:00 NY",
+                start_t.strftime("%H:%M:%S"),
+                cutoff_t.strftime("%H:%M:%S"),
+            )
+            return default_start, default_cutoff
+        return start_t, cutoff_t
+
+    @classmethod
+    def get_entry_window(cls):
+        """Return validated atomic (entry_start, entry_cutoff) pair (NY time) from screener_config.sqlite."""
+        return cls._read_entry_window_pair()
+
+    @classmethod
+    def get_entry_start(cls):
+        """Return validated DAY entry_start (NY time) from screener_config.sqlite."""
+        return cls.get_entry_window()[0]
+
+    @classmethod
+    def get_entry_cutoff(cls):
+        """Return validated DAY entry_cutoff (NY time) from screener_config.sqlite."""
+        return cls.get_entry_window()[1]
 
     @classmethod
     def get_allow_scale_in(cls) -> bool:

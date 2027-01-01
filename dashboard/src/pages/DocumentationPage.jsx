@@ -422,7 +422,7 @@ export const DOC_TOPICS = [
             [
               'Rule 6',
               'Trading Window (OpenD Schedule)',
-              'Synced with verified Moomoo OpenD US session schedule (handles holidays & early-close days; fails closed for BUY on error). Full-day regular sessions: DAY BUY 09:45:00–14:44:59 ET, SWING BUY & ALL SELLs 09:30:00–15:59:59 ET.',
+              'Synced with verified Moomoo OpenD US session schedule (handles holidays & early-close days; fails closed for BUY on error). Full-day DAY BUY uses configurable entry_start / entry_cutoff in Settings (default 09:45:00–14:45:00 NY, bounds 09:30:00–15:50:00, live cutoff capped by min(entry_cutoff, day_eod_cutoff - 60m, regular_close)); SWING BUY & ALL SELLs 09:30:00–15:59:59 ET.',
             ],
             [
               'Rule 7',
@@ -878,7 +878,7 @@ export const DOC_TOPICS = [
           rows: [
             ['Holding Style', 'Same-day trades; no planned overnight hold.', 'Multi-day holds (holding_days >= 1).'],
             ['Risk per Trade (Rule 1)', 'Up to 1.0% hard cap (BridgeConfig.MAX_SINGLE_TRADE_RISK_PCT).', 'Up to 1.0% cap to protect against overnight gaps.'],
-            ['Buy Window (Rule 6, NY)', '09:45:00 – 14:44:59 ET.', '09:30:00 – 15:59:59 ET.'],
+            ['Buy Window (Rule 6, NY)', 'Configurable entry_start / entry_cutoff (default 09:45:00 – 14:45:00 ET, range 09:30:00–15:50:00; live capped by day_eod_cutoff - 60m).', '09:30:00 – 15:59:59 ET.'],
             ['Profit Target (TP1 R:R)', 'Min 1:2.0 reward-to-risk.', 'Min 1:3.0 reward-to-risk.'],
             ['PDT Count (< $25k)', 'Counts toward 3 day trades / 5 business days.', 'Overnight holds (holding_days >= 1) are exempt.'],
             ['Optional Time/Vol Exit', '15:50 NY force-exit (when mode flag enabled).', '> 2.5 × ATR surge alert (when mode flag enabled).'],

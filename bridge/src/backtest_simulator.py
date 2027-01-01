@@ -93,10 +93,14 @@ def resolve_sim_session_window(
     d: date,
     trading_mode: str,
     config: BacktestConfig,
+    base_start: Optional[time] = None,
+    base_cutoff: Optional[time] = None,
 ) -> Tuple[time, time, time]:
     """Thin wrapper delegating to shared pure trading_engine.resolve_session_window."""
-    base_start, base_cutoff = config.effective_window(trading_mode)
-    return resolve_session_window(d, trading_mode, base_start, base_cutoff, config.eod_cutoff)
+    def_start, def_cutoff = config.effective_window(trading_mode)
+    eff_start = base_start if base_start is not None else def_start
+    eff_cutoff = base_cutoff if base_cutoff is not None else def_cutoff
+    return resolve_session_window(d, trading_mode, eff_start, eff_cutoff, config.eod_cutoff)
 
 
 def resolve_effective_base_interval(
@@ -250,6 +254,8 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
         "max_candidates_per_lane": 5,
         "max_buying_power": None,
         "scan_interval_seconds": 300,
+        "entry_start": "09:45:00",
+        "entry_cutoff": "14:45:00",
         "mode_exit_enforcement_enabled": False,
         "allow_scale_in": True,
         "risk_per_trade_pct": live_risk_pct,
@@ -316,6 +322,21 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
                     )
                 except (TypeError, ValueError, OverflowError):
                     max_candidates_per_lane = 5
+            raw_entry_start = d.get("entry_start")
+            raw_entry_cutoff = d.get("entry_cutoff")
+            parsed_entry_start = BridgeConfig._parse_entry_time_ny(raw_entry_start, "entry_start", "09:45:00")
+            parsed_entry_cutoff = BridgeConfig._parse_entry_time_ny(raw_entry_cutoff, "entry_cutoff", "14:45:00")
+            if parsed_entry_start >= parsed_entry_cutoff:
+                logger.warning(
+                    "Invalid screener_config entry window (%s >= %s); falling back to 09:45:00 - 14:45:00",
+                    parsed_entry_start.strftime("%H:%M:%S"),
+                    parsed_entry_cutoff.strftime("%H:%M:%S"),
+                )
+                entry_start_str = "09:45:00"
+                entry_cutoff_str = "14:45:00"
+            else:
+                entry_start_str = parsed_entry_start.strftime("%H:%M:%S")
+                entry_cutoff_str = parsed_entry_cutoff.strftime("%H:%M:%S")
             return {
                 "trading_mode": mode,
                 "min_price": max(5.0, min_price),
@@ -326,6 +347,8 @@ def load_active_screener_config(source_db_path: Path | str) -> Dict[str, Any]:
                 "max_candidates_per_lane": max_candidates_per_lane,
                 "max_buying_power": max_buying_power,
                 "scan_interval_seconds": scan_interval,
+                "entry_start": entry_start_str,
+                "entry_cutoff": entry_cutoff_str,
                 "mode_exit_enforcement_enabled": mode_exit_enforcement,
                 "allow_scale_in": allow_scale_in,
                 "risk_per_trade_pct": live_risk_pct,
@@ -1070,6 +1093,35 @@ def run_full_system_backtest(
     eff_interval, interval_fallback_reason = resolve_effective_base_interval(
         effective_mode, data_provider, config.from_date, config.interval
     )
+    def_win_start, def_win_cutoff = config.effective_window(effective_mode)
+    if effective_mode == "DAY":
+        win_start = (
+            config.entry_start
+            if config.entry_start is not None
+            else BridgeConfig._parse_entry_time_ny(screener_cfg.get("entry_start"), "entry_start", "09:45:00")
+        )
+        win_cutoff = (
+            config.entry_cutoff
+            if config.entry_cutoff is not None
+            else BridgeConfig._parse_entry_time_ny(screener_cfg.get("entry_cutoff"), "entry_cutoff", "14:45:00")
+        )
+    else:
+        win_start = def_win_start
+        win_cutoff = def_win_cutoff
+    if win_start >= win_cutoff:
+        raise ValueError(
+            f"Effective {effective_mode} entry window is inverted: start={win_start} >= cutoff={win_cutoff}"
+        )
+    if effective_mode == "DAY" and config.eod_cutoff <= win_start:
+        raise ValueError(
+            f"eod_cutoff ({config.eod_cutoff}) must be > DAY entry_start ({win_start})"
+        )
+    if effective_mode == "DAY" and win_cutoff > config.eod_cutoff:
+        raise ValueError(
+            f"DAY entry_cutoff ({win_cutoff}) must be <= eod_cutoff ({config.eod_cutoff})"
+        )
+    eff_entry_start_str = win_start.strftime("%H:%M:%S")
+    eff_entry_cutoff_str = win_cutoff.strftime("%H:%M:%S")
     screener_cfg_used = {
         **screener_cfg,
         "trading_mode": effective_mode,
@@ -1081,11 +1133,12 @@ def run_full_system_backtest(
         "max_candidates_per_lane": eff_max_candidates_per_lane,
         "max_buying_power": eff_max_buying_power,
         "scan_interval_seconds": scan_interval_seconds,
+        "entry_start": eff_entry_start_str,
+        "entry_cutoff": eff_entry_cutoff_str,
         "mode_exit_enforcement_enabled": eff_mode_exit_enforcement,
         "allow_scale_in": eff_allow_scale_in,
         "risk_per_trade_pct": eff_risk_pct,
     }
-    win_start, win_cutoff = config.effective_window(effective_mode)
 
     # 2-Stage Broad L0 Funnel when user omits explicit tickers
     l0_funnel: Optional[Dict[str, Any]] = None
@@ -1496,6 +1549,8 @@ def run_full_system_backtest(
                 "allow_scale_in": eff_allow_scale_in,
                 "max_buying_power": eff_max_buying_power,
                 "scan_interval_seconds": scan_interval_seconds,
+                "entry_start": eff_entry_start_str,
+                "entry_cutoff": eff_entry_cutoff_str,
                 "skip_counts_by_reason": dict(skip_counts_by_reason),
                 "raw_skip_total": sum(skip_counts_by_reason.values()),
                 "raw_no_data_total": raw_no_data_total,
@@ -1711,7 +1766,9 @@ def run_full_system_backtest(
             active_daily_lots = [lot for lot in active_daily_lots if str(lot["exit_ny_date"]) >= ny_date]
             last_dispatched_by_sym.clear()
             day_d = datetime.strptime(ny_date, "%Y-%m-%d").date()
-            d_win_start, d_win_cutoff, _ = resolve_sim_session_window(day_d, effective_mode, config)
+            d_win_start, d_win_cutoff, _ = resolve_sim_session_window(
+                day_d, effective_mode, config, base_start=win_start, base_cutoff=win_cutoff
+            )
             sim_tod = time(10, 0, 0)
             if sim_tod < d_win_start or sim_tod >= d_win_cutoff:
                 sim_tod = d_win_start
@@ -1944,7 +2001,9 @@ def run_full_system_backtest(
             _check_cancelled("SIMULATING", ny_date, day_idx + 1, day_base_pct)
             last_dispatched_by_sym.clear()
             day_d = datetime.strptime(ny_date, "%Y-%m-%d").date()
-            d_win_start, d_win_cutoff, d_eod_cutoff = resolve_sim_session_window(day_d, effective_mode, config)
+            d_win_start, d_win_cutoff, d_eod_cutoff = resolve_sim_session_window(
+                day_d, effective_mode, config, base_start=win_start, base_cutoff=win_cutoff
+            )
             carried_unrealized = sum(
                 (float(last_seen_bar[s][1]["close"]) - float(p["entry_fill"])) * int(p["qty"])
                 for s, lots in open_positions.items()

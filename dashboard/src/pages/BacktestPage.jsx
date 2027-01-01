@@ -206,6 +206,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     allow_scale_in: systemDefaults.allow_scale_in,
     max_buying_power: systemDefaults.max_buying_power,
     scan_interval_seconds: systemDefaults.scan_interval_seconds,
+    entry_start: systemDefaults.entry_start,
+    entry_cutoff: systemDefaults.entry_cutoff,
     allow_fetch: false,
   });
 
@@ -244,6 +246,12 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
         scan_interval_seconds: touched.has('scan_interval_seconds')
           ? prev.scan_interval_seconds
           : systemDefaults.scan_interval_seconds,
+        entry_start: touched.has('entry_start')
+          ? prev.entry_start
+          : systemDefaults.entry_start,
+        entry_cutoff: touched.has('entry_cutoff')
+          ? prev.entry_cutoff
+          : systemDefaults.entry_cutoff,
       };
     });
   }, [
@@ -261,6 +269,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     systemDefaults.allow_scale_in,
     systemDefaults.max_buying_power,
     systemDefaults.scan_interval_seconds,
+    systemDefaults.entry_start,
+    systemDefaults.entry_cutoff,
   ]);
 
   const [runs, setRuns] = useState([]);
@@ -480,7 +490,21 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
     setForm((prev) => {
       if (key === 'trading_mode') {
         const nextInterval = val === 'SWING' ? 'day' : '';
-        return { ...prev, trading_mode: val, interval: nextInterval };
+        touchedFieldsRef.current.delete('entry_start');
+        touchedFieldsRef.current.delete('entry_cutoff');
+        const nextEntryStart = val === 'SWING'
+          ? ''
+          : (systemDefaults.active_mode === 'DAY' ? systemDefaults.entry_start : '09:45:00');
+        const nextEntryCutoff = val === 'SWING'
+          ? ''
+          : (systemDefaults.active_mode === 'DAY' ? systemDefaults.entry_cutoff : '14:45:00');
+        return {
+          ...prev,
+          trading_mode: val,
+          interval: nextInterval,
+          entry_start: nextEntryStart,
+          entry_cutoff: nextEntryCutoff,
+        };
       }
       return { ...prev, [key]: val };
     });
@@ -506,6 +530,8 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
       allow_scale_in: systemDefaults.allow_scale_in,
       max_buying_power: systemDefaults.max_buying_power,
       scan_interval_seconds: systemDefaults.scan_interval_seconds,
+      entry_start: systemDefaults.entry_start,
+      entry_cutoff: systemDefaults.entry_cutoff,
     }));
   };
 
@@ -1132,6 +1158,24 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                 inputProps: { min: 60, max: 3600, step: 30 },
               }}
             />
+            <TextField
+              id="backtest-input-entry-start"
+              size="small"
+              label="Entry Start (NY)"
+              value={form.entry_start}
+              onChange={handleField('entry_start')}
+              placeholder={form.trading_mode === 'SWING' ? '09:30:00' : (systemDefaults.active_mode === 'DAY' ? systemDefaults.entry_start : '09:45:00')}
+              helperText="HH:MM:SS NY (blank = default)"
+            />
+            <TextField
+              id="backtest-input-entry-cutoff"
+              size="small"
+              label="Entry Cutoff (NY)"
+              value={form.entry_cutoff}
+              onChange={handleField('entry_cutoff')}
+              placeholder={form.trading_mode === 'SWING' ? '16:00:00' : (systemDefaults.active_mode === 'DAY' ? systemDefaults.entry_cutoff : '14:45:00')}
+              helperText="HH:MM:SS NY (blank = default)"
+            />
           </Box>
 
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
@@ -1315,6 +1359,11 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
           <Chip size="small" variant="outlined" label={`MinVol: ${safeNum(form.min_volume, 1000000).toLocaleString('en-US')}`} />
           <Chip size="small" variant="outlined" label={`Lane: ${safeNum(form.max_candidates_per_lane, 5)}/lane`} />
           <Chip size="small" variant="outlined" label={`Scan: ${safeNum(form.scan_interval_seconds, 300)}s`} />
+          <Chip
+            size="small"
+            variant="outlined"
+            label={`Window: ${String(form.entry_start || '').trim() || (form.trading_mode === 'SWING' ? '09:30:00' : (systemDefaults.active_mode === 'DAY' ? systemDefaults.entry_start : '09:45:00'))}–${String(form.entry_cutoff || '').trim() || (form.trading_mode === 'SWING' ? '16:00:00' : (systemDefaults.active_mode === 'DAY' ? systemDefaults.entry_cutoff : '14:45:00'))} NY`}
+          />
           <Chip
             size="small"
             variant="outlined"
@@ -1643,6 +1692,17 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                   label={`Scan: ${safeNum(selectedRun.params.scan_interval_seconds, 300)}s`}
                 />
               )}
+              {(() => {
+                const effStart = selectedRun.params.entry_start ?? selectedRun?.result?.meta?.entry_start;
+                const effCutoff = selectedRun.params.entry_cutoff ?? selectedRun?.result?.meta?.entry_cutoff;
+                return (effStart || effCutoff) ? (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={`Window: ${effStart || 'default'}–${effCutoff || 'default'} NY`}
+                  />
+                ) : null;
+              })()}
               {selectedRun.params.engine_mode === 'full_system' && (
                 <>
                   <Chip

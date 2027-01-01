@@ -169,6 +169,7 @@ def submit_trade(
     now_ny = check_now_ny
     trade_date = now_ny.strftime("%Y-%m-%d")
 
+    cfg_entry_start, cfg_entry_cutoff = BridgeConfig.get_entry_window()
     try:
         engine.validate_all(
             order=order,
@@ -179,6 +180,8 @@ def submit_trade(
             market_data_cache=market_cache,
             allocated_equity=allocated_equity,
             session_schedule=session_schedule,
+            entry_start=cfg_entry_start,
+            entry_cutoff=cfg_entry_cutoff,
         )
     except HardRuleViolation as e:
         raise HTTPException(

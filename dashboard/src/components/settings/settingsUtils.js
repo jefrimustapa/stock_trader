@@ -9,6 +9,8 @@ export const DEFAULT_CONFIG = {
   max_buying_power: 100000.0,
   agent_orders_per_page: 10,
   scan_interval_seconds: 300,
+  entry_start: '09:45:00',
+  entry_cutoff: '14:45:00',
   trading_enabled: true,
   mode_exit_enforcement_enabled: false,
   allow_scale_in: true,
@@ -36,7 +38,9 @@ export const SCREENER_FIELDS = [
   'scan_interval_seconds',
 ];
 
-export const CAPITAL_FIELDS = ['max_buying_power'];
+export const ENTRY_WINDOW_FIELDS = ['entry_start', 'entry_cutoff'];
+
+export const CAPITAL_FIELDS = ['max_buying_power', ...ENTRY_WINDOW_FIELDS];
 
 export const DISPLAY_FIELDS = ['agent_orders_per_page'];
 
@@ -99,6 +103,8 @@ export const FIELD_LABELS = {
   max_candidates_per_lane: 'Candidates/Lane',
   max_cloud_results: 'Cloud Scan Cap',
   scan_interval_seconds: 'Scan Interval',
+  entry_start: 'Entry Start (NY)',
+  entry_cutoff: 'Entry Cutoff (NY)',
   max_buying_power: 'Capital Ceiling',
   trading_enabled: 'Master Trading',
   trading_mode: 'Trading Mode',
@@ -120,9 +126,31 @@ export const FIELD_LABELS = {
   telegram_notify_exit: 'Telegram Exit Alerts',
 };
 
+export function normalizeEntryTimeNy(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) return null;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  const ss = Number(match[3] || '0');
+  if (hh > 23 || mm > 59 || ss > 59) return null;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
 export function validateField(field, value) {
   if (value === '' || value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
     return 'Value cannot be empty.';
+  }
+  if (field === 'entry_start' || field === 'entry_cutoff') {
+    const normalized = normalizeEntryTimeNy(String(value));
+    if (!normalized) {
+      return 'Time must be in HH:MM or HH:MM:SS format (24-hour NY time).';
+    }
+    if (normalized < '09:30:00' || normalized > '15:50:00') {
+      return 'Time must be between 09:30:00 and 15:50:00 NY.';
+    }
+    return null;
   }
   const num = Number(value);
   if (!Number.isFinite(num)) {
@@ -243,6 +271,9 @@ export function formatFieldValue(key, val) {
     const n = Number(val);
     return Number.isFinite(n) ? n.toLocaleString('en-US') : String(val);
   }
+  if (key === 'entry_start' || key === 'entry_cutoff') {
+    return normalizeEntryTimeNy(String(val)) || String(val);
+  }
   if (key === 'scan_interval_seconds') {
     return `${val}s`;
   }
@@ -261,6 +292,10 @@ export function formatFieldValue(key, val) {
 function normalizeForCompare(val) {
   if (typeof val === 'boolean') return val;
   if (val === '' || val === null || val === undefined) return '';
+  if (typeof val === 'string') {
+    const normalizedTime = normalizeEntryTimeNy(val);
+    if (normalizedTime !== null) return normalizedTime;
+  }
   const n = Number(val);
   if (Number.isFinite(n)) return n;
   return String(val);
@@ -341,7 +376,7 @@ export function getAuditCategory(log) {
   const keys = Object.keys(newObj).filter((k) => k !== 'updated_at' && k !== 'updated_by');
   if (keys.some((k) => k === 'finnhub_api_key' || k === 'finnhub_configured' || k.startsWith('telegram_'))) return 'api';
   if (keys.some((k) => RETENTION_FIELDS.includes(k))) return 'retention';
-  if (keys.some((k) => ['max_buying_power', 'trading_enabled', 'trading_mode', 'mode_exit_enforcement_enabled', 'allow_scale_in'].includes(k))) return 'risk';
+  if (keys.some((k) => ['max_buying_power', 'trading_enabled', 'trading_mode', 'mode_exit_enforcement_enabled', 'allow_scale_in', 'entry_start', 'entry_cutoff'].includes(k))) return 'risk';
   if (keys.some((k) => SCREENER_FIELDS.includes(k))) return 'screener';
   if (keys.some((k) => DISPLAY_FIELDS.includes(k))) return 'display';
   return 'other';

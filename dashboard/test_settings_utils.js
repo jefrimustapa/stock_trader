@@ -165,6 +165,28 @@ const assert = require('assert');
   assert.ok(validateField('min_price', 1.0 - 0.0001) !== null, 'Price below $1 must be rejected');
   assert.ok(validateField('scan_interval_seconds', 59) !== null, 'Interval below 60s must be rejected');
 
+  // --- entry_start / entry_cutoff BVA, normalization, diff & audit category ---
+  assert.strictEqual(validateField('entry_start', '09:30:00'), null);
+  assert.strictEqual(validateField('entry_cutoff', '15:50:00'), null);
+  assert.strictEqual(validateField('entry_start', '10:05'), null);
+  assert.ok(validateField('entry_start', '09:29:59') !== null);
+  assert.ok(validateField('entry_cutoff', '15:50:01') !== null);
+  assert.ok(validateField('entry_cutoff', '16:00:00') !== null);
+  assert.ok(validateField('entry_start', '25:00:00') !== null);
+  assert.ok(validateField('entry_start', 'bad') !== null);
+  assert.ok(validateField('entry_start', '') !== null);
+  assert.strictEqual(utils.normalizeEntryTimeNy('09:45'), '09:45:00');
+  assert.strictEqual(utils.normalizeEntryTimeNy('14:45:30'), '14:45:30');
+  assert.strictEqual(utils.normalizeEntryTimeNy('24:00:00'), null);
+  assert.strictEqual(getAuditCategory({ new_values: JSON.stringify({ entry_start: '10:00:00' }) }), 'risk');
+  assert.strictEqual(getAuditCategory({ new_values: JSON.stringify({ entry_cutoff: '14:00:00' }) }), 'risk');
+  const eqWindowDiff = computeConfigDiff(
+    { entry_start: '09:45:00', entry_cutoff: '14:45:00' },
+    { entry_start: '09:45', entry_cutoff: '14:45' },
+    ['entry_start', 'entry_cutoff']
+  );
+  assert.strictEqual(eqWindowDiff.length, 0, 'HH:MM should match HH:MM:00 without dirty diff');
+
   console.log('PASS: test_settings_utils.js (all BVA, formatters, diff/audit, regression & mutation checks passed)');
 })().catch((err) => {
   console.error('FAIL:', err);
