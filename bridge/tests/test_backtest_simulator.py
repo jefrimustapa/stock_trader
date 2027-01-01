@@ -413,6 +413,401 @@ def test_paperclip_terminal_status_fails_fast_and_cancels():
     assert any(m == "PATCH" and u.endswith("/issues/iss-bt-2") and b == {"status": "cancelled"} for m, u, b in calls)
 
 
+def test_paperclip_done_comment_race_retries_and_parses_verdict():
+    """Regression for HOM-2473: Paperclip commits done before comment row is visible."""
+    from bridge.src.paperclip_dispatcher import HAZIQ_AGENT_ID
+
+    calls = []
+    comment_calls = 0
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            nonlocal comment_calls
+            calls.append((method, url, json))
+            if method == "GET" and "/api/agents/" in url:
+                return FakeResp(200, {"status": "idle"})
+            if method == "POST" and url.endswith("/issues"):
+                return FakeResp(201, {"id": "iss-bt-race"})
+            if method == "GET" and url.endswith("/comments"):
+                comment_calls += 1
+                if comment_calls <= 2:
+                    return FakeResp(200, [])
+                return FakeResp(
+                    200,
+                    [
+                        {
+                            "authorAgentId": HAZIQ_AGENT_ID,
+                            "body": (
+                                '{"action":"SKIP","confidence":0.78,'
+                                '"rationale":"Below VWAP and EMA20 with fading volume."}'
+                            ),
+                        }
+                    ],
+                )
+            if method == "GET" and url.endswith("/issues/iss-bt-race"):
+                return FakeResp(200, {"status": "done"})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+    with patch.dict(
+        os.environ,
+        {
+            "PAPERCLIP_API_URL": "http://paperclip.local",
+            "PAPERCLIP_API_KEY": "test-key",
+            "PAPERCLIP_COMPANY_ID": "comp-1",
+        },
+        clear=False,
+    ):
+        verdict = call_paperclip_agent_llm(
+            "US.ERO",
+            "2026-12-31",
+            "2026-12-31T09:45:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            timeout_seconds=10.0,
+            poll_interval_seconds=0.01,
+        )
+    assert verdict["action"] == "SKIP"
+    assert verdict["confidence"] == 0.78
+    assert verdict["error"] is None
+    assert "VWAP" in verdict["rationale"]
+    assert comment_calls == 3
+    assert not any(m == "PATCH" for m, _, _ in calls)
+
+
+def test_paperclip_done_grace_expiry_cancels_issue():
+    import bridge.src.backtest_providers as bp
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            calls.append((method, url, json))
+            if method == "GET" and "/api/agents/" in url:
+                return FakeResp(200, {"status": "idle"})
+            if method == "POST" and url.endswith("/issues"):
+                return FakeResp(201, {"id": "iss-bt-done-empty"})
+            if method == "GET" and url.endswith("/comments"):
+                return FakeResp(200, [])
+            if method == "GET" and url.endswith("/issues/iss-bt-done-empty"):
+                return FakeResp(200, {"status": "done"})
+            if method == "PATCH" and url.endswith("/issues/iss-bt-done-empty"):
+                return FakeResp(200, {"status": "cancelled"})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "PAPERCLIP_API_URL": "http://paperclip.local",
+                "PAPERCLIP_API_KEY": "test-key",
+                "PAPERCLIP_COMPANY_ID": "comp-1",
+            },
+            clear=False,
+        ),
+        patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_GRACE_SECONDS", 0.05),
+        patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_RETRY_INTERVAL_SECONDS", 0.01),
+    ):
+        verdict = call_paperclip_agent_llm(
+            "US.NVDA",
+            "2026-12-31",
+            "2026-12-31T09:45:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            timeout_seconds=10.0,
+            poll_interval_seconds=0.01,
+        )
+    assert verdict["action"] == "SKIP"
+    assert verdict["error"] == "TERMINAL_NO_VERDICT"
+    assert any(m == "PATCH" and u.endswith("/issues/iss-bt-done-empty") and b == {"status": "cancelled"} for m, u, b in calls)
+    comment_count = sum(1 for m, u, _ in calls if m == "GET" and u.endswith("/comments"))
+    assert comment_count >= 3
+
+
+def test_paperclip_done_comments_503_retries_and_logs_warning():
+    import logging
+    import bridge.src.backtest_providers as bp
+    from bridge.src.paperclip_dispatcher import HAZIQ_AGENT_ID
+
+    comment_calls = 0
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            nonlocal comment_calls
+            if method == "GET" and "/api/agents/" in url:
+                return FakeResp(200, {"status": "idle"})
+            if method == "POST" and url.endswith("/issues"):
+                return FakeResp(201, {"id": "iss-bt-503"})
+            if method == "GET" and url.endswith("/comments"):
+                comment_calls += 1
+                if comment_calls <= 2:
+                    return FakeResp(503, {"error": "unavailable"})
+                return FakeResp(
+                    200,
+                    [{"authorAgentId": HAZIQ_AGENT_ID, "body": '{"action":"BUY","confidence":0.82,"rationale":"Clean breakout"}'}],
+                )
+            if method == "GET" and url.endswith("/issues/iss-bt-503"):
+                return FakeResp(200, {"status": "done"})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+    warnings = []
+
+    class CaptureHandler(logging.Handler):
+        def emit(self, record):
+            if record.levelno >= logging.WARNING:
+                warnings.append(record.getMessage())
+
+    handler = CaptureHandler()
+    bp.logger.addHandler(handler)
+    try:
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "PAPERCLIP_API_URL": "http://paperclip.local",
+                    "PAPERCLIP_API_KEY": "test-key",
+                    "PAPERCLIP_COMPANY_ID": "comp-1",
+                },
+                clear=False,
+            ),
+            patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_GRACE_SECONDS", 1.0),
+            patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_RETRY_INTERVAL_SECONDS", 0.01),
+        ):
+            verdict = call_paperclip_agent_llm(
+                "US.NVDA",
+                "2026-12-31",
+                "2026-12-31T09:45:00-05:00",
+                {},
+                [],
+                http_client=FakeClient(),
+                timeout_seconds=10.0,
+                poll_interval_seconds=0.01,
+            )
+    finally:
+        bp.logger.removeHandler(handler)
+
+    assert verdict["action"] == "BUY"
+    assert verdict["confidence"] == 0.82
+    assert verdict["error"] is None
+    assert comment_calls == 3
+    assert any("503" in msg for msg in warnings)
+
+
+def test_paperclip_done_remaining_deadline_exhausted_no_extra_grace():
+    import bridge.src.backtest_providers as bp
+
+    comment_calls = 0
+    now = [100.0]
+
+    def fake_monotonic():
+        return now[0]
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            nonlocal comment_calls
+            if method == "GET" and "/api/agents/" in url:
+                return FakeResp(200, {"status": "idle"})
+            if method == "POST" and url.endswith("/issues"):
+                return FakeResp(201, {"id": "iss-bt-deadline"})
+            if method == "GET" and url.endswith("/comments"):
+                comment_calls += 1
+                return FakeResp(200, [])
+            if method == "GET" and url.endswith("/issues/iss-bt-deadline"):
+                # Simulate GET /issues/{id} finishing right past global deadline.
+                now[0] = 115.0
+                return FakeResp(200, {"status": "done"})
+            if method == "PATCH" and url.endswith("/issues/iss-bt-deadline"):
+                return FakeResp(200, {"status": "cancelled"})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "PAPERCLIP_API_URL": "http://paperclip.local",
+                "PAPERCLIP_API_KEY": "test-key",
+                "PAPERCLIP_COMPANY_ID": "comp-1",
+            },
+            clear=False,
+        ),
+        patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_GRACE_SECONDS", 5.0),
+        patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_RETRY_INTERVAL_SECONDS", 0.5),
+        patch.object(bp.time, "monotonic", side_effect=fake_monotonic),
+    ):
+        verdict = call_paperclip_agent_llm(
+            "US.NVDA",
+            "2026-12-31",
+            "2026-12-31T09:45:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            timeout_seconds=10.0,
+            poll_interval_seconds=0.01,
+        )
+    assert verdict["action"] == "SKIP"
+    assert verdict["error"] == "TERMINAL_NO_VERDICT"
+    assert comment_calls == 2  # 1 loop check + 1 immediate terminal check, 0 extra grace retries
+
+
+def test_paperclip_done_cancel_during_grace_window():
+    import threading
+    import bridge.src.backtest_providers as bp
+
+    cancel_event = threading.Event()
+    comment_calls = 0
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = "{}"
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            nonlocal comment_calls
+            if method == "GET" and "/api/agents/" in url:
+                return FakeResp(200, {"status": "idle"})
+            if method == "POST" and url.endswith("/issues"):
+                return FakeResp(201, {"id": "iss-bt-cancel-grace"})
+            if method == "GET" and url.endswith("/comments"):
+                comment_calls += 1
+                if comment_calls == 2:
+                    cancel_event.set()
+                return FakeResp(200, [])
+            if method == "GET" and url.endswith("/issues/iss-bt-cancel-grace"):
+                return FakeResp(200, {"status": "done"})
+            if method == "PATCH" and url.endswith("/issues/iss-bt-cancel-grace"):
+                return FakeResp(200, {"status": "cancelled"})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "PAPERCLIP_API_URL": "http://paperclip.local",
+                "PAPERCLIP_API_KEY": "test-key",
+                "PAPERCLIP_COMPANY_ID": "comp-1",
+            },
+            clear=False,
+        ),
+        patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_GRACE_SECONDS", 5.0),
+        patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_RETRY_INTERVAL_SECONDS", 0.5),
+    ):
+        verdict = call_paperclip_agent_llm(
+            "US.NVDA",
+            "2026-12-31",
+            "2026-12-31T09:45:00-05:00",
+            {},
+            [],
+            http_client=FakeClient(),
+            timeout_seconds=10.0,
+            poll_interval_seconds=0.01,
+            cancel_event=cancel_event,
+        )
+    assert verdict["action"] == "SKIP"
+    assert verdict["error"] == "CANCELLED"
+    assert comment_calls == 2
+
+
+def test_paperclip_blocked_and_cancelled_skip_grace_window():
+    import bridge.src.backtest_providers as bp
+
+    for terminal_status in ("blocked", "cancelled"):
+        comment_calls = 0
+
+        class FakeResp:
+            def __init__(self, status_code, data):
+                self.status_code = status_code
+                self._data = data
+                self.text = "{}"
+
+            def json(self):
+                return self._data
+
+        class FakeClient:
+            def request(self, method, url, headers=None, timeout=None, json=None):
+                nonlocal comment_calls
+                if method == "GET" and "/api/agents/" in url:
+                    return FakeResp(200, {"status": "idle"})
+                if method == "POST" and url.endswith("/issues"):
+                    return FakeResp(201, {"id": f"iss-bt-{terminal_status}"})
+                if method == "GET" and url.endswith("/comments"):
+                    comment_calls += 1
+                    return FakeResp(200, [])
+                if method == "GET" and url.endswith(f"/issues/iss-bt-{terminal_status}"):
+                    return FakeResp(200, {"status": terminal_status})
+                if method == "PATCH" and url.endswith(f"/issues/iss-bt-{terminal_status}"):
+                    return FakeResp(200, {"status": "cancelled"})
+                raise AssertionError(f"Unexpected call: {method} {url}")
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "PAPERCLIP_API_URL": "http://paperclip.local",
+                    "PAPERCLIP_API_KEY": "test-key",
+                    "PAPERCLIP_COMPANY_ID": "comp-1",
+                },
+                clear=False,
+            ),
+            patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_GRACE_SECONDS", 5.0),
+            patch.object(bp, "PAPERCLIP_TERMINAL_COMMENT_RETRY_INTERVAL_SECONDS", 0.5),
+        ):
+            verdict = call_paperclip_agent_llm(
+                "US.NVDA",
+                "2026-12-31",
+                "2026-12-31T09:45:00-05:00",
+                {},
+                [],
+                http_client=FakeClient(),
+                timeout_seconds=10.0,
+                poll_interval_seconds=0.01,
+            )
+        assert verdict["action"] == "SKIP"
+        assert verdict["error"] == "TERMINAL_NO_VERDICT"
+        assert comment_calls == 2, f"Expected 2 comment calls for {terminal_status}, got {comment_calls}"
+
+
 def test_openai_compat_precedence_over_paperclip():
     with patch.dict(
         os.environ,

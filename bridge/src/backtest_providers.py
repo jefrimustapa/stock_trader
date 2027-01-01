@@ -37,6 +37,8 @@ PAPERCLIP_BACKTEST_TIMEOUT_SECONDS = 90.0
 PAPERCLIP_BACKTEST_IDLE_WAIT_SECONDS = 15.0
 MAX_PAPERCLIP_IDLE_WAIT_SECONDS = 120.0
 PAPERCLIP_POLL_INTERVAL_SECONDS = 3.0
+PAPERCLIP_TERMINAL_COMMENT_GRACE_SECONDS = 5.0
+PAPERCLIP_TERMINAL_COMMENT_RETRY_INTERVAL_SECONDS = 0.5
 DEFAULT_SUB_KLINE_NUM = 1000
 MAX_NEWS_ITEMS_PER_SYMBOL = 15
 _ACTIVE_AGENT_STATUSES = {"running", "queued"}
@@ -1039,16 +1041,23 @@ def _call_paperclip_agent_llm_locked(
         # 3. Poll comments (author-filtered) with terminal-state fail-fast
         def _poll_verdict_once() -> Optional[Dict[str, Any]]:
             comments_resp = _request("GET", f"{api_url}/api/issues/{issue_id}/comments")
-            if comments_resp.status_code < 400:
-                comments = _extract_comments_list(comments_resp.json())
-                for comment in reversed(comments):
-                    author_id = comment.get("authorAgentId") or comment.get("agentId")
-                    if author_id and str(author_id) != HAZIQ_AGENT_ID:
-                        continue
-                    raw_body = comment.get("body") if comment.get("body") is not None else comment.get("content")
-                    verdict = _extract_verdict_json(str(raw_body or ""))
-                    if verdict is not None:
-                        return verdict
+            if comments_resp.status_code >= 400:
+                logger.warning(
+                    "Paperclip comments poll for %s (%s) returned HTTP %s",
+                    symbol,
+                    issue_id,
+                    comments_resp.status_code,
+                )
+                return None
+            comments = _extract_comments_list(comments_resp.json())
+            for comment in reversed(comments):
+                author_id = comment.get("authorAgentId") or comment.get("agentId")
+                if author_id and str(author_id) != HAZIQ_AGENT_ID:
+                    continue
+                raw_body = comment.get("body") if comment.get("body") is not None else comment.get("content")
+                verdict = _extract_verdict_json(str(raw_body or ""))
+                if verdict is not None:
+                    return verdict
             return None
 
         deadline = time.monotonic() + eff_timeout
@@ -1080,12 +1089,40 @@ def _call_paperclip_agent_llm_locked(
                 issue_status = raw_issue_status.strip().lower() if isinstance(raw_issue_status, str) else ""
                 if issue_status in _TERMINAL_ISSUE_STATUSES:
                     issue_is_terminal = True
-                    # One final comment check in case agent posted verdict just before marking done.
+                    # One immediate comment check in case agent posted verdict just before marking done.
                     final_verdict = _poll_verdict_once()
                     if final_verdict is not None:
                         got_verdict = True
                         _settle_after_verdict()
                         return final_verdict
+                    if issue_status == "done":
+                        # Paperclip PATCH status=done and comment insert are non-atomic; allow a short bounded grace window.
+                        grace_deadline = min(deadline, time.monotonic() + PAPERCLIP_TERMINAL_COMMENT_GRACE_SECONDS)
+                        while time.monotonic() < grace_deadline:
+                            remaining_grace = grace_deadline - time.monotonic()
+                            if remaining_grace <= 0:
+                                break
+                            sleep_for = min(PAPERCLIP_TERMINAL_COMMENT_RETRY_INTERVAL_SECONDS, remaining_grace)
+                            if cancel_event is not None:
+                                if cancel_event.wait(timeout=sleep_for):
+                                    return {
+                                        "action": "SKIP",
+                                        "confidence": 0.0,
+                                        "rationale": "Paperclip backtest cancelled by user",
+                                        "error": "CANCELLED",
+                                    }
+                            else:
+                                time.sleep(sleep_for)
+                            final_verdict = _poll_verdict_once()
+                            if final_verdict is not None:
+                                got_verdict = True
+                                _settle_after_verdict()
+                                return final_verdict
+                        logger.warning(
+                            "Paperclip issue %s (%s) ended done without valid JSON verdict after grace window",
+                            issue_id,
+                            symbol,
+                        )
                     return {
                         "action": "SKIP",
                         "confidence": 0.0,
