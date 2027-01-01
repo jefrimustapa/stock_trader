@@ -97,6 +97,9 @@ L0 screening parameters are stored dynamically in `shared_data/screener_config.s
 - `min_volume`: Average daily volume (ADV20).
 - `min_rvol` & `max_rvol`: Relative Volume (RVOL) range.
 - `max_candidates_per_lane`: Maximum candidates processed into Stage 3 K-line enrichment per lane (valid range: **1 to 20 stocks**). Strictly controlled to protect Moomoo OpenAPI K-line quota budget (100 symbols / 30 days).
+- `NON_COMMON_EQUITY_REJECTED` (Stage 0): Filters out preferred/perpetual/warrant/unit/right/debenture/ETF/ETN issues (e.g. `VAR RT`, `SER A PERP`, `PFD`, `PRF`, `PR A`) before lane scoring while allowing dual-class common stocks (e.g. `Alphabet Inc Series A`) and banks like `Preferred Bank`.
+- `MAX_CANDIDATES_PER_CLUSTER` (env, default **`2`**, `0` disables, range `0–10`): Caps candidates per sector/theme cluster per lane in Stage 3 K-line enrichment using read-only `symbol_sector_cache` (`US.` stripped, 30-day TTL, clock-skew guard) with conservative name-keyword fallback.
+- `DAY_MOM_MAX_CHANGE_PCT` (env, default **`15.0`**): Caps `DAY` mode `MOMENTUM` gain at `+15.0%` (`CHANGE_PCT_ABOVE_MAX_CAP`) to avoid chasing already-parabolic movers.
 
 ---
 

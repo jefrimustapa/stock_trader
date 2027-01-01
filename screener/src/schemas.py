@@ -62,6 +62,8 @@ class FunnelStageMetrics(BaseModel):
     max_rvol: Optional[float] = Field(default=None, ge=0, description="Configured maximum relative volume for this scan")
     cloud_skipped_incomplete: int = Field(default=0, ge=0, description="Stocks skipped due to missing fields in cloud response")
     otc_filtered_count: int = Field(default=0, ge=0, description="Total OTC stocks filtered out before/during screening")
+    non_common_filtered_count: int = Field(default=0, ge=0, description="Total non-common equities (preferred/warrant/right/ETF/ETN) filtered in Stage 0")
+    cluster_capped_count: int = Field(default=0, ge=0, description="Total candidates skipped in Stage 3 due to per-lane sector/theme cluster cap")
     stage0_quality_passed: int = Field(default=0, ge=0, description="Stocks passing Stage 0 baseline quality gates")
     lane_momentum_candidates: int = Field(default=0, ge=0, description="Stocks qualifying for Momentum lane")
     lane_setup_candidates: int = Field(default=0, ge=0, description="Stocks qualifying for Setup lane")

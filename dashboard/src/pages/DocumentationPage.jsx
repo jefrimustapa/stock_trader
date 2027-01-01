@@ -288,12 +288,12 @@ export const DOC_TOPICS = [
           {
             label: 'Coarse Cloud Filter (Defaults)',
             detail:
-              'Requires price >= $10.00 (hard floor $5.00), market cap >= $1B (hard floor $500M), and 20-day average volume (ADV-20) >= 1,000,000 shares.',
+              'Requires price >= $10.00 (hard floor $5.00), market cap >= $1B (hard floor $500M), and 20-day average volume (ADV-20) >= 1,000,000 shares. Rejects OTC exchanges and non-common equities (preferred/perpetual/warrant/right/debenture/ETF/ETN, e.g. VAR RT / SER A PERP / PFD / PR A).',
           },
           {
             label: 'Lane 1: MOMENTUM (Breakouts)',
             detail:
-              'Looks for stocks moving +1.50% to +15.00%, relative volume (RVOL) between 1.30 and 20.00, and beating SPY (MOM_MIN_RS_SPY >= 0.00).',
+              'Looks for stocks moving +1.50% to +15.00% (DAY_MOM_MAX_CHANGE_PCT / SWING_MOM_MAX_CHANGE_PCT default 15.0%), relative volume (RVOL) between 1.30 (DAY: 1.50) and 20.00, and beating SPY (MOM_MIN_RS_SPY >= 0.00). Stage 3 caps each sector/theme cluster at MAX_CANDIDATES_PER_CLUSTER (default 2 per lane).',
           },
           {
             label: 'Lane 2: SETUP (Quiet Accumulation)',
@@ -884,6 +884,8 @@ export const DOC_TOPICS = [
             ['Optional Time/Vol Exit', '15:50 NY force-exit (when mode flag enabled).', '> 2.5 × ATR surge alert (when mode flag enabled).'],
             ['L0 52W High Floor', 'None by default (set DAY_CLOUD_MIN_PRICE_TO_52W_HIGH to enable).', '-25% (-0.25) from 52-week high.'],
             ['L0 Momentum Min RVOL', '>= 1.50× relative volume.', '>= 1.30× relative volume.'],
+            ['L0 Momentum Max Gain', '<= 15.0% (DAY_MOM_MAX_CHANGE_PCT).', '<= 15.0% (SWING_MOM_MAX_CHANGE_PCT).'],
+            ['L0 Cluster Diversity Cap', 'Max 2 per sector/theme cluster per lane (MAX_CANDIDATES_PER_CLUSTER).', 'Max 2 per sector/theme cluster per lane (MAX_CANDIDATES_PER_CLUSTER).'],
             ['L0 Volatility Band', '>= 3.0% daily range (no upper cap).', '1.5% – 5.0% daily range.'],
             ['L0 Stage 4 Lane Priority', 'MOMENTUM lane first, then SETUP.', 'SETUP (RS Setup) lane first, then MOMENTUM.'],
             ['L0 Interest Zone Tags', 'INTRADAY_RVOL_SURGE, INTRADAY_GAP_MOMENTUM, INTRADAY_OPENING_RANGE.', 'SMC_ORDER_BLOCK_DEMAND, SWING_CONFLUENCE_SR.'],
