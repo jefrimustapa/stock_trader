@@ -38,6 +38,7 @@ import {
   DISPLAY_FIELDS,
   RETENTION_FIELDS,
   validateField,
+  normalizeEntryTimeNy,
   formatCurrency,
   computeConfigDiff,
 } from '../components/settings/settingsUtils';
@@ -288,6 +289,14 @@ export function SettingsPage({
               ? 'Minimum RVOL cannot exceed maximum RVOL.'
               : null;
         }
+        if (field === 'entry_start' || field === 'entry_cutoff') {
+          const normStart = normalizeEntryTimeNy(String(next.entry_start ?? ''));
+          const normCutoff = normalizeEntryTimeNy(String(next.entry_cutoff ?? ''));
+          updated.entry_window_cross =
+            normStart && normCutoff && normStart >= normCutoff
+              ? 'Entry Start must be earlier than Entry Cutoff.'
+              : null;
+        }
         return updated;
       });
       return next;
@@ -324,9 +333,20 @@ export function SettingsPage({
   };
 
   const handleResetCapitalDefaults = () => {
-    setConfig((prev) => ({ ...prev, max_buying_power: DEFAULT_CONFIG.max_buying_power }));
-    setErrors((prev) => ({ ...prev, max_buying_power: null }));
-    setSuccessMsg('Capital ceiling reset to $100,000 (Default). Click Save to apply.');
+    setConfig((prev) => ({
+      ...prev,
+      max_buying_power: DEFAULT_CONFIG.max_buying_power,
+      entry_start: DEFAULT_CONFIG.entry_start,
+      entry_cutoff: DEFAULT_CONFIG.entry_cutoff,
+    }));
+    setErrors((prev) => ({
+      ...prev,
+      max_buying_power: null,
+      entry_start: null,
+      entry_cutoff: null,
+      entry_window_cross: null,
+    }));
+    setSuccessMsg('Capital ceiling and DAY entry window reset to defaults. Click Save to apply.');
     setErrorMsg('');
   };
 
@@ -421,22 +441,46 @@ export function SettingsPage({
     setSuccessMsg('');
     setErrorMsg('');
 
-    const err = validateField('max_buying_power', config.max_buying_power);
-    if (err) {
-      setErrors((prev) => ({ ...prev, max_buying_power: err }));
-      setErrorMsg(err);
+    const errBp = validateField('max_buying_power', config.max_buying_power);
+    const errStart = validateField('entry_start', config.entry_start);
+    const errCutoff = validateField('entry_cutoff', config.entry_cutoff);
+    const normStart = normalizeEntryTimeNy(String(config.entry_start ?? ''));
+    const normCutoff = normalizeEntryTimeNy(String(config.entry_cutoff ?? ''));
+    const errWindowCross =
+      !errStart && !errCutoff && normStart && normCutoff && normStart >= normCutoff
+        ? 'Entry Start must be earlier than Entry Cutoff.'
+        : null;
+    if (errBp || errStart || errCutoff || errWindowCross) {
+      setErrors((prev) => ({
+        ...prev,
+        max_buying_power: errBp,
+        entry_start: errStart,
+        entry_cutoff: errCutoff,
+        entry_window_cross: errWindowCross,
+      }));
+      setErrorMsg(errBp || errStart || errCutoff || errWindowCross);
       return;
     }
 
     try {
       setSaving(true);
       await patchConfig(
-        { max_buying_power: Number(config.max_buying_power) },
-        'Capital ceiling updated successfully. Position sizing and risk audit enforced immediately.'
+        {
+          max_buying_power: Number(config.max_buying_power),
+          entry_start: normStart,
+          entry_cutoff: normCutoff,
+        },
+        'Capital ceiling and DAY entry window updated successfully.'
       );
-      setErrors((prev) => ({ ...prev, max_buying_power: null }));
+      setErrors((prev) => ({
+        ...prev,
+        max_buying_power: null,
+        entry_start: null,
+        entry_cutoff: null,
+        entry_window_cross: null,
+      }));
     } catch (err) {
-      setErrorMsg(err.message || 'Failed to update capital ceiling.');
+      setErrorMsg(err.message || 'Failed to update capital ceiling and entry window.');
     } finally {
       setSaving(false);
     }

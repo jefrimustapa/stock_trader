@@ -108,6 +108,8 @@ def resolve_rule6_window(
     trading_mode: str = "DAY",
     is_sell: bool = False,
     check_date: Optional[date] = None,
+    entry_start: Optional[time] = None,
+    entry_cutoff: Optional[time] = None,
 ) -> Dict[str, Any]:
     """
     Resolve Rule 6 trading window from verified OpenD session schedule (`source == "moomoo_opend"`).
@@ -216,12 +218,28 @@ def resolve_rule6_window(
         cutoff_time = regular_close
     else:
         anchor = date(2000, 1, 1)
-        start_dt = datetime.combine(anchor, regular_open) + timedelta(minutes=15)
-        start_time = start_dt.time() if start_dt.date() == anchor else time(23, 59, 59)
+        if entry_start is not None:
+            if isinstance(entry_start, time) and entry_start.tzinfo is None:
+                start_time = max(entry_start, regular_open)
+            else:
+                logger.warning("Ignoring invalid/tz-aware entry_start=%r; using regular_open + 15m", entry_start)
+                start_dt = datetime.combine(anchor, regular_open) + timedelta(minutes=15)
+                start_time = start_dt.time() if start_dt.date() == anchor else time(23, 59, 59)
+        else:
+            start_dt = datetime.combine(anchor, regular_open) + timedelta(minutes=15)
+            start_time = start_dt.time() if start_dt.date() == anchor else time(23, 59, 59)
 
         eod_dt = datetime.combine(anchor, day_eod_cutoff) - timedelta(minutes=60)
         eod_minus_60 = eod_dt.time() if eod_dt.date() == anchor else time(0, 0, 0)
-        cutoff_time = min(DEFAULT_DAY_ENTRY_CUTOFF, eod_minus_60, regular_close)
+        if entry_cutoff is not None:
+            if isinstance(entry_cutoff, time) and entry_cutoff.tzinfo is None:
+                base_cutoff = entry_cutoff
+            else:
+                logger.warning("Ignoring invalid/tz-aware entry_cutoff=%r; using default DAY cutoff", entry_cutoff)
+                base_cutoff = DEFAULT_DAY_ENTRY_CUTOFF
+        else:
+            base_cutoff = DEFAULT_DAY_ENTRY_CUTOFF
+        cutoff_time = min(base_cutoff, eod_minus_60, regular_close)
 
         if start_time >= cutoff_time:
             return {
@@ -661,10 +679,13 @@ class HardRulesEngine:
         trading_mode: str = "DAY",
         order: Optional[OrderRequest] = None,
         session_schedule: Optional[Dict[str, Any]] = None,
+        entry_start: Optional[time] = None,
+        entry_cutoff: Optional[time] = None,
     ) -> None:
         """
         Rule 6: Trading Window Validation (synced with OpenD session_schedule when provided).
-        - DAY Mode: New entries allowed strictly in [regular_open + 15m, min(14:45:00, day_eod_cutoff - 60m)) NY.
+        - DAY Mode: New entries allowed strictly in [max(entry_start, regular_open), min(entry_cutoff, day_eod_cutoff - 60m, regular_close)) NY
+          (defaults: entry_start=regular_open + 15m, entry_cutoff=14:45:00).
         - SWING Mode: Regular session entries [regular_open, regular_close) NY without mandatory EOD exit.
         - Exit SELL orders allowed during full regular session [regular_open, regular_close) NY.
         - Non-trading days (`is_trading_day=False`) are rejected with RULE_6.
@@ -680,6 +701,8 @@ class HardRulesEngine:
             trading_mode=mode,
             is_sell=is_sell,
             check_date=now_ny.date(),
+            entry_start=entry_start,
+            entry_cutoff=entry_cutoff,
         )
         if not window["is_open"]:
             raise HardRuleViolation(
@@ -779,6 +802,8 @@ class HardRulesEngine:
         market_data_cache: Optional[Dict[str, Any]] = None,
         allocated_equity: Optional[float] = None,
         session_schedule: Optional[Dict[str, Any]] = None,
+        entry_start: Optional[time] = None,
+        entry_cutoff: Optional[time] = None,
     ) -> Dict[str, Any]:
         """Runs deterministic hard rule checks sequentially."""
         effective_equity = resolve_effective_equity(account_equity, allocated_equity)
@@ -786,13 +811,25 @@ class HardRulesEngine:
         if order.order_side == "BUY":
             self.validate_rule4_penny_stock(order)
             self.validate_rule5_verified_liquidity(order, market_data_cache)
-            self.validate_rule6_trading_window(check_time_ny, order=order, session_schedule=session_schedule)
+            self.validate_rule6_trading_window(
+                check_time_ny,
+                order=order,
+                session_schedule=session_schedule,
+                entry_start=entry_start,
+                entry_cutoff=entry_cutoff,
+            )
             self.validate_rule1_max_risk(order, effective_equity)
             self.validate_rule2_daily_drawdown(trade_date, current_equity)
             self.validate_rule3_pdt(effective_equity, trade_date, order=order)
         else:
             # SELL orders (position exit, Stop Loss, Take Profit, liquidation)
-            self.validate_rule6_trading_window(check_time_ny, order=order, session_schedule=session_schedule)
+            self.validate_rule6_trading_window(
+                check_time_ny,
+                order=order,
+                session_schedule=session_schedule,
+                entry_start=entry_start,
+                entry_cutoff=entry_cutoff,
+            )
             self.validate_rule3_pdt(effective_equity, trade_date, order=order)
 
         return {"valid": True, "client_order_id": order.client_order_id}

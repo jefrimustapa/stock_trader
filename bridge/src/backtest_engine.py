@@ -149,6 +149,7 @@ class BacktestConfig:
     allow_scale_in: Optional[bool] = None
     max_buying_power: Optional[float] = None
     scan_interval_seconds: Optional[int] = None
+    defer_default_window_check: bool = False
 
     def __post_init__(self) -> None:
         self.from_date = validate_trade_date(self.from_date)
@@ -187,18 +188,22 @@ class BacktestConfig:
         modes_to_check = ("DAY", "SWING") if self.trading_mode == "ALL" else (self.trading_mode,)
         for mode_name in modes_to_check:
             eff_start, eff_cutoff = self.effective_window(mode_name)
-            if eff_start >= eff_cutoff:
+            defer_day = self.defer_default_window_check and mode_name == "DAY"
+            if not defer_day and eff_start >= eff_cutoff:
                 raise ValueError(
                     f"Effective {mode_name} entry window is inverted: start={eff_start} >= cutoff={eff_cutoff}"
                 )
-            if mode_name == "DAY" and self.eod_cutoff <= eff_start:
-                raise ValueError(
-                    f"eod_cutoff ({self.eod_cutoff}) must be > DAY entry_start ({eff_start})"
-                )
-            if mode_name == "DAY" and eff_cutoff > self.eod_cutoff:
-                raise ValueError(
-                    f"DAY entry_cutoff ({eff_cutoff}) must be <= eod_cutoff ({self.eod_cutoff})"
-                )
+            if mode_name == "DAY":
+                check_start = self.entry_start if defer_day else eff_start
+                check_cutoff = self.entry_cutoff if defer_day else eff_cutoff
+                if check_start is not None and self.eod_cutoff <= check_start:
+                    raise ValueError(
+                        f"eod_cutoff ({self.eod_cutoff}) must be > DAY entry_start ({check_start})"
+                    )
+                if check_cutoff is not None and check_cutoff > self.eod_cutoff:
+                    raise ValueError(
+                        f"DAY entry_cutoff ({check_cutoff}) must be <= eod_cutoff ({self.eod_cutoff})"
+                    )
 
         if self.min_rvol is not None:
             val = _parse_finite_float(self.min_rvol)
@@ -953,6 +958,16 @@ def run_backtest(
             "tp_pct": config.tp_pct,
             "min_rvol": config.min_rvol,
             "slippage_bps": config.slippage_bps,
+            "entry_start": (
+                config.entry_start.strftime("%H:%M:%S")
+                if config.entry_start is not None
+                else (None if config.trading_mode == "ALL" else config.effective_window(config.trading_mode)[0].strftime("%H:%M:%S"))
+            ),
+            "entry_cutoff": (
+                config.entry_cutoff.strftime("%H:%M:%S")
+                if config.entry_cutoff is not None
+                else (None if config.trading_mode == "ALL" else config.effective_window(config.trading_mode)[1].strftime("%H:%M:%S"))
+            ),
             "eod_cutoff": config.eod_cutoff.strftime("%H:%M:%S"),
             "mode_exit_enforcement_enabled": config.mode_exit_enforcement_enabled,
             "allow_scale_in": config.allow_scale_in,

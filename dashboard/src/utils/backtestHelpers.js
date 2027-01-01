@@ -269,6 +269,44 @@ export function buildBacktestPayload(form = {}, { now } = {}) {
     }
   }
 
+  const parseTimeNy = (raw) => {
+    if (typeof raw !== 'string') return null;
+    const m = raw.trim().match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (!m) return null;
+    const hh = Number(m[1]);
+    const mm = Number(m[2]);
+    const ss = Number(m[3] || '0');
+    if (hh > 23 || mm > 59 || ss > 59) return null;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
+  const eodCutoffStr = parseTimeNy(String(form.eod_cutoff || '15:50:00')) || '15:50:00';
+
+  const maxCutoffForMode = tradingMode === 'SWING' ? '16:00:00' : eodCutoffStr;
+  let entryStart = null;
+  if (!isBlank(form.entry_start)) {
+    const normStart = parseTimeNy(String(form.entry_start));
+    if (!normStart || normStart < '09:30:00' || normStart > maxCutoffForMode) {
+      return { payload: null, error: `Entry start must be HH:MM or HH:MM:SS between 09:30:00 and ${maxCutoffForMode} NY.` };
+    }
+    if (tradingMode === 'DAY' && normStart >= eodCutoffStr) {
+      return { payload: null, error: `Entry start must be earlier than EOD cutoff (${eodCutoffStr} NY).` };
+    }
+    entryStart = normStart;
+  }
+
+  let entryCutoff = null;
+  if (!isBlank(form.entry_cutoff)) {
+    const normCutoff = parseTimeNy(String(form.entry_cutoff));
+    if (!normCutoff || normCutoff < '09:30:00' || normCutoff > maxCutoffForMode) {
+      return { payload: null, error: `Entry cutoff must be HH:MM or HH:MM:SS between 09:30:00 and ${maxCutoffForMode} NY.` };
+    }
+    entryCutoff = normCutoff;
+  }
+
+  if (entryStart !== null && entryCutoff !== null && entryStart >= entryCutoff) {
+    return { payload: null, error: 'Entry start must be earlier than entry cutoff.' };
+  }
+
   return {
     error: null,
     payload: {
@@ -282,7 +320,9 @@ export function buildBacktestPayload(form = {}, { now } = {}) {
       source,
       trading_mode: tradingMode,
       interval,
-      eod_cutoff: String(form.eod_cutoff || '15:50:00').trim() || '15:50:00',
+      entry_start: entryStart,
+      entry_cutoff: entryCutoff,
+      eod_cutoff: eodCutoffStr,
       min_rvol: minRvol,
       max_rvol: maxRvol,
       min_price: minPrice,
@@ -397,6 +437,8 @@ const OVERRIDE_KEYS = [
   'allow_scale_in',
   'max_buying_power',
   'scan_interval_seconds',
+  'entry_start',
+  'entry_cutoff',
 ];
 
 const BOOL_OVERRIDE_KEYS = new Set(['mode_exit_enforcement_enabled', 'allow_scale_in']);
@@ -494,6 +536,21 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
     ? String(Math.round(rawScan))
     : '300';
 
+  const normalizeHhMmSs = (raw) => {
+    if (typeof raw !== 'string') return '';
+    const m = raw.trim().match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (!m) return '';
+    const hh = Number(m[1]);
+    const mm = Number(m[2]);
+    const ss = Number(m[3] || '0');
+    if (hh > 23 || mm > 59 || ss > 59) return '';
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
+  const normLiveStart = normalizeHhMmSs(screenerConfig?.entry_start);
+  const normLiveCutoff = normalizeHhMmSs(screenerConfig?.entry_cutoff);
+  const liveEntryStart = activeMode === 'DAY' ? (normLiveStart || '09:45:00') : '';
+  const liveEntryCutoff = activeMode === 'DAY' ? (normLiveCutoff || '14:45:00') : '';
+
   return {
     active_mode: activeMode,
     source: 'orders',
@@ -513,6 +570,8 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
     allow_scale_in: allowScaleIn,
     max_buying_power: liveMaxBp,
     scan_interval_seconds: liveScan,
+    entry_start: liveEntryStart,
+    entry_cutoff: liveEntryCutoff,
   };
 }
 
@@ -521,12 +580,24 @@ export function resolveSystemStrategyDefaults({ statusData, screenerConfig, port
  */
 export function hasStrategyOverrides(form, defaults) {
   if (!form || !defaults) return false;
+  const normTime = (s) => {
+    const m = String(s || '').trim().match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (!m) return String(s || '').trim();
+    const hh = Number(m[1]);
+    const mm = Number(m[2]);
+    const ss = Number(m[3] || '0');
+    if (hh > 23 || mm > 59 || ss > 59) return String(s || '').trim();
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
   return OVERRIDE_KEYS.some((key) => {
     if (BOOL_OVERRIDE_KEYS.has(key)) {
       return Boolean(form[key]) !== Boolean(defaults[key]);
     }
     const a = String(form[key] ?? '').trim();
     const b = String(defaults[key] ?? '').trim();
+    if (key === 'entry_start' || key === 'entry_cutoff') {
+      return normTime(a) !== normTime(b);
+    }
     if (NUMERIC_OVERRIDE_KEYS.has(key)) {
       const nA = toFiniteNumber(a);
       const nB = toFiniteNumber(b);

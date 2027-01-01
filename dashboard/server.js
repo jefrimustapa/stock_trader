@@ -623,6 +623,13 @@ function getScreenerDb() {
         if (!tableCols.some(col => col.name === 'allow_scale_in')) {
             screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN allow_scale_in INTEGER NOT NULL DEFAULT 1 CHECK (allow_scale_in IN (0, 1));');
         }
+        // Migration check: configurable DAY entry window columns
+        if (!tableCols.some(col => col.name === 'entry_start')) {
+            screenerDbInstance.exec("ALTER TABLE screener_config ADD COLUMN entry_start TEXT NOT NULL DEFAULT '09:45:00';");
+        }
+        if (!tableCols.some(col => col.name === 'entry_cutoff')) {
+            screenerDbInstance.exec("ALTER TABLE screener_config ADD COLUMN entry_cutoff TEXT NOT NULL DEFAULT '14:45:00';");
+        }
         if (!tableCols.some(col => col.name === 'retention_enabled')) {
             screenerDbInstance.exec('ALTER TABLE screener_config ADD COLUMN retention_enabled INTEGER NOT NULL DEFAULT 0 CHECK (retention_enabled IN (0, 1));');
         }
@@ -642,8 +649,8 @@ function getScreenerDb() {
         const row = screenerDbInstance.prepare('SELECT * FROM screener_config WHERE id = 1').get();
         if (!row) {
             const initStmt = screenerDbInstance.prepare(`
-                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, updated_at, updated_by)
-                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 1000, 100000.0, 10, 0, 'DAY', 1, 60, 300, 0, 1, 0, 14, 30, 1, 0, ?, 'system')
+                INSERT INTO screener_config (id, min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, entry_start, entry_cutoff, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, updated_at, updated_by)
+                VALUES (1, 10.0, 1000000000.0, 1000000.0, 0.50, 20.00, 5, 1000, 100000.0, 10, 0, 'DAY', 1, 60, 300, '09:45:00', '14:45:00', 0, 1, 0, 14, 30, 1, 0, ?, 'system')
             `);
             initStmt.run(new Date().toISOString());
         }
@@ -657,10 +664,32 @@ function maskSecretValue(val) {
     return str.length <= 4 ? '••••' : `••••${str.slice(-4)}`;
 }
 
+function parseStrictEntryTimeNy(raw, fieldName) {
+    if (typeof raw !== 'string') {
+        return { error: `Invalid ${fieldName}. Must be HH:MM or HH:MM:SS (NY time).` };
+    }
+    const trimmed = raw.trim();
+    const match = trimmed.match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (!match) {
+        return { error: `Invalid ${fieldName}. Must be HH:MM or HH:MM:SS (NY time).` };
+    }
+    const hh = Number(match[1]);
+    const mm = Number(match[2]);
+    const ss = Number(match[3] || '0');
+    if (hh > 23 || mm > 59 || ss > 59) {
+        return { error: `Invalid ${fieldName}. Hours must be 00-23 and minutes/seconds 00-59.` };
+    }
+    const normalized = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+    if (normalized < '09:30:00' || normalized > '15:50:00') {
+        return { error: `${fieldName} must be between 09:30:00 and 15:50:00 NY.` };
+    }
+    return { value: normalized };
+}
+
 app.get('/api/screener/config', authenticateDashboard, (req, res) => {
     try {
         const db = getScreenerDb();
-        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, telegram_bot_token, telegram_chat_id, telegram_enabled, telegram_notify_entry, telegram_notify_exit, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const row = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, trading_enabled, agent_dispatch_interval_seconds, scan_interval_seconds, entry_start, entry_cutoff, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, telegram_bot_token, telegram_chat_id, telegram_enabled, telegram_notify_entry, telegram_notify_exit, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!row) {
             return res.status(500).json({ error: 'Screener configuration not found in SQLite' });
         }
@@ -683,6 +712,8 @@ app.get('/api/screener/config', authenticateDashboard, (req, res) => {
                 trading_enabled: row.trading_enabled === undefined || row.trading_enabled === null ? true : Number(row.trading_enabled) !== 0,
                 agent_dispatch_interval_seconds: Number(row.agent_dispatch_interval_seconds ?? 60),
                 scan_interval_seconds: Number(row.scan_interval_seconds ?? 300),
+                entry_start: String(row.entry_start || '09:45:00'),
+                entry_cutoff: String(row.entry_cutoff || '14:45:00'),
                 mode_exit_enforcement_enabled: Boolean(row.mode_exit_enforcement_enabled === 1),
                 allow_scale_in: row.allow_scale_in === undefined || row.allow_scale_in === null ? true : Number(row.allow_scale_in) !== 0,
                 retention_enabled: Boolean(row.retention_enabled === 1),
@@ -744,7 +775,7 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         }
         const body = req.body;
         const db = getScreenerDb();
-        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, scan_interval_seconds, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, telegram_bot_token, telegram_chat_id, telegram_enabled, telegram_notify_entry, telegram_notify_exit, updated_at, updated_by FROM screener_config WHERE id = 1').get();
+        const current = db.prepare('SELECT min_price, min_market_cap, min_volume, min_rvol, max_rvol, max_candidates_per_lane, max_cloud_results, max_buying_power, agent_orders_per_page, pause_buying, trading_mode, agent_dispatch_interval_seconds, scan_interval_seconds, entry_start, entry_cutoff, mode_exit_enforcement_enabled, allow_scale_in, retention_enabled, deliberations_retention_days, cycles_retention_days, keep_order_linked_deliberations, prune_backup_files, finnhub_api_key, telegram_bot_token, telegram_chat_id, telegram_enabled, telegram_notify_entry, telegram_notify_exit, updated_at, updated_by FROM screener_config WHERE id = 1').get();
         if (!current) {
             return res.status(500).json({ error: 'Original screener configuration not found' });
         }
@@ -762,6 +793,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         let newTradingMode = current.trading_mode || 'DAY';
         let newDispatchInterval = current.agent_dispatch_interval_seconds ?? 60;
         let newScanInterval = current.scan_interval_seconds ?? 300;
+        let newEntryStart = String(current.entry_start || '09:45:00');
+        let newEntryCutoff = String(current.entry_cutoff || '14:45:00');
         let newModeExitEnforcement = current.mode_exit_enforcement_enabled ?? 0;
         let newAllowScaleIn = current.allow_scale_in ?? 1;
         let newRetentionEnabled = current.retention_enabled ?? 0;
@@ -769,6 +802,24 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
         let newCyclesRetentionDays = current.cycles_retention_days ?? 30;
         let newKeepOrderLinked = current.keep_order_linked_deliberations ?? 1;
         let newPruneBackups = current.prune_backup_files ?? 0;
+
+        if (body.entry_start !== undefined) {
+            const parsed = parseStrictEntryTimeNy(body.entry_start, 'entry_start');
+            if (parsed.error) return res.status(400).json({ error: parsed.error });
+            newEntryStart = parsed.value;
+        }
+
+        if (body.entry_cutoff !== undefined) {
+            const parsed = parseStrictEntryTimeNy(body.entry_cutoff, 'entry_cutoff');
+            if (parsed.error) return res.status(400).json({ error: parsed.error });
+            newEntryCutoff = parsed.value;
+        }
+
+        if (body.entry_start !== undefined || body.entry_cutoff !== undefined) {
+            if (newEntryStart >= newEntryCutoff) {
+                return res.status(400).json({ error: `entry_start (${newEntryStart}) must be earlier than entry_cutoff (${newEntryCutoff}).` });
+            }
+        }
 
         if (body.mode_exit_enforcement_enabled !== undefined) {
             if (typeof body.mode_exit_enforcement_enabled !== 'boolean') {
@@ -1061,6 +1112,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             newTradingMode !== (current.trading_mode || 'DAY') ||
             newDispatchInterval !== (current.agent_dispatch_interval_seconds ?? 60) ||
             newScanInterval !== (current.scan_interval_seconds ?? 300) ||
+            newEntryStart !== String(current.entry_start || '09:45:00') ||
+            newEntryCutoff !== String(current.entry_cutoff || '14:45:00') ||
             newModeExitEnforcement !== (current.mode_exit_enforcement_enabled ?? 0) ||
             newAllowScaleIn !== (current.allow_scale_in ?? 1) ||
             newRetentionEnabled !== (current.retention_enabled ?? 0) ||
@@ -1093,6 +1146,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                     trading_mode: String(current.trading_mode || 'DAY').toUpperCase(),
                     agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60,
                     scan_interval_seconds: current.scan_interval_seconds ?? 300,
+                    entry_start: String(current.entry_start || '09:45:00'),
+                    entry_cutoff: String(current.entry_cutoff || '14:45:00'),
                     mode_exit_enforcement_enabled: Boolean((current.mode_exit_enforcement_enabled ?? 0) === 1),
                     allow_scale_in: (current.allow_scale_in ?? 1) !== 0,
                     retention_enabled: Boolean((current.retention_enabled ?? 0) === 1),
@@ -1132,6 +1187,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             trading_mode: current.trading_mode || 'DAY',
             agent_dispatch_interval_seconds: current.agent_dispatch_interval_seconds ?? 60,
             scan_interval_seconds: current.scan_interval_seconds ?? 300,
+            entry_start: String(current.entry_start || '09:45:00'),
+            entry_cutoff: String(current.entry_cutoff || '14:45:00'),
             mode_exit_enforcement_enabled: current.mode_exit_enforcement_enabled ?? 0,
             allow_scale_in: current.allow_scale_in ?? 1,
             retention_enabled: current.retention_enabled ?? 0,
@@ -1161,6 +1218,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
             trading_mode: newTradingMode,
             agent_dispatch_interval_seconds: newDispatchInterval,
             scan_interval_seconds: newScanInterval,
+            entry_start: newEntryStart,
+            entry_cutoff: newEntryCutoff,
             mode_exit_enforcement_enabled: newModeExitEnforcement,
             allow_scale_in: newAllowScaleIn,
             retention_enabled: newRetentionEnabled,
@@ -1178,10 +1237,10 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
 
         const updateStmt = db.prepare(`
             UPDATE screener_config
-            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, scan_interval_seconds = ?, mode_exit_enforcement_enabled = ?, allow_scale_in = ?, retention_enabled = ?, deliberations_retention_days = ?, cycles_retention_days = ?, keep_order_linked_deliberations = ?, prune_backup_files = ?, finnhub_api_key = ?, telegram_bot_token = ?, telegram_chat_id = ?, telegram_enabled = ?, telegram_notify_entry = ?, telegram_notify_exit = ?, updated_at = ?, updated_by = ?
+            SET min_price = ?, min_market_cap = ?, min_volume = ?, min_rvol = ?, max_rvol = ?, max_candidates_per_lane = ?, max_cloud_results = ?, max_buying_power = ?, agent_orders_per_page = ?, pause_buying = ?, trading_mode = ?, agent_dispatch_interval_seconds = ?, scan_interval_seconds = ?, entry_start = ?, entry_cutoff = ?, mode_exit_enforcement_enabled = ?, allow_scale_in = ?, retention_enabled = ?, deliberations_retention_days = ?, cycles_retention_days = ?, keep_order_linked_deliberations = ?, prune_backup_files = ?, finnhub_api_key = ?, telegram_bot_token = ?, telegram_chat_id = ?, telegram_enabled = ?, telegram_notify_entry = ?, telegram_notify_exit = ?, updated_at = ?, updated_by = ?
             WHERE id = 1
         `);
-        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newScanInterval, newModeExitEnforcement, newAllowScaleIn, newRetentionEnabled, newDelibRetentionDays, newCyclesRetentionDays, newKeepOrderLinked, newPruneBackups, newFinnhubKey, newTelegramToken, newTelegramChatId, newTelegramEnabled, newTelegramNotifyEntry, newTelegramNotifyExit, now, user);
+        updateStmt.run(newMinPrice, newMinMarketCap, newMinVolume, newMinRvol, newMaxRvol, newMaxCandidatesPerLane, newMaxCloudResults, newMaxBuyingPower, newAgentOrdersPerPage, newPauseBuying, newTradingMode, newDispatchInterval, newScanInterval, newEntryStart, newEntryCutoff, newModeExitEnforcement, newAllowScaleIn, newRetentionEnabled, newDelibRetentionDays, newCyclesRetentionDays, newKeepOrderLinked, newPruneBackups, newFinnhubKey, newTelegramToken, newTelegramChatId, newTelegramEnabled, newTelegramNotifyEntry, newTelegramNotifyExit, now, user);
         process.env.TRADING_MODE = newTradingMode;
 
         const auditStmt = db.prepare(`
@@ -1206,6 +1265,8 @@ app.patch('/api/screener/config', authenticateDashboard, (req, res) => {
                 trading_mode: newTradingMode,
                 agent_dispatch_interval_seconds: newDispatchInterval,
                 scan_interval_seconds: newScanInterval,
+                entry_start: newEntryStart,
+                entry_cutoff: newEntryCutoff,
                 mode_exit_enforcement_enabled: Boolean(newModeExitEnforcement === 1),
                 allow_scale_in: Boolean(newAllowScaleIn === 1),
                 retention_enabled: Boolean(newRetentionEnabled === 1),

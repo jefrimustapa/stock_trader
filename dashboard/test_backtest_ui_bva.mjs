@@ -593,6 +593,55 @@ assert.equal(formatProfitFactor(1.456), '1.46');
     assert.equal(res.payload, null, `expected rejection for ${JSON.stringify(badDates)}`);
     assert.match(res.error, /past NY dates/i);
   }
+
+  // entry_start / entry_cutoff payload BVA & override detection
+  const validWin = buildBacktestPayload(
+    { ...baseForm, trading_mode: 'DAY', entry_start: '10:00', entry_cutoff: '14:00:00' },
+    { now: fixedNow }
+  );
+  assert.equal(validWin.error, null);
+  assert.equal(validWin.payload.entry_start, '10:00:00');
+  assert.equal(validWin.payload.entry_cutoff, '14:00:00');
+
+  const blankWin = buildBacktestPayload(
+    { ...baseForm, trading_mode: 'DAY', entry_start: '', entry_cutoff: '' },
+    { now: fixedNow }
+  );
+  assert.equal(blankWin.error, null);
+  assert.equal(blankWin.payload.entry_start, null);
+  assert.equal(blankWin.payload.entry_cutoff, null);
+
+  for (const badWin of [
+    { entry_start: '14:45:00', entry_cutoff: '14:45:00' },
+    { entry_start: '15:00:00', entry_cutoff: '12:00:00' },
+    { entry_start: '09:29:59', entry_cutoff: '14:45:00' },
+    { entry_start: '09:45:00', entry_cutoff: '15:55:00' },
+    { entry_start: 'bad', entry_cutoff: '14:45:00' },
+  ]) {
+    const res = buildBacktestPayload({ ...baseForm, trading_mode: 'DAY', ...badWin }, { now: fixedNow });
+    assert.equal(res.payload, null, `expected rejection for ${JSON.stringify(badWin)}`);
+  }
+
+  const dayDefaults = resolveSystemStrategyDefaults({
+    screenerConfig: { trading_mode: 'DAY', entry_start: '10:15:00', entry_cutoff: '13:30:00' },
+  });
+  assert.equal(dayDefaults.entry_start, '10:15:00');
+  assert.equal(dayDefaults.entry_cutoff, '13:30:00');
+  assert.equal(hasStrategyOverrides({ ...dayDefaults }, dayDefaults), false);
+  assert.equal(hasStrategyOverrides({ ...dayDefaults, entry_start: '10:15' }, dayDefaults), false);
+  assert.equal(hasStrategyOverrides({ ...dayDefaults, entry_start: '10:30:00' }, dayDefaults), true);
+  // DAY entry_start === eod_cutoff with blank entry_cutoff must fail client-side
+  const eqEod = buildBacktestPayload(
+    { ...baseForm, trading_mode: 'DAY', entry_start: '15:50:00', entry_cutoff: '', eod_cutoff: '15:50' },
+    { now: fixedNow }
+  );
+  assert.equal(eqEod.payload, null);
+
+  const swingDefaults = resolveSystemStrategyDefaults({
+    screenerConfig: { trading_mode: 'SWING', entry_start: '10:15:00', entry_cutoff: '13:30:00' },
+  });
+  assert.equal(swingDefaults.entry_start, '');
+  assert.equal(swingDefaults.entry_cutoff, '');
 }
 
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');

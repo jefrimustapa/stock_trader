@@ -21,6 +21,7 @@ import SaveIcon from '@mui/icons-material/Save';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import SecurityIcon from '@mui/icons-material/Security';
 import SpeedIcon from '@mui/icons-material/Speed';
+import ScheduleIcon from '@mui/icons-material/Schedule';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import { sneatTokens } from '../../theme';
 import { formatIntervalLabel } from '../../utils/timeFormat';
@@ -33,6 +34,7 @@ import {
   PRESET_CHIP_SX,
   formatCurrency,
   formatTimestamp,
+  normalizeEntryTimeNy,
 } from './settingsUtils';
 
 export function TradingRiskTab({
@@ -407,6 +409,114 @@ export function TradingRiskTab({
               </CardContent>
             </Card>
 
+            {/* DAY Entry Window (NY) */}
+            <Card
+              id="card-entry-window"
+              sx={{
+                border: '1px solid',
+                borderColor: (errors.entry_start || errors.entry_cutoff || errors.entry_window_cross) ? 'error.main' : isDirty ? 'warning.main' : 'divider',
+                borderRadius: 2.5,
+              }}
+            >
+              <CardContent sx={{ p: { xs: 2, sm: 2.5 } }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 1.5, mb: 1.5 }}>
+                  <Box sx={{ display: 'flex', gap: 1.25, alignItems: 'center' }}>
+                    <Box
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: '10px',
+                        backgroundColor: 'rgba(3, 195, 236, 0.16)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: sneatTokens.info.main,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <ScheduleIcon sx={{ fontSize: 22 }} />
+                    </Box>
+                    <Box>
+                      <Typography variant="subtitle1" sx={CARD_TITLE_SX}>
+                        DAY Entry Window (NY Time)
+                      </Typography>
+                      <Typography variant="caption" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary', display: 'block' }}>
+                        Live Rule 6 DAY BUY window &amp; default Backtest window (half-days clamped to EOD − 60m)
+                      </Typography>
+                    </Box>
+                  </Box>
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={`${config.entry_start || '09:45:00'} – ${config.entry_cutoff || '14:45:00'} NY`}
+                    sx={{ fontWeight: 700, height: 22, fontSize: '0.72rem' }}
+                  />
+                </Box>
+
+                <Grid container spacing={1.5}>
+                  <Grid item xs={12} sm={6}>
+                    <TextField
+                      id="inputEntryStart"
+                      name="entry_start"
+                      label="Entry Start (NY)"
+                      fullWidth
+                      size="small"
+                      placeholder="09:45:00"
+                      value={config.entry_start ?? '09:45:00'}
+                      onChange={(e) => onFieldChange('entry_start', e.target.value)}
+                      error={Boolean(errors.entry_start || errors.entry_window_cross)}
+                      helperText={errors.entry_start || 'HH:MM or HH:MM:SS (09:30:00 – 15:50:00 NY)'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
+                    />
+                  </Grid>
+                  <Grid item xs={12} sm={6}>
+                    <TextField
+                      id="inputEntryCutoff"
+                      name="entry_cutoff"
+                      label="Entry Cutoff (NY)"
+                      fullWidth
+                      size="small"
+                      placeholder="14:45:00"
+                      value={config.entry_cutoff ?? '14:45:00'}
+                      onChange={(e) => onFieldChange('entry_cutoff', e.target.value)}
+                      error={Boolean(errors.entry_cutoff || errors.entry_window_cross)}
+                      helperText={errors.entry_cutoff || errors.entry_window_cross || 'Live DAY capped at min(cutoff, EOD − 60m)'}
+                      FormHelperTextProps={{ sx: HELPER_LABEL_SX }}
+                    />
+                  </Grid>
+                </Grid>
+
+                <Box sx={{ ...PRESET_GROUP_SX, mt: 1.25 }}>
+                  <Typography variant="caption" sx={{ ...SUBHEADER_SX, color: 'text.secondary', mr: 0.25 }}>
+                    Presets:
+                  </Typography>
+                  {[
+                    { label: '09:45 – 14:45 (Default)', start: '09:45:00', cutoff: '14:45:00' },
+                    { label: '09:45 – 12:00 (Morning)', start: '09:45:00', cutoff: '12:00:00' },
+                    { label: '10:00 – 14:30 (Avoid Open)', start: '10:00:00', cutoff: '14:30:00' },
+                  ].map((p) => {
+                    const curStart = normalizeEntryTimeNy(String(config.entry_start || '')) || String(config.entry_start || '');
+                    const curCutoff = normalizeEntryTimeNy(String(config.entry_cutoff || '')) || String(config.entry_cutoff || '');
+                    const active = curStart === p.start && curCutoff === p.cutoff;
+                    return (
+                      <Chip
+                        key={p.label}
+                        label={p.label}
+                        clickable
+                        variant={active ? 'filled' : 'outlined'}
+                        color={active ? 'primary' : 'default'}
+                        onClick={() => {
+                          onFieldChange('entry_start', p.start);
+                          onFieldChange('entry_cutoff', p.cutoff);
+                        }}
+                        sx={PRESET_CHIP_SX}
+                      />
+                    );
+                  })}
+                </Box>
+              </CardContent>
+            </Card>
+
             {/* Action Bar */}
             <Card
               id="card-capital-actions"
@@ -439,7 +549,7 @@ export function TradingRiskTab({
                       </Typography>
                     ) : (
                       <Typography variant="body2" sx={{ ...HELPER_LABEL_SX, color: 'text.secondary' }}>
-                        Saved ceiling: <strong>{formatCurrency(originalConfig.max_buying_power ?? 100000)}</strong>
+                        Saved ceiling: <strong>{formatCurrency(originalConfig.max_buying_power ?? 100000)}</strong> &middot; Window: <strong>{originalConfig.entry_start || '09:45:00'}–{originalConfig.entry_cutoff || '14:45:00'} NY</strong>
                       </Typography>
                     )}
                   </Box>
@@ -453,7 +563,7 @@ export function TradingRiskTab({
                       startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveIcon />}
                       sx={{ ...ACTION_BUTTON_SX, fontWeight: 700 }}
                     >
-                      {saving ? 'Saving...' : 'Save Capital Limit'}
+                      {saving ? 'Saving...' : 'Save Capital & Window'}
                     </Button>
                     <Button
                       id="btnResetCapitalDefaults"
@@ -465,7 +575,7 @@ export function TradingRiskTab({
                       onClick={onResetCapitalDefaults}
                       sx={ACTION_BUTTON_SX}
                     >
-                      Reset Default Capital
+                      Reset Defaults
                     </Button>
                   </Box>
                 </Box>
