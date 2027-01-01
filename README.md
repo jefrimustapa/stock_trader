@@ -194,7 +194,7 @@ All Backtest Lab strategy and risk controls default to the current live settings
 | **Allow Scale-In on Held Positions** | `allow_scale_in` | Live `screener_config.allow_scale_in` (`true`) | `true`: opens independent scale-in lots (max 3 lots/symbol) in Full System mode |
 | **Maximum Capital Ceiling** | `max_buying_power` | Live `screener_config.max_buying_power` (`$100,000`) | `$50 – $100,000,000` (matches live; blank uses live default; Full System sizing & risk audit cap) |
 | **Include Historical News** | `include_news` | `true` (ON) | Point-in-time historical news strictly `<= sim_cutoff` (explicit `false` disables it) |
-| **Date Range (NY)** | `from_date`, `to_date` | Last 7 days ending yesterday (NY) | Past NY dates only (`< today` in `America/New_York`); UI disables future/today via `max` and API returns HTTP `422` |
+| **Date Range (NY)** | `from_date`, `to_date` | Last 7 days ending latest completed NY trading date | Completed NY trading dates only (today allowed once US RTH closes at `16:00 ET`; before `16:00 ET` capped at yesterday NY); UI disables later dates via `max` and API returns HTTP `422` |
 
 Use **Reset to Live Settings** in Backtest Lab to clear manual overrides and re-sync with live values.
 

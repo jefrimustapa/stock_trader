@@ -582,7 +582,7 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   assert.equal(explicitTrue.error, null);
   assert.equal(explicitTrue.payload.include_news, true);
 
-  // Today NY and future NY must be rejected
+  // Today NY (before 16:00 ET) and future NY must be rejected
   for (const badDates of [
     { from_date: '2026-12-22', to_date: '2026-12-30' },
     { from_date: '2026-12-30', to_date: '2026-12-30' },
@@ -591,7 +591,7 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   ]) {
     const res = buildBacktestPayload({ ...baseForm, ...badDates }, { now: fixedNow });
     assert.equal(res.payload, null, `expected rejection for ${JSON.stringify(badDates)}`);
-    assert.match(res.error, /past NY dates/i);
+    assert.match(res.error, /completed NY trading dates/i);
   }
 
   // entry_start / entry_cutoff payload BVA & override detection
@@ -642,6 +642,23 @@ assert.equal(formatProfitFactor(1.456), '1.46');
   });
   assert.equal(swingDefaults.entry_start, '');
   assert.equal(swingDefaults.entry_cutoff, '');
+
+  // RTH close cutoff (16:00 ET) BVA across EST, EDT, midnight wrap, and screenshot case
+  assert.equal(maxPastTradeDate(new Date('2026-12-31T20:59:59Z')), '2026-12-30'); // 15:59:59 EST
+  assert.equal(maxPastTradeDate(new Date('2026-12-31T21:00:00Z')), '2026-12-31'); // 16:00:00 EST
+  assert.equal(maxPastTradeDate(new Date('2026-12-31T23:40:19Z')), '2026-12-31'); // 18:40:19 EST (screenshot case)
+  assert.equal(maxPastTradeDate(new Date('2027-01-01T04:59:59Z')), '2026-12-31'); // 23:59:59 EST
+  assert.equal(maxPastTradeDate(new Date('2027-01-01T05:00:00Z')), '2026-12-31'); // 00:00:00 EST on Jan 1
+  assert.equal(maxPastTradeDate(new Date('2026-07-15T19:59:59Z')), '2026-07-14'); // 15:59:59 EDT
+  assert.equal(maxPastTradeDate(new Date('2026-07-15T20:00:00Z')), '2026-07-15'); // 16:00:00 EDT
+
+  const shotNow = new Date('2026-12-31T23:40:19Z'); // 2027-01-01 07:40:19 MYT / 2026-12-31 18:40:19 EST
+  const shotOk = buildBacktestPayload({ ...baseForm, from_date: '2026-12-24', to_date: '2026-12-31' }, { now: shotNow });
+  assert.equal(shotOk.error, null);
+  assert.equal(shotOk.payload.to_date, '2026-12-31');
+  const shotBad = buildBacktestPayload({ ...baseForm, from_date: '2026-12-24', to_date: '2027-01-01' }, { now: shotNow });
+  assert.equal(shotBad.payload, null);
+  assert.match(shotBad.error, /completed NY trading dates/i);
 }
 
 console.log('test_backtest_ui_bva.mjs: ALL PASSED');
