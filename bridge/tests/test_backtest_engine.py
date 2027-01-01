@@ -233,20 +233,54 @@ class TestBacktestEngine(unittest.TestCase):
         with self.assertRaises(ValueError):
             BacktestConfig(from_date="2026-12-20", to_date="2026-12-20", entry_start="14:45:00", entry_cutoff="14:45:00")
 
-        # Past-only NY date boundary validation (dynamic so tests never drift)
-        from datetime import datetime, timedelta
-        from bridge.src.backtest_engine import NY_TZ
-        today_ny = datetime.now(NY_TZ).date()
-        yesterday_ny = (today_ny - timedelta(days=1)).isoformat()
-        tomorrow_ny = (today_ny + timedelta(days=1)).isoformat()
-        cfg_yesterday = BacktestConfig(from_date=yesterday_ny, to_date=yesterday_ny)
-        self.assertEqual(cfg_yesterday.to_date, yesterday_ny)
-        with self.assertRaises(ValueError):
-            BacktestConfig(from_date=yesterday_ny, to_date=today_ny.isoformat())
-        with self.assertRaises(ValueError):
-            BacktestConfig(from_date=today_ny.isoformat(), to_date=today_ny.isoformat())
-        with self.assertRaises(ValueError):
-            BacktestConfig(from_date=yesterday_ny, to_date=tomorrow_ny)
+        # Completed NY trading date boundary validation (16:00 ET RTH close cutoff, EST & EDT)
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from bridge.src import backtest_engine as be_mod
+
+        est_before = datetime(2026, 12, 31, 20, 59, 59, tzinfo=timezone.utc)  # 15:59:59 EST
+        est_at = datetime(2026, 12, 31, 21, 0, 0, tzinfo=timezone.utc)       # 16:00:00 EST
+        est_shot = datetime(2026, 12, 31, 23, 40, 19, tzinfo=timezone.utc)   # 18:40:19 EST (screenshot case)
+        edt_before = datetime(2026, 7, 15, 19, 59, 59, tzinfo=timezone.utc)  # 15:59:59 EDT
+        edt_at = datetime(2026, 7, 15, 20, 0, 0, tzinfo=timezone.utc)        # 16:00:00 EDT
+
+        class _FixedDateTime(datetime):
+            _now = est_before
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls._now.astimezone(tz) if tz is not None else cls._now.replace(tzinfo=None)
+
+        with patch.object(be_mod, "datetime", _FixedDateTime):
+            _FixedDateTime._now = est_before
+            self.assertEqual(be_mod.max_allowed_ny_date(), "2026-12-30")
+            self.assertEqual(BacktestConfig(from_date="2026-12-30", to_date="2026-12-30").to_date, "2026-12-30")
+            with self.assertRaises(ValueError):
+                BacktestConfig(from_date="2026-12-30", to_date="2026-12-31")
+
+            _FixedDateTime._now = est_at
+            self.assertEqual(be_mod.max_allowed_ny_date(), "2026-12-31")
+            self.assertEqual(BacktestConfig(from_date="2026-12-31", to_date="2026-12-31").to_date, "2026-12-31")
+            with self.assertRaises(ValueError):
+                BacktestConfig(from_date="2026-12-31", to_date="2027-01-01")
+
+            # Regression: screenshot case (2027-01-01 07:40:19 MYT = 2026-12-31 18:40:19 EST)
+            _FixedDateTime._now = est_shot
+            self.assertEqual(be_mod.max_allowed_ny_date(), "2026-12-31")
+            self.assertEqual(BacktestConfig(from_date="2026-12-30", to_date="2026-12-31").to_date, "2026-12-31")
+            with self.assertRaises(ValueError):
+                BacktestConfig(from_date="2026-12-31", to_date="2027-01-01")
+
+            _FixedDateTime._now = edt_before
+            self.assertEqual(be_mod.max_allowed_ny_date(), "2026-07-14")
+            with self.assertRaises(ValueError):
+                BacktestConfig(from_date="2026-07-14", to_date="2026-07-15")
+
+            _FixedDateTime._now = edt_at
+            self.assertEqual(be_mod.max_allowed_ny_date(), "2026-07-15")
+            self.assertEqual(BacktestConfig(from_date="2026-07-15", to_date="2026-07-15").to_date, "2026-07-15")
+            with self.assertRaises(ValueError):
+                BacktestConfig(from_date="2026-07-15", to_date="2026-07-16")
 
     def test_candidate_dynamic_sizing_rule1_zero_qty_filtered(self) -> None:
         from bridge.src.backtest_engine import _check_entry_eligibility, _load_records

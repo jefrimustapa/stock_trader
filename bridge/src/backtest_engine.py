@@ -18,7 +18,7 @@ import sqlite3
 import sys
 import tempfile
 from dataclasses import dataclass, replace
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -45,6 +45,21 @@ PLACEHOLDER_IDS = frozenset({"", "NONE", "N/A", "NULL", "PENDING", "UNKNOWN"})
 EXIT_SOURCES = frozenset({"AGENT_EARLY_EXIT", "STOP_LOSS", "TAKE_PROFIT", "CHANDELIER_TRAILING"})
 ALLOWED_SOURCES = ("orders", "candidates")
 ALLOWED_MODES = ("ALL", "DAY", "SWING")
+
+
+def max_allowed_ny_date(now: Optional[datetime] = None) -> str:
+    """Return latest allowed NY trade date (YYYY-MM-DD).
+
+    Allows today's NY date once US regular trading hours close (16:00:00 ET);
+    otherwise returns yesterday's NY date.
+    """
+    ref = now if now is not None else datetime.now(NY_TZ)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=NY_TZ)
+    now_ny = ref.astimezone(NY_TZ)
+    if now_ny.time() >= DEFAULT_REGULAR_CLOSE:
+        return now_ny.date().isoformat()
+    return (now_ny.date() - timedelta(days=1)).isoformat()
 
 
 def _parse_time_arg(value: Any, name: str) -> time:
@@ -155,9 +170,11 @@ class BacktestConfig:
         self.to_date = validate_trade_date(self.to_date)
         if self.from_date > self.to_date:
             raise ValueError(f"from_date ({self.from_date}) must be <= to_date ({self.to_date})")
-        today_ny = datetime.now(NY_TZ).date().isoformat()
-        if self.from_date >= today_ny or self.to_date >= today_ny:
-            raise ValueError(f"Backtest dates must be past NY dates (before {today_ny})")
+        max_ny_date = max_allowed_ny_date()
+        if self.from_date > max_ny_date or self.to_date > max_ny_date:
+            raise ValueError(
+                f"Backtest dates must be completed NY trading dates (on or before {max_ny_date})"
+            )
 
         self.source = str(self.source or "").strip().lower()
         if self.source not in ALLOWED_SOURCES:
