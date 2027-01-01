@@ -159,10 +159,12 @@ check('filterAndSortCounters sorts & keeps nulls last without mutating input', (
 });
 
 // 6. formatQuotaDate
-check('formatQuotaDate includes timezone label & handles invalid/empty', () => {
+check('formatQuotaDate defaults to dual MYT | NY, supports single-zone override, and handles invalid/empty', () => {
   assert.strictEqual(formatQuotaDate(''), '-');
   assert.strictEqual(formatQuotaDate(null), '-');
   assert.strictEqual(formatQuotaDate('not-a-date'), 'not-a-date');
+  const dual = formatQuotaDate('2026-12-26T05:00:00Z');
+  assert.strictEqual(dual, '2026-12-26 13:00:00 MYT | 2026-12-26 00:00:00 NY');
   const formatted = formatQuotaDate('2026-12-26T05:00:00Z', 'UTC');
   assert.ok(formatted.includes('UTC'), `Expected UTC in "${formatted}"`);
   assert.ok(formatted.includes('2026'), `Expected 2026 in "${formatted}"`);

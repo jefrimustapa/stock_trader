@@ -43,6 +43,7 @@ import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import AttachMoneyIcon from '@mui/icons-material/AttachMoney';
 import Inventory2Icon from '@mui/icons-material/Inventory2';
+import { formatDualDateTime, formatDualTime } from '../utils/timeFormat';
 import CloseIcon from '@mui/icons-material/Close';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import SegmentedTabs from '../components/SegmentedTabs';
@@ -111,8 +112,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
 
   const formatDateTime = (val) => {
     if (!val) return '-';
-    const d = new Date(val);
-    return Number.isNaN(d.getTime()) ? '-' : d.toLocaleString();
+    return formatDualDateTime(val, { naiveTimezone: 'NY', fallback: '-' });
   };
 
   useEffect(() => {
@@ -530,7 +530,7 @@ export function PortfolioPage({ onNavigate, screenerConfig }) {
           </Button>
           {lastRefreshed && (
             <Typography variant="caption" sx={{ color: 'text.secondary', display: { xs: 'none', lg: 'inline-block' }, mx: 0.5 }}>
-              Updated: {lastRefreshed.toLocaleTimeString()}
+              Updated: {formatDualTime(lastRefreshed, { includeSeconds: true, fallback: '-' })}
             </Typography>
           )}
           <Button

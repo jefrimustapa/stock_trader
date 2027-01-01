@@ -1,5 +1,7 @@
 import { parseNyTimestampToUnix } from './klineTradeMarkers.js';
 
+import { formatDualDateTime } from './timeFormat.js';
+
 export const NY_TIME_ZONE = 'America/New_York';
 
 // Regular and extended US equity session bounds in minutes since midnight (America/New_York)
@@ -237,7 +239,7 @@ export function formatNyTickMark(timeVal) {
 }
 
 /**
- * Format a candle timestamp in America/New_York time for chart HUD display.
+ * Format a candle timestamp in dual NY | MYT time for intraday chart HUD display.
  */
 export function formatNyCrosshairTime(timeVal, interval = 'day') {
   if (timeVal === null || timeVal === undefined) return '';
@@ -250,14 +252,18 @@ export function formatNyCrosshairTime(timeVal, interval = 'day') {
   }
   if (typeof timeVal !== 'number' || !Number.isFinite(timeVal) || timeVal <= 0) return '';
   const sec = timeVal > 1e12 ? Math.floor(timeVal / 1000) : Math.floor(timeVal);
-  const parts = nyHourMinuteFormatter.formatToParts(new Date(sec * 1000));
-  const map = {};
-  for (const part of parts) {
-    if (part.type !== 'literal') map[part.type] = part.value;
-  }
-  const hour = map.hour === '24' ? '00' : map.hour;
   if (String(interval).toLowerCase() === 'day') {
+    const parts = nyHourMinuteFormatter.formatToParts(new Date(sec * 1000));
+    const map = {};
+    for (const part of parts) {
+      if (part.type !== 'literal') map[part.type] = part.value;
+    }
     return `${map.month}/${map.day}`;
   }
-  return `${map.month}/${map.day} ${hour}:${map.minute} NY`;
+  return formatDualDateTime(sec, {
+    includeYear: false,
+    includeSeconds: false,
+    nyFirst: true,
+    fallback: '',
+  });
 }

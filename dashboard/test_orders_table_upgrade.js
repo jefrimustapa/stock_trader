@@ -8,7 +8,12 @@ const assert = require('assert');
 
 const vm = require('vm');
 const agentsPagePath = path.join(__dirname, 'src', 'pages', 'AgentsPage.jsx');
+const timeFormatPath = path.join(__dirname, 'src', 'utils', 'timeFormat.js');
 const src = fs.readFileSync(agentsPagePath, 'utf8');
+const timeFormatSrc = fs
+  .readFileSync(timeFormatPath, 'utf8')
+  .replace(/export const /g, 'var ')
+  .replace(/export function /g, 'function ');
 
 // Extract pure helper block from AgentsPage.jsx to test real runtime logic (zero drift)
 function loadHelpers() {
@@ -19,8 +24,9 @@ function loadHelpers() {
     .slice(start, end)
     .replace(/export const /g, 'var ')
     .replace(/const /g, 'var ');
-  const sandbox = { Date, Intl, Number, String, Math, RegExp };
+  const sandbox = { Date, Intl, Number, String, Math, RegExp, Map };
   vm.createContext(sandbox);
+  vm.runInContext(timeFormatSrc, sandbox);
   vm.runInContext(code, sandbox);
   return sandbox;
 }

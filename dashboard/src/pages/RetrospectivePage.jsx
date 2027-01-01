@@ -31,6 +31,7 @@ import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { apiFetch } from '../utils/apiFetch';
 import { sneatTokens } from '../theme';
+import { formatDualDateTime } from '../utils/timeFormat';
 
 function formatUsd(val, showSign = false) {
   const num = Number(val ?? 0);
@@ -50,17 +51,7 @@ function formatFeeUsd(val) {
 
 function formatNyDateTime(iso) {
   if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString('en-US', {
-    timeZone: 'America/New_York',
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
+  return formatDualDateTime(iso, { includeSeconds: true, naiveTimezone: 'NY', fallback: String(iso) });
 }
 
 function getAnomalyColor(severity) {
@@ -763,7 +754,7 @@ export function RetrospectivePage() {
                             </Typography>
                             {a.timestamp && (
                               <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
-                                {formatNyDateTime(a.timestamp)} NY
+                                {formatNyDateTime(a.timestamp)}
                               </Typography>
                             )}
                           </Box>
@@ -789,7 +780,7 @@ export function RetrospectivePage() {
                       <Table size="small" data-testid="retro-orders-table">
                         <TableHead>
                           <TableRow>
-                            <TableCell>Time (NY)</TableCell>
+                            <TableCell>Time (MYT | NY)</TableCell>
                             <TableCell>Symbol</TableCell>
                             <TableCell>Side</TableCell>
                             <TableCell align="right">Qty</TableCell>

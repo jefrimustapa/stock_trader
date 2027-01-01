@@ -34,7 +34,7 @@ import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import { getMoomooTokens } from '../theme';
 import { apiFetch } from '../utils/apiFetch';
-import { formatDurationMmSs, formatIntervalLabel } from '../utils/timeFormat';
+import { formatDualDateTime, formatDurationMmSs, formatIntervalLabel } from '../utils/timeFormat';
 import {
   normalizeDroppedReasons,
   toFiniteNumber,
@@ -150,9 +150,9 @@ export function L0Page({ dataPayload, screenerConfig, configLoading, configError
   const showWarningBanner = dataSource === 'OPEND_UNAVAILABLE' || Boolean(warningText);
 
   const rawDataAsOf = watchlist.data_as_of || dataPayload?.timestamp || 'Latest';
-  const dataAsOf = typeof rawDataAsOf === 'string' && rawDataAsOf.includes('T')
-    ? rawDataAsOf.split('.')[0].replace('T', ' ')
-    : rawDataAsOf;
+  const dataAsOf = rawDataAsOf === 'Latest'
+    ? 'Latest'
+    : formatDualDateTime(rawDataAsOf, { includeSeconds: true, naiveTimezone: 'UTC', fallback: String(rawDataAsOf) });
 
   const finalCount = funnel.final_watchlist_count ?? items.length;
   const universeCount = funnel.cloud_raw_returned ?? funnel.stage1_universe ?? (watchlist.total_screened_cloud || 0);

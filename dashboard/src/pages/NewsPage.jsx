@@ -18,6 +18,7 @@ import SearchIcon from '@mui/icons-material/Search';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import NewspaperIcon from '@mui/icons-material/Newspaper';
 import { apiFetch } from '../utils/apiFetch';
+import { formatDualDateTime } from '../utils/timeFormat';
 
 const SOURCE_LABELS = {
   MOOMOO_OPEND: 'Moomoo OpenD',
@@ -242,7 +243,7 @@ export function NewsPage() {
                       />
                       {item.pub_date && (
                         <Typography variant="caption" color="text.secondary">
-                          {item.pub_date}
+                          {formatDualDateTime(item.pub_date, { naiveTimezone: 'UTC', fallback: String(item.pub_date) })}
                         </Typography>
                       )}
                     </Stack>

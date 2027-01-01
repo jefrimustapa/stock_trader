@@ -178,7 +178,7 @@ test('formatLastUpdated handles invalid and valid timestamps', () => {
   assert.strictEqual(formatLastUpdated(null), null);
   assert.strictEqual(formatLastUpdated('not-a-date'), null);
   const formatted = formatLastUpdated('2026-12-26T04:15:30.000Z');
-  assert.ok(typeof formatted === 'string' && formatted.includes(':'));
+  assert.strictEqual(formatted, '12:15:30 MYT | 23:15:30 NY');
 });
 
 // 5. L0 hash tab parsing

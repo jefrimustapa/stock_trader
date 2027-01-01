@@ -1,3 +1,5 @@
+import { formatDualDateTime } from '../../utils/timeFormat.js';
+
 export const DEFAULT_CONFIG = {
   min_price: 10.0,
   min_market_cap: 1000000000.0,
@@ -236,17 +238,11 @@ export function formatCompactNumber(val) {
 
 export function formatTimestamp(ts) {
   if (!ts) return 'N/A';
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) return String(ts);
-  try {
-    return date.toLocaleString('en-US', {
-      timeZone: 'Asia/Kuala_Lumpur',
-      dateStyle: 'medium',
-      timeStyle: 'medium',
-    });
-  } catch (e) {
-    return String(ts);
-  }
+  return formatDualDateTime(ts, {
+    includeSeconds: true,
+    naiveTimezone: 'UTC',
+    fallback: String(ts),
+  });
 }
 
 export function formatBytes(bytes) {

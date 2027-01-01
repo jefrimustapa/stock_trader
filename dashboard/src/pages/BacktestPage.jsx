@@ -39,6 +39,7 @@ import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import { createChart, AreaSeries, ColorType, CrosshairMode } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens } from '../theme';
+import { formatDualTime } from '../utils/timeFormat';
 import { KlineDrawer } from '../components/KlineDrawer';
 import SegmentedTabs from '../components/SegmentedTabs';
 import {
@@ -75,20 +76,9 @@ function defaultDateRange() {
 }
 
 function formatSimTimeNy(simTime, fallbackDate) {
-  if (!simTime) return fallbackDate || '—';
-  const dt = new Date(simTime);
-  if (Number.isNaN(dt.getTime())) return fallbackDate || '—';
-  try {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'America/New_York',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      hourCycle: 'h23',
-    }).format(dt);
-  } catch {
-    return fallbackDate || '—';
-  }
+  const fb = fallbackDate || '—';
+  if (!simTime) return fb;
+  return formatDualTime(simTime, { includeSeconds: false, naiveTimezone: 'NY', fallback: fb });
 }
 
 function getStatusChipColor(status) {
@@ -1873,7 +1863,7 @@ export function BacktestPage({ statusData, screenerConfig, portfolioData } = {})
                   <TableHead>
                     <TableRow>
                       <TableCell>Date</TableCell>
-                      <TableCell>Time (NY)</TableCell>
+                      <TableCell>Time (MYT | NY)</TableCell>
                       <TableCell>Symbol</TableCell>
                       <TableCell>Stage</TableCell>
                       <TableCell>Decision</TableCell>

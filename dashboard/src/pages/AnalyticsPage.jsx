@@ -43,6 +43,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { createChart, AreaSeries, HistogramSeries, ColorType, CrosshairMode, LineStyle } from 'lightweight-charts';
 import { apiFetch } from '../utils/apiFetch';
 import { getMoomooTokens } from '../theme';
+import { formatDualDateTime } from '../utils/timeFormat';
 import SegmentedTabs from '../components/SegmentedTabs';
 import {
   filterTrades,
@@ -96,18 +97,7 @@ function formatUsd(val, showSign = false) {
 
 function formatDateTime(iso) {
   if (!iso) return '-';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  const formatted = d.toLocaleString('en-US', {
-    timeZone: 'America/New_York',
-    month: 'short',
-    day: '2-digit',
-    year: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  return `${formatted} ET`;
+  return formatDualDateTime(iso, { naiveTimezone: 'NY', fallback: String(iso) });
 }
 
 function formatShortDate(dateStr) {

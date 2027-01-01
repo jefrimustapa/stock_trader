@@ -33,6 +33,7 @@ import QueryStatsIcon from '@mui/icons-material/QueryStats';
 import PsychologyIcon from '@mui/icons-material/Psychology';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import TerminalIcon from '@mui/icons-material/Terminal';
+import { formatDualDateTime } from '../utils/timeFormat';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import NewspaperIcon from '@mui/icons-material/Newspaper';
 import AssessmentIcon from '@mui/icons-material/Assessment';
@@ -158,7 +159,9 @@ export function Layout({
   const marketPillStyle = marketStatusStyles[marketStatus?.category] || marketStatusStyles.unavailable;
   const marketLabel = marketStatus?.label || 'Unavailable';
   const marketPillTooltip = `Moomoo US Market State: ${marketStatus?.raw_state || 'UNAVAILABLE'}${
-    marketStatus?.updated_at ? ` • Updated: ${marketStatus.updated_at}` : ''
+    marketStatus?.updated_at
+      ? ` • Updated: ${formatDualDateTime(marketStatus.updated_at, { includeSeconds: true, naiveTimezone: 'UTC', fallback: String(marketStatus.updated_at) })}`
+      : ''
   }`;
 
   const activeItem =

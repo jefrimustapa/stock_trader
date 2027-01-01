@@ -2,6 +2,7 @@
  * Pure helper utilities for the K-Line Quota dashboard (#/quota).
  * Unified thresholds: WARNING >= 75%, CRITICAL >= 90%.
  */
+import { formatDualDateTime, parseTimestampToDate } from './timeFormat.js';
 
 export const QUOTA_WARNING_THRESHOLD = 75;
 export const QUOTA_CRITICAL_THRESHOLD = 90;
@@ -187,13 +188,21 @@ export function filterAndSortCounters(counters, options = {}) {
 }
 
 /**
- * Format ISO or timestamp string with explicit timezone label.
+ * Format ISO or timestamp string with dual MYT | NY label by default.
+ * Pass `timeZone` explicitly to format in a single timezone.
  */
 export function formatQuotaDate(isoStr, timeZone = undefined) {
   if (!isoStr) return '-';
+  if (!timeZone) {
+    return formatDualDateTime(isoStr, {
+      includeSeconds: true,
+      naiveTimezone: 'UTC',
+      fallback: String(isoStr),
+    });
+  }
   try {
-    const d = new Date(isoStr);
-    if (Number.isNaN(d.getTime())) return String(isoStr);
+    const d = parseTimestampToDate(isoStr, { naiveTimezone: 'UTC' });
+    if (!d) return String(isoStr);
     const opts = {
       year: 'numeric',
       month: 'short',
@@ -203,8 +212,8 @@ export function formatQuotaDate(isoStr, timeZone = undefined) {
       second: '2-digit',
       hour12: false,
       timeZoneName: 'short',
+      timeZone,
     };
-    if (timeZone) opts.timeZone = timeZone;
     return d.toLocaleString('en-US', opts);
   } catch (e) {
     return String(isoStr);

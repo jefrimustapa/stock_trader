@@ -17,6 +17,7 @@ import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TuneIcon from '@mui/icons-material/Tune';
 import { sneatTokens } from '../theme';
 import { WatchlistTable } from '../components/WatchlistTable';
+import { formatDualDateTime } from '../utils/timeFormat';
 
 export function WatchlistPage({ dataPayload }) {
   const watchlist = dataPayload?.watchlist || {};
@@ -27,9 +28,9 @@ export function WatchlistPage({ dataPayload }) {
   const isMarketOpen = String(marketStatus).toUpperCase() === 'OPEN';
   const isLive = watchlist.is_live || false;
   const rawDataAsOf = watchlist.data_as_of || dataPayload?.timestamp || 'Latest';
-  const dataAsOf = typeof rawDataAsOf === 'string' && rawDataAsOf.includes('T')
-    ? rawDataAsOf.split('.')[0].replace('T', ' ')
-    : rawDataAsOf;
+  const dataAsOf = rawDataAsOf === 'Latest'
+    ? 'Latest'
+    : formatDualDateTime(rawDataAsOf, { includeSeconds: true, naiveTimezone: 'UTC', fallback: String(rawDataAsOf) });
 
   const momentumCount = items.filter(
     (i) => String(i.lane || '').toUpperCase() === 'MOMENTUM'

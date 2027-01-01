@@ -44,6 +44,7 @@ The system consists of core components orchestrated via Docker Compose:
 4. **Trading Dashboard (`trading-dashboard`)**:
    - Visual web dashboard built with React, Vite, and Express.js.
    - Real-time quotes monitoring, quota status, watchlist, and L0 screener configuration.
+   - Standardizes timestamps across pages and Telegram alerts to dual DST-safe time: `YYYY-MM-DD HH:mm MYT | YYYY-MM-DD HH:mm NY` (`:ss` where seconds apply; intraday K-line crosshair HUD leads with `MM/DD HH:mm NY | MM/DD HH:mm MYT`; dense chart X-axis ticks and raw container stdout log rows stay single-zone/raw).
 
 ---
 

@@ -134,7 +134,7 @@ assert.equal(getNextKlineCandleLimit(150, NaN), null);
 assert.equal(getNextKlineCandleLimit('150', 150), null);
 
 // 9. NY crosshair & tick-mark formatting
-assert.equal(formatNyCrosshairTime(jul0930EdtUtcSec, '15m'), '07/15 09:30 NY');
+assert.equal(formatNyCrosshairTime(jul0930EdtUtcSec, '15m'), '07/15 09:30 NY | 07/15 21:30 MYT');
 assert.equal(formatNyCrosshairTime('2026-12-30 00:00:00', 'day'), '2026-12-30');
 assert.equal(formatNyCrosshairTime('', '15m'), '');
 assert.equal(formatNyTickMark(jul0930EdtUtcSec), '09:30');
