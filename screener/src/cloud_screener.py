@@ -1,8 +1,12 @@
 import json
 import logging
+import math
+import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
+from urllib.parse import quote
 
 from .config import ScreenerConfig
 from .schemas import (
@@ -17,6 +21,185 @@ from .quota_tracker import QuotaTracker, QuotaExceededError
 from .l0_snapshot_store import DEFAULT_SNAPSHOT_DB_NAME, save_l0_snapshot
 
 logger = logging.getLogger(__name__)
+
+_NON_COMMON_NAME_RE = re.compile(
+    r"\b(?:PERP|PFD|PRF|VAR\s+RT|VARIABLE\s+RATE|CUMULATIVE|DEPOSITARY\s+SHARES|WARRANTS?|WTS?|RIGHTS|DEBENTURES?|ETN|ETF)\b"
+    r"|\bPR\s+[A-Z]\b"
+    r"|\b(?:PREF|PREFERRED)\b(?!\s+BANK\b)"
+    r"|\b(?:UNITS|NOTES)(?:\s+(?:DUE\s+)?\d{4}(?:-\d{2}-\d{2})?)?\s*$",
+    re.IGNORECASE,
+)
+
+_FALLBACK_CLUSTER_KEYWORDS: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\bcopper\b", re.IGNORECASE), "copper"),
+    (re.compile(r"\bgold\b", re.IGNORECASE), "gold"),
+    (re.compile(r"\bsilver\b", re.IGNORECASE), "silver"),
+    (re.compile(r"\b(?:mining|minerals|mines)\b", re.IGNORECASE), "mining"),
+    (re.compile(r"\buranium\b", re.IGNORECASE), "uranium"),
+    (re.compile(r"\bquantum\b", re.IGNORECASE), "quantum"),
+    (re.compile(r"\bcrypto\b", re.IGNORECASE), "crypto"),
+    (re.compile(r"\btanker(?:s)?\b", re.IGNORECASE), "tanker"),
+    (re.compile(r"\breit\b", re.IGNORECASE), "reit"),
+    (re.compile(r"\bbank\b", re.IGNORECASE), "bank"),
+)
+
+
+def is_non_common_equity(symbol: str, name: Optional[str]) -> bool:
+    """Return True if instrument name indicates a non-common equity (preferred/warrant/right/ETF/ETN)."""
+    text = str(name or "").strip()
+    if not text:
+        return False
+    return bool(_NON_COMMON_NAME_RE.search(text))
+
+
+def _normalize_cluster_slug(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    slug = re.sub(r"\s+", "_", str(raw).strip().lower())
+    return slug or None
+
+
+def _clean_ticker_key(symbol: str) -> str:
+    clean_ticker = str(symbol or "").strip().upper()
+    if clean_ticker.startswith("US."):
+        clean_ticker = clean_ticker[3:]
+    return clean_ticker
+
+
+def _parse_fresh_cache_entry(
+    clean_ticker: str,
+    industry_val: Any,
+    theme_val: Any,
+    updated_at_raw: Any,
+    ref_now: datetime,
+) -> Tuple[str, ...]:
+    cache_fresh = False
+    if updated_at_raw:
+        try:
+            ts = datetime.fromisoformat(str(updated_at_raw).replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            age_s = (ref_now - ts).total_seconds()
+            if age_s < 0.0:
+                logger.warning(
+                    "symbol_sector_cache negative age %.1fs for %s (updated_at=%r); treating as stale.",
+                    age_s, clean_ticker, updated_at_raw,
+                )
+            elif age_s <= ScreenerConfig.CLUSTER_CACHE_MAX_AGE_SECONDS:
+                cache_fresh = True
+        except (ValueError, TypeError) as ts_err:
+            logger.warning(
+                "Invalid symbol_sector_cache updated_at=%r for %s: %s",
+                updated_at_raw, clean_ticker, ts_err,
+            )
+    if not cache_fresh:
+        return ()
+    slugs = set()
+    if theme_val:
+        for part in str(theme_val).split(","):
+            slug = _normalize_cluster_slug(part)
+            if slug:
+                slugs.add(slug)
+    industry_slug = _normalize_cluster_slug(industry_val)
+    if industry_slug:
+        slugs.add(industry_slug)
+        for pattern, kw_key in _FALLBACK_CLUSTER_KEYWORDS:
+            if pattern.search(str(industry_val)):
+                slugs.add(kw_key)
+    return tuple(sorted(slugs))
+
+
+def _load_sector_cache_bulk(
+    symbols: List[str],
+    db_path: Optional[Path],
+    now: Optional[datetime] = None,
+) -> Dict[str, Tuple[str, ...]]:
+    """Load fresh symbol_sector_cache entries for all symbols using a single read-only SQLite connection."""
+    target_db = Path(db_path) if db_path is not None else ScreenerConfig.AGENT_ACTIVITY_DB_PATH
+    tickers = sorted({t for sym in symbols if (t := _clean_ticker_key(sym))})
+    if not tickers or not target_db.exists():
+        return {}
+    ref_now = now if now is not None else datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+
+    result: Dict[str, Tuple[str, ...]] = {}
+    conn = None
+    try:
+        uri = f"file:{quote(str(target_db.resolve()), safe='/')}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+        chunk_size = 500
+        for i in range(0, len(tickers), chunk_size):
+            batch = tickers[i:i + chunk_size]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"SELECT symbol, industry, theme, updated_at FROM symbol_sector_cache WHERE symbol IN ({placeholders})",
+                batch,
+            ).fetchall()
+            for sym, industry_val, theme_val, updated_at_raw in rows:
+                clean_sym = _clean_ticker_key(sym)
+                keys = _parse_fresh_cache_entry(clean_sym, industry_val, theme_val, updated_at_raw, ref_now)
+                if keys:
+                    result[clean_sym] = keys
+    except (sqlite3.Error, OSError) as db_err:
+        logger.warning("symbol_sector_cache bulk lookup failed (%d symbols): %s", len(tickers), db_err)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    return result
+
+
+def _safe_finite_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        parsed = float(val)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def resolve_cluster_keys(
+    symbol: str,
+    name: Optional[str] = "",
+    db_path: Optional[Path] = None,
+    now: Optional[datetime] = None,
+    cache_map: Optional[Dict[str, Tuple[str, ...]]] = None,
+) -> Tuple[str, ...]:
+    """Resolve sorted normalized sector/theme cluster keys from cache (or bulk cache_map) merged with name keywords."""
+    clean_ticker = _clean_ticker_key(symbol)
+    keys = set()
+    if cache_map is not None:
+        cached = cache_map.get(clean_ticker)
+        if cached:
+            keys.update(cached)
+    elif clean_ticker:
+        loaded = _load_sector_cache_bulk([clean_ticker], db_path=db_path, now=now)
+        cached = loaded.get(clean_ticker)
+        if cached:
+            keys.update(cached)
+
+    name_text = str(name or "").strip()
+    if name_text:
+        for pattern, cluster_key in _FALLBACK_CLUSTER_KEYWORDS:
+            if pattern.search(name_text):
+                keys.add(cluster_key)
+    return tuple(sorted(keys))
+
+
+def resolve_cluster_key(
+    symbol: str,
+    name: Optional[str] = "",
+    db_path: Optional[Path] = None,
+    now: Optional[datetime] = None,
+    cache_map: Optional[Dict[str, Tuple[str, ...]]] = None,
+) -> Optional[str]:
+    """Return primary normalized cluster key (first sorted slug) or None when unknown."""
+    keys = resolve_cluster_keys(symbol, name=name, db_path=db_path, now=now, cache_map=cache_map)
+    return keys[0] if keys else None
 
 
 class CloudScreener:
@@ -34,6 +217,7 @@ class CloudScreener:
         output_file: Path,
         trading_mode: str = "DAY",
         snapshot_db_path: Optional[Path] = None,
+        sector_db_path: Optional[Path] = None,
     ):
         self.quota_tracker = quota_tracker
         self.output_file = Path(output_file)
@@ -42,6 +226,11 @@ class CloudScreener:
             Path(snapshot_db_path)
             if snapshot_db_path is not None
             else (self.output_file.parent / DEFAULT_SNAPSHOT_DB_NAME)
+        )
+        self.sector_db_path = (
+            Path(sector_db_path)
+            if sector_db_path is not None
+            else (self.output_file.parent / "agent_activity.sqlite")
         )
 
     def filter_stage0_quality(
@@ -68,6 +257,19 @@ class CloudScreener:
                         "symbol": symbol,
                         "stage": "STAGE0_QUALITY",
                         "reason": "OTC_EXCHANGE_REJECTED",
+                        "actual_value": None,
+                        "threshold": None
+                    })
+                continue
+
+            # Instrument quality cutoff (reject preferred/perpetual/warrant/right/ETF/ETN)
+            if is_non_common_equity(symbol, s.get("name")):
+                if funnel:
+                    funnel.non_common_filtered_count += 1
+                    funnel.dropped_reasons.append({
+                        "symbol": symbol,
+                        "stage": "STAGE0_QUALITY",
+                        "reason": "NON_COMMON_EQUITY_REJECTED",
                         "actual_value": None,
                         "threshold": None
                     })
@@ -236,12 +438,58 @@ class CloudScreener:
         effective_max_chg = float(raw_max_chg) if raw_max_chg is not None else None
         for s in stocks:
             symbol = str(s.get("symbol", "N/A"))
-            change_pct = float(s.get("change_pct", 0.0))
-            rvol = float(s.get("rvol_15m", 1.0))
-            rs_spy = float(s.get("rs_spy", 0.0))
+            change_pct = _safe_finite_float(s.get("change_pct", 0.0))
+            if change_pct is None:
+                logger.warning("Skipping %s in MOMENTUM lane: invalid change_pct=%r", symbol, s.get("change_pct"))
+                if funnel:
+                    funnel.dropped_reasons.append({
+                        "symbol": symbol,
+                        "stage": "LANE_MOMENTUM",
+                        "reason": "INVALID_CHANGE_PCT",
+                        "actual_value": None,
+                        "threshold": effective_max_chg
+                    })
+                continue
+            rvol = _safe_finite_float(s.get("rvol_15m", 1.0))
+            if rvol is None:
+                logger.warning("Skipping %s in MOMENTUM lane: invalid rvol_15m=%r", symbol, s.get("rvol_15m"))
+                if funnel:
+                    funnel.dropped_reasons.append({
+                        "symbol": symbol,
+                        "stage": "LANE_MOMENTUM",
+                        "reason": "INVALID_RVOL",
+                        "actual_value": None,
+                        "threshold": effective_min_rvol
+                    })
+                continue
+            rs_spy = _safe_finite_float(s.get("rs_spy", 0.0))
+            if rs_spy is None:
+                logger.warning("Skipping %s in MOMENTUM lane: invalid rs_spy=%r", symbol, s.get("rs_spy"))
+                if funnel:
+                    funnel.dropped_reasons.append({
+                        "symbol": symbol,
+                        "stage": "LANE_MOMENTUM",
+                        "reason": "INVALID_RS_SPY",
+                        "actual_value": None,
+                        "threshold": ScreenerConfig.MOM_MIN_RS_SPY
+                    })
+                continue
             raw_dist_52w = s.get("dist_52w")
-            dist_52w = float(raw_dist_52w) if raw_dist_52w is not None else -1.0
-            intraday_range_pct = s.get("intraday_range_pct")
+            parsed_dist_52w = _safe_finite_float(raw_dist_52w)
+            dist_52w = parsed_dist_52w if parsed_dist_52w is not None else -1.0
+            raw_intraday_range = s.get("intraday_range_pct")
+            intraday_range_pct = _safe_finite_float(raw_intraday_range) if raw_intraday_range is not None else None
+            if raw_intraday_range is not None and intraday_range_pct is None:
+                logger.warning("Skipping %s in MOMENTUM lane: invalid intraday_range_pct=%r", symbol, raw_intraday_range)
+                if funnel:
+                    funnel.dropped_reasons.append({
+                        "symbol": symbol,
+                        "stage": "LANE_MOMENTUM",
+                        "reason": "INVALID_VOLATILITY",
+                        "actual_value": None,
+                        "threshold": float(min_vol_pct) if min_vol_pct is not None else None
+                    })
+                continue
 
             if change_pct < ScreenerConfig.MOM_MIN_CHANGE_PCT:
                 if funnel:
@@ -524,16 +772,60 @@ class CloudScreener:
         Enforces quota budget checks without writing phantom K-line burns.
         """
         max_per_lane = ScreenerConfig.MAX_CANDIDATES_PER_LANE
-        top_momentum = momentum_candidates[:max_per_lane]
-        top_setup = setup_candidates[:max_per_lane]
+        max_per_cluster = ScreenerConfig.get_max_candidates_per_cluster()
+        all_lane_symbols = [
+            cand.get("symbol", "")
+            for cand in (*momentum_candidates, *setup_candidates)
+        ]
+        cache_map = (
+            _load_sector_cache_bulk(all_lane_symbols, db_path=self.sector_db_path)
+            if max_per_cluster > 0
+            else {}
+        )
+
+        def _select_diverse_lane(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            selected: List[Dict[str, Any]] = []
+            cluster_counts: Dict[str, int] = {}
+            seen_counts: Dict[str, int] = {}
+            for cand in candidates:
+                if len(selected) >= max_per_lane:
+                    break
+                if max_per_cluster > 0:
+                    cluster_keys = resolve_cluster_keys(
+                        cand.get("symbol", ""),
+                        cand.get("name", ""),
+                        cache_map=cache_map,
+                    )
+                    if cluster_keys:
+                        capped_key = next(
+                            (ck for ck in cluster_keys if cluster_counts.get(ck, 0) >= max_per_cluster),
+                            None,
+                        )
+                        if capped_key is not None:
+                            seen_counts[capped_key] = seen_counts.get(capped_key, 0) + 1
+                            if funnel:
+                                funnel.cluster_capped_count += 1
+                                funnel.dropped_reasons.append({
+                                    "symbol": cand.get("symbol", "N/A"),
+                                    "stage": "KLINE_GATE",
+                                    "reason": "CLUSTER_CAP_REACHED",
+                                    "actual_value": float(seen_counts[capped_key]),
+                                    "threshold": float(max_per_cluster),
+                                })
+                            continue
+                        for ck in cluster_keys:
+                            cluster_counts[ck] = cluster_counts.get(ck, 0) + 1
+                            seen_counts[ck] = seen_counts.get(ck, 0) + 1
+                selected.append(cand)
+            return selected
 
         mode_preset = ScreenerConfig.get_mode_preset(self.trading_mode)
         lane_priority = mode_preset.get("lane_priority", ("MOMENTUM", "SETUP"))
-        lane_buckets = {"MOMENTUM": top_momentum, "SETUP": top_setup}
+        raw_lane_buckets = {"MOMENTUM": momentum_candidates, "SETUP": setup_candidates}
 
         selected_candidates = []
         for lane_name in lane_priority:
-            selected_candidates.extend(lane_buckets.get(lane_name, []))
+            selected_candidates.extend(_select_diverse_lane(raw_lane_buckets.get(lane_name, [])))
 
         final_stocks: List[WatchlistStock] = []
         kline_count = 0

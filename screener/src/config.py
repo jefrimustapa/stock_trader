@@ -37,13 +37,18 @@ def _safe_db_float(val) -> Optional[float]:
         return None
 
 
-def _parse_env_int(name: str, default: int, min_value: int = 1) -> int:
+def _parse_env_int(
+    name: str,
+    default: int,
+    min_value: int = 1,
+    max_value: Optional[int] = None,
+) -> int:
     raw = os.getenv(name)
     if raw is None or not str(raw).strip():
         return default
     try:
         val = int(str(raw).strip())
-        if val >= min_value:
+        if val >= min_value and (max_value is None or val <= max_value):
             return val
     except (TypeError, ValueError):
         pass
@@ -61,7 +66,12 @@ class ScreenerConfig:
     WATCHLIST_PATH: Path = SHARED_DATA_DIR / "watchlist.json"
     QUOTA_DB_PATH: Path = SHARED_DATA_DIR / "quota_tracker.sqlite"
     CONFIG_DB_PATH: Path = SHARED_DATA_DIR / "screener_config.sqlite"
+    AGENT_ACTIVITY_DB_PATH: Path = SHARED_DATA_DIR / "agent_activity.sqlite"
     EXCHANGE_CACHE_PATH: Path = SHARED_DATA_DIR / "exchange_cache.json"
+    MAX_CANDIDATES_PER_CLUSTER: int = _parse_env_int(
+        "MAX_CANDIDATES_PER_CLUSTER", 2, min_value=0, max_value=10
+    )
+    CLUSTER_CACHE_MAX_AGE_SECONDS: int = 30 * 86400
     DEFAULT_SCAN_INTERVAL_SECONDS: int = _parse_env_int("SCAN_INTERVAL_SECONDS", 300, min_value=60)
     SCAN_INTERVAL_SECONDS: int = DEFAULT_SCAN_INTERVAL_SECONDS
     MAX_KLINE_30D_SYMBOLS: int = int(os.getenv("MAX_KLINE_30D_SYMBOLS", "100"))
@@ -133,7 +143,7 @@ class ScreenerConfig:
                 "DAY_CLOUD_MIN_PRICE_TO_52W_HIGH", None, allow_none=True
             ),
             "mom_min_rvol": float(_parse_env_float("DAY_MOM_MIN_RVOL", 1.50, min_value=0.0)),
-            "mom_max_change_pct": float(_parse_env_float("DAY_MOM_MAX_CHANGE_PCT", 50.0, min_value=0.0)),
+            "mom_max_change_pct": float(_parse_env_float("DAY_MOM_MAX_CHANGE_PCT", 15.0, min_value=0.0)),
             "min_volatility_pct": float(_parse_env_float("DAY_MIN_VOLATILITY_PCT", 0.03, min_value=0.0)),
             "max_volatility_pct": None,
             "lane_priority": ("MOMENTUM", "SETUP"),
@@ -141,6 +151,23 @@ class ScreenerConfig:
     }
 
     _min_rvol_db_override: bool = False
+
+    @classmethod
+    def get_max_candidates_per_cluster(cls) -> int:
+        """Return validated per-lane cluster cap (0 disables, range 0..10, fallback 2)."""
+        raw = getattr(cls, "MAX_CANDIDATES_PER_CLUSTER", 2)
+        if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+            logger.warning("Invalid MAX_CANDIDATES_PER_CLUSTER=%r; falling back to 2", raw)
+            return 2
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            logger.warning("Invalid MAX_CANDIDATES_PER_CLUSTER=%r; falling back to 2", raw)
+            return 2
+        if val < 0 or val > 10:
+            logger.warning("MAX_CANDIDATES_PER_CLUSTER=%r out of [0, 10]; falling back to 2", val)
+            return 2
+        return val
 
     @classmethod
     def get_mode_preset(cls, mode: str | None = None) -> dict:
